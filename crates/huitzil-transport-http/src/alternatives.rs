@@ -159,6 +159,21 @@ impl Alternatives {
         }
     }
 
+    /// A connection over QUIC has fallen silent. TCP doesn't wait for the next one, until a
+    /// handshake has worked again.
+    pub fn doubt(&self, host: &str, port: u16) {
+        let mut entries = self.entries();
+        let entry = entries
+            .iter_mut()
+            .find(|e| e.port == port && e.host == host);
+        if let Some(took) = entry
+            .and_then(|e| e.service.as_mut())
+            .and_then(|s| s.handshake.as_mut())
+        {
+            *took = Duration::ZERO;
+        }
+    }
+
     /// Wait an hour after one failure and a day after each further one before a film was fine.
     /// Whoever tried an HTTP/3 port that is no longer the one offered says nothing about this one.
     pub fn failed(&self, host: &str, port: u16, http3: Option<u16>, clock: Instant) {

@@ -115,6 +115,9 @@ impl Driver {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         } else if self.reserve.ready(now) && (self.completed || self.silent(p, now)) {
+            if self.quic(self.planner.primary) && self.silent(p, now) {
+                p.file.quic_in_doubt();
+            }
             let (tx, rx) = mpsc::channel();
             self.completed = false;
             self.dialing_fresh = true;

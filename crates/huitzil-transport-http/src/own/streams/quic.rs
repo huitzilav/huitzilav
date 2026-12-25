@@ -70,6 +70,10 @@ impl File {
         let known = &self.client.alternatives;
         known.reached(&t.host, t.port, quic > all / 2, rate, now);
     }
+    pub(super) fn quic_in_doubt(&self) {
+        let t = &self.target;
+        self.client.alternatives.doubt(&t.host, t.port);
+    }
     /// No further attempt for a while. TCP still works there. The port is that of a handshake.
     pub(super) fn http3_failed(&self, port: Option<u16>) {
         let t = &self.target;

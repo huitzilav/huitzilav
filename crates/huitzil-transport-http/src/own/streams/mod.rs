@@ -67,6 +67,7 @@ impl File {
     }
     pub(super) fn heard(self: &Arc<Self>, _: &ureq::http::HeaderMap) {}
     fn http3_failed(&self, _: Option<u16>) {}
+    fn quic_in_doubt(&self) {}
 }
 impl File {
     /// What the server speaks over TCP.
@@ -375,14 +376,14 @@ impl Driver {
     }
     fn connect(&mut self, file: &Arc<File>, i: usize) -> Result<(), Problem> {
         let c = match self.dialed.take() {
+            // The others are still to come.
             Some(dialed) => Some(dialed?),
-            None => self.extra.as_ref().and_then(|rx| {
+            None => self.extra.take().and_then(|rx| {
                 rx.try_iter()
                     .filter_map(Result::ok)
                     .find(|c| c.multiplexed())
             }),
         };
-        self.extra = None;
         let c = match c {
             Some(c) => c,
             None => negotiate(file)?,
@@ -412,6 +413,10 @@ impl Driver {
         self.flights.push(first);
         let timeout = file.timeout(false);
         let first = link.clone();
+        let mut alive = false;
+        if reused {
+            first.session.ping();
+        }
         loop {
             if file.cancel.is_cancelled() {
                 return Err(Failure::Fatal(HttpErrorKind::Aborted).into());
@@ -437,25 +442,34 @@ impl Driver {
                 return status(file, &first.session, h);
             }
             let silent = a.sent.elapsed();
-            if silent >= timeout || reused && self.overtaken(file, silent, first.rtt)? {
+            alive |= first.session.echo().is_some();
+            if silent >= timeout || reused && self.overtaken(file, &first, silent, alive)? {
                 return Err(Failure::Timeout.into());
             }
             thread::park_timeout(Duration::from_millis(25));
         }
     }
-    /// HTTP-D93. Whether to give up a kept connection that has been silent for so long. A new one
-    /// is dialed before that, and if it is ready first, the old one is no better.
+    /// HTTP-D93. Whether to give up a kept connection that has not answered for so long. `alive`: it
+    /// has answered a ping, so it is the server that takes its time. Otherwise new ones are dialed
+    /// soon, and if one of them is ready first, the old one is no better.
     fn overtaken(
         &mut self,
         file: &Arc<File>,
+        kept: &Link,
         silent: Duration,
-        rtt: Duration,
+        alive: bool,
     ) -> Result<bool, Failure> {
-        if silent < file.doubt(rtt) {
+        let patience = file.patience(kept.rtt);
+        let soon = Duration::from_millis(100).max(4 * kept.rtt);
+        if silent < if alive { patience } else { soon } {
             return Ok(false);
         }
         let Some(rx) = &self.extra else {
-            self.extra = Some(dial(file, 1).map_err(Failure::Fatal)?);
+            if kept.session.quic() {
+                file.quic_in_doubt();
+            }
+            // As many as for a film without a kept connection.
+            self.extra = Some(dial(file, BASE).map_err(Failure::Fatal)?);
             return Ok(false);
         };
         if let Ok(dialed) = rx.try_recv() {
@@ -465,7 +479,7 @@ impl Driver {
             // While it is under way the old one may still answer.
             None => false,
             Some(Ok(_)) => true,
-            Some(Err(_)) => silent >= file.patience(rtt),
+            Some(Err(_)) => silent >= patience,
         })
     }
     fn start(

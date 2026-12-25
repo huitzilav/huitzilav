@@ -74,6 +74,7 @@ pub(super) fn serve(
         conn.abrupt_shutdown(Reason::NO_ERROR);
     }
     let mut held = Vec::new();
+    let mut later: Vec<(Instant, _, u64, u64)> = Vec::new();
     while !log.stop.load(Relaxed) && id > log.closed.load(Relaxed) {
         if id <= log.forgotten.load(Relaxed) && log.silent.load(Relaxed) == id {
             thread::park_timeout(Duration::from_millis(20));
@@ -86,6 +87,10 @@ pub(super) fn serve(
             for (response, a, b) in held.drain(..) {
                 answer(response, a, b, size);
             }
+        }
+        while later.first().is_some_and(|l| l.0 <= Instant::now()) {
+            let (_, response, a, b) = later.remove(0);
+            answer(response, a, b, size);
         }
         let (req, mut response) = match conn.poll_accept(cx) {
             Poll::Ready(Some(Ok(pair))) => pair,
@@ -117,8 +122,10 @@ pub(super) fn serve(
             held.push((response, a, b));
             continue;
         }
-        if a == 0 {
-            thread::sleep(Duration::from_millis(h.slow.load(Relaxed)));
+        let slow = Duration::from_millis(h.slow.load(Relaxed));
+        if a == 0 && !slow.is_zero() {
+            later.push((Instant::now() + slow, response, a, b));
+            continue;
         }
         answer(response, a, b, size);
         if b == size {
@@ -315,24 +322,20 @@ fn small_files() {
     }
 }
 
-/// HTTP-D93. A server that always takes so long isn't asked twice, and one that does so once
-/// is, without harm.
+/// HTTP-D93. Nobody dials while the server answers pings, until the film has waited too long.
 #[test]
 fn a_slow_answer_on_a_kept_connection() {
-    for known in [true, false] {
+    for (slow, starts) in [(400, 1), (1500, 2)] {
         let s = Server::new(Mode::Opening(Case::Small(SIZE)));
-        let slow = &s.log.opening.slow;
-        slow.store(if known { 400 } else { 0 }, Relaxed);
         play(&s).close();
-        slow.store(400, Relaxed);
+        s.log.opening.slow.store(slow, Relaxed);
         thread::sleep(Duration::from_millis(100));
         let before = requests(&s).len();
         let connections = s.log.accepted.load(Relaxed);
         play(&s);
-        let starts = requests(&s)[before..].iter().filter(|r| r.1 == 0).count();
+        let asked = requests(&s)[before..].iter().filter(|r| r.1 == 0).count();
         let new = s.log.accepted.load(Relaxed) - connections;
-        assert_eq!(starts, if known { 1 } else { 2 });
-        assert_eq!(new == 0, known, "{new}");
+        assert_eq!((asked, new > 0), (starts, starts > 1), "{slow} {new}");
     }
 }
 

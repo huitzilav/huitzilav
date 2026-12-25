@@ -247,11 +247,16 @@ fn a_kept_connection_counts_for_the_film_that_uses_it() {
 fn a_kept_connection_without_udp_costs_a_moment() {
     let (both, _first) = after_a_film_over_quic();
     both.quic_first(false);
+    // The server confirms the first film's last packets late, which looks like an answer to a ping.
+    thread::sleep(Duration::from_millis(100));
     both.block();
     let start = Instant::now();
     let r = both.tcp.open();
     let took = start.elapsed();
     assert!(took < Duration::from_secs(1), "{took:?}");
+    // TCP doesn't wait for QUIC any more.
+    let offer = offered(&both.tcp).unwrap();
+    assert_eq!(offer.handshake, Some(Duration::ZERO));
     check(&r, 0, 300_000);
     check(&r, SIZE - 1000, 1000);
     assert_eq!((r.stats().http3_bytes, r.stats().retries), (0, 0));

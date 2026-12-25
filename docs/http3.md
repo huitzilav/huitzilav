@@ -40,7 +40,7 @@ don't notice the difference.
 
 - **Setting `HttpConfig::http3`**, off by default. Needs `http2`. Only over https, never through a proxy.
 - **Finding out:** a server says so in the `Alt-Svc` header of a normal answer. Only the same host name counts, on the port it names, and its certificate is checked as usual. The
-  client remembers this for as long as the server allows, but no longer than a day, for up to 64 servers. The app can save it (HTTP-D84).
+  client remembers this for as long as the server allows, but no longer than 30 days, for up to 64 servers. The app can save it (HTTP-D84).
 - **The first film** runs over HTTP/2 or HTTP/1.1. If the server offers HTTP/3, a quiet handshake next to it shows whether UDP gets through at all. Nobody waits for that.
 - **Later films** start with HTTP/3, and with TCP a little later. Whoever is ready first gets the film. The same race replaces a connection that dies during a film (HTTP-D85).
 - **Each connection has its own protocol**, and a film can use both kinds (HTTP-D83).
@@ -350,9 +350,9 @@ some skips took up to eight times as long as over HTTP/2. With the longer memory
   each). These gaps are within the spread. For the skips the order changed from one half of the rounds to the other.
 - **UDP that dies during a film** looks like any lost connection. The rule for silence (HTTP-D70) replaces it after a second and eight round trips, with the same race (HTTP-D85),
   so TCP can take over.
-- **UDP that dies while a connection rests between two films** looks like a server that takes its time. The next film dials a new one after four round trips instead of waiting a whole second
-  (HTTP-D93). With a round trip of 40 ms it opened after 368 instead of 1,196 ms, and after 264 instead of 1,104 ms where the server had only been restarted. Measured twice each, with the same result
-  within 7 ms.
+- **UDP that dies while a connection rests between two films** looks like a server that takes its time. So a ping goes along with the next film's first request. Without any answer after four round
+  trips, new connections are dialed, over TCP almost at once (HTTP-D93, HTTP-D85). With a round trip of 40 ms the film opened after 323 ms instead of 1,196. Until a player had also looked at the end
+  and at one place further on it took 618 ms, against 442 with HTTP/3 off, where the system tells that the connections are closed (medians of 20 and 50 films).
 - **UDP that is slowed down** only shows in comparison. The reader remembers the speed over TCP for each server. After two films in a row with less than two thirds of it, HTTP/3 rests for a day
   there (HTTP-D86). A new network clears that.
 
