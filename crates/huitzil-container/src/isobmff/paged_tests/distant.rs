@@ -85,6 +85,9 @@ impl ByteSource for Distant<'_> {
             "read after an abort"
         );
         let end = (offset + buf.len().min(READ_CAP.get()) as u64).min(self.input.data.len() as u64);
+        if offset >= end {
+            return Ok(0);
+        }
         self.ask(offset, end);
         let first = self.coming.iter().find(|c| (c.0..c.1).contains(&offset));
         let Some(&(_, stop, time)) = first else {
@@ -375,6 +378,42 @@ fn short_top_level_header() {
         let plain = try_hint(Input::new(&data), None, Limits::default()).err();
         let remote = Mp4Demuxer::open(Distant::new(&data), HeapAllocator, Limits::default()).err();
         assert_eq!(format!("{plain:?}"), format!("{remote:?}"));
+    }
+    READ_CAP.set(usize::MAX);
+}
+
+/// A server can claim more than it has. Only what the walk needs has to be there, near or far.
+#[test]
+fn less_than_claimed() {
+    TINY.set(true);
+    let mut data = movie(32, 0, 8, 0);
+    let moov = 8 * 32 + 64 + 8;
+    let tail = atom(b"udta", &[0; 100]);
+    data.extend(&tail);
+    let size = (data.len() - moov) as u32;
+    data[moov..moov + 4].copy_from_slice(&size.to_be_bytes());
+    for cap in [8, 1000, usize::MAX] {
+        READ_CAP.set(cap);
+        for missing in 0..data.len() - moov {
+            let there = &data[..data.len() - missing];
+            let mut near = Input::new(there);
+            near.missing = missing as u64;
+            let mut far = Distant::new(there);
+            far.input.missing = missing as u64;
+            let near = try_hint(near, None, Limits::default()).err();
+            let far = Mp4Demuxer::open(far, HeapAllocator, Limits::default()).err();
+            assert_eq!(
+                near.is_none(),
+                far.is_none(),
+                "{missing} missing, cap {cap}"
+            );
+            // The walk looks at 32 bytes of the last box, not at the rest.
+            assert_eq!(
+                near.is_none(),
+                missing <= tail.len() - 32,
+                "{missing} missing, cap {cap}"
+            );
+        }
     }
     READ_CAP.set(usize::MAX);
 }

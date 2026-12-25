@@ -608,6 +608,15 @@ fn read_exact_at<S: ByteSource>(
     offset: u64,
     out: &mut [u8],
 ) -> Result<bool, Error> {
+    Ok(read_available_at(source, offset, out)? == out.len())
+}
+
+/// Fills `out` from `offset` on as far as the source goes and returns how much that is.
+fn read_available_at<S: ByteSource>(
+    source: &mut S,
+    offset: u64,
+    out: &mut [u8],
+) -> Result<usize, Error> {
     let mut filled = 0;
     while filled < out.len() {
         if source.aborted() {
@@ -615,11 +624,11 @@ fn read_exact_at<S: ByteSource>(
         }
         let n = source.read_at(offset.saturating_add(filled as u64), &mut out[filled..])?;
         if n == 0 {
-            return Ok(false);
+            break;
         }
         filled += n;
     }
-    Ok(true)
+    Ok(filled)
 }
 
 struct TrackState {

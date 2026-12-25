@@ -4,7 +4,8 @@
 use super::paged_index::{Page, Pages};
 use super::scout::Scout;
 use super::{
-    ByteSource, Error, HintPriority, TransportHint, parse_box_header_slice, read_exact_at,
+    ByteSource, Error, HintPriority, TransportHint, parse_box_header_slice, read_available_at,
+    read_exact_at,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -145,9 +146,9 @@ impl<S: ByteSource> Walker<'_, S> {
                 len as u64,
             );
             self.window.resize(len, 0);
-            if !read_exact_at(self.source, start, &mut self.window)? {
-                return Err(truncated());
-            }
+            // A source can claim more than it has. Only what is asked for has to be there.
+            let there = read_available_at(self.source, start, &mut self.window)?;
+            self.window.truncate(there);
             self.base = start;
         }
         let i = (pos - self.base) as usize;

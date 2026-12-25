@@ -10,6 +10,8 @@ thread_local! {static READ_CAP:Cell<usize>=const {Cell::new(usize::MAX)};}
 struct Input<'a> {
     forward: bool,
     data: &'a [u8],
+    /// How much more the source claims to have.
+    missing: u64,
     reads: Vec<(u64, usize)>,
     hints: Vec<(usize, TransportHint)>,
     calls: usize,
@@ -24,7 +26,7 @@ impl ByteSource for Input<'_> {
         self.hints.push((self.calls, h));
     }
     fn size(&self) -> Option<u64> {
-        Some(self.data.len() as u64)
+        Some(self.data.len() as u64 + self.missing)
     }
     fn seekable(&self) -> bool {
         !self.forward
@@ -145,6 +147,7 @@ impl<'a> Input<'a> {
         Self {
             forward: false,
             data,
+            missing: 0,
             reads: vec![],
             abort: false,
             hints: vec![],
@@ -257,6 +260,7 @@ fn retry_packet() {
             let source = Input {
                 forward: false,
                 data: &data,
+                missing: 0,
                 reads: vec![],
                 abort: false,
                 hints: vec![],
