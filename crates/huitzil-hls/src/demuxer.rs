@@ -104,6 +104,8 @@ struct SharedChain<F: SegmentFetcher> {
     /// Set during open and seek: the next segment is announced once they are done (`HLS-D09`).
     landing: bool,
     hint_phase: start::Phase,
+    /// Where the current run was opened. Going on behind it always goes forward (`HLS-D33`).
+    run_first_idx: usize,
     seg_idx: usize,
     /// Index of the segment currently supplying bytes (lags `seg_idx` across EOF until next segment opens).
     active_seg_idx: usize,
@@ -144,6 +146,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
         self.init_pending = run_map.is_some();
         self.init_source = None;
         self.init_pos = 0;
+        self.run_first_idx = start_idx;
         self.seg_idx = start_idx;
         self.active_seg_idx = start_idx;
         self.seg_source = None;
@@ -693,6 +696,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             init_cache: InitCache::default(),
             landing: true,
             hint_phase: start::Phase::Off,
+            run_first_idx: 0,
             seg_idx: 0,
             active_seg_idx: 0,
             seg_source: None,
@@ -856,10 +860,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                     }
                     None => {
                         // Current run ended. Check if there is a next run (discontinuity / map change).
-                        let next_idx = {
-                            let st = self.shared.borrow();
-                            st.seg_idx
-                        };
+                        let next_idx = self.shared.borrow_mut().leave_run();
 
                         let has_more = {
                             let st = self.shared.borrow();

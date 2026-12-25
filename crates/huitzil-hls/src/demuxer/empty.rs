@@ -1,6 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+impl<F: SegmentFetcher> SharedChain<F> {
+    /// HLS-D33: the segment to go on with once the reader of a run has nothing more. A reader can
+    /// be done before its input is, for instance behind a box that reaches to the end of its file.
+    /// The rest of that segment is left out, or it would be opened again and again.
+    pub(super) fn leave_run(&mut self) -> usize {
+        let partly_read = self.seg_source.is_some() || self.seg_pos > 0;
+        if (partly_read || self.seg_idx == self.run_first_idx)
+            && let Some(seg) = self.playlist.segments.get(self.seg_idx)
+        {
+            self.diagnostics.push(Diagnostic {
+                rule: "HLS-D33",
+                offset: seg.sequence,
+                track: None,
+            });
+            self.seg_source = None;
+            self.seg_pos = 0;
+            self.seg_idx += 1;
+            self.run_ended = true;
+        }
+        self.seg_idx
+    }
+}
+
 // HLS-D31: during a growing seek, sniffing can reach the listed end before
 // seeing a byte. Keep the old reader's cursor until we know the format.
 // HLS-D17 reopens its source at seg_pos, so two media streams never coexist.
@@ -17,6 +40,7 @@ pub(super) fn detect_run<F: SegmentFetcher>(
     let restore = (seeking && !st.playlist.end_list).then(|| {
         let map = st.run_map.clone();
         let init = (st.init_pending, st.init_pos);
+        let first = st.run_first_idx;
         let cursor = (st.seg_idx, st.active_seg_idx, st.seg_pos, st.run_ended);
         let peek = (
             std::mem::take(&mut st.peek_buf),
@@ -27,6 +51,7 @@ pub(super) fn detect_run<F: SegmentFetcher>(
         move |st: &mut SharedChain<F>| {
             st.run_map = map;
             (st.init_pending, st.init_pos) = init;
+            st.run_first_idx = first;
             (st.seg_idx, st.active_seg_idx, st.seg_pos, st.run_ended) = cursor;
             (st.peek_buf, st.peek_pos, st.virtual_pos) = peek;
             st.current_sequence = sequence;
