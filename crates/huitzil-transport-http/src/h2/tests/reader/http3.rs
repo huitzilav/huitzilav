@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: MPL-2.0
+//! When a film uses HTTP/3, next to a server that speaks HTTP/2 or HTTP/1.1 over TCP (HTTP-D84
+//! and D85).
+use super::*;
+use crate::h3::tests::reader::{Film, Mode as Quic};
+use std::net::UdpSocket;
+use std::time::SystemTime;
+
+/// The same file over both.
+struct Both {
+    tcp: Server,
+    quic: Film,
+}
+impl Both {
+    fn new(tcp: Mode, quic: Quic) -> Self {
+        let ((tls, theirs), (mut cfg, ours)) = (certificate(), certificate());
+        if tcp == Mode::One {
+            cfg.alpn_protocols.remove(0);
+        }
+        let client = HttpClientConfig {
+            tls_roots: TlsRoots::Custom(vec![ours, theirs.clone()]),
+            read_timeout_ms: 3000,
+            stall_timeout_ms: 3000,
+            ..Default::default()
+        };
+        let quic = Film::with_tls(quic, tls, theirs, client.clone());
+        let tcp = Server::configured(tcp, cfg, client);
+        tcp.log.http3.store(quic.server.addr.port(), Relaxed);
+        Self { tcp, quic }
+    }
+    /// After a first film, which finds out that HTTP/3 works there.
+    fn known(tcp: Mode, quic: Quic) -> (Self, Arc<SharedReader>) {
+        let both = Self::new(tcp, quic);
+        let r = both.tcp.open();
+        wait("the handshake", || confirmed(&both.tcp));
+        assert_eq!(both.quic.server.log.accepted.load(Relaxed), 1);
+        assert_eq!(both.quic.requests(), []);
+        both.quic_first(true);
+        (both, r)
+    }
+    fn quic_first(&self, yes: bool) {
+        let known = &self.tcp.client.alternatives;
+        known.quic_first.store(yes, Relaxed);
+    }
+    /// No answer to anything any more.
+    fn block(&self) {
+        self.quic.server.log.forgotten.store(usize::MAX, Relaxed);
+    }
+    fn over_tcp(&self) -> usize {
+        let log = &self.tcp.log;
+        log.requests.load(Relaxed) + log.classic.load(Relaxed)
+    }
+}
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+fn address(server: &Server) -> (String, u16) {
+    (server.addr.ip().to_string(), server.addr.port())
+}
+fn offered(server: &Server) -> Option<crate::alternatives::Offer> {
+    let (host, port) = address(server);
+    let known = &server.client.alternatives;
+    known.find(&host, port, SystemTime::now(), Instant::now())
+}
+fn confirmed(server: &Server) -> bool {
+    offered(server).is_some_and(|o| o.handshake.is_some())
+}
+
+#[test]
+fn the_next_film_uses_http3() {
+    for tcp in [Mode::Normal, Mode::One] {
+        let (both, first) = Both::known(tcp, Quic::Normal);
+        check(&first, 9 << 20, 300_000);
+        assert_eq!(both.quic.requests(), [], "its connections are still good");
+        let r = both.tcp.open();
+        check(&r, 0, 300_000);
+        check(&r, 20 << 20, 300_000);
+        assert!(both.quic.requests().len() >= 3, "{tcp:?}");
+        let stats = r.stats();
+        assert!(stats.http3_bytes * 10 > stats.bytes_received * 9);
+        assert_eq!(first.stats().http3_bytes, 0);
+    }
+}
+
+#[test]
+fn nothing_goes_over_udp_unless_it_may() {
+    let both = Both::new(Mode::Normal, Quic::Normal);
+    let mut cfg = HttpConfig::new(format!("https://{}/file", both.tcp.addr));
+    (cfg.http2, cfg.own_connections) = (true, true);
+    assert!(!cfg.http3);
+    for _ in 0..2 {
+        let r = SharedReader::new(&both.tcp.client, cfg.clone());
+        assert_eq!(r.open(), Ok(SIZE));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(r.stats().udp_packets_sent, 0);
+    }
+    assert!(offered(&both.tcp).is_none());
+    assert_eq!(both.quic.server.log.accepted.load(Relaxed), 0);
+}
+
+/// The first film asks quietly, and the next one doesn't ask at all.
+#[test]
+fn a_network_without_udp_costs_nothing() {
+    let nobody = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let server = Server::new(Mode::Normal);
+    let port = nobody.local_addr().unwrap().port();
+    server.log.http3.store(port, Relaxed);
+    let first = server.open();
+    wait("the first packet", || first.stats().udp_packets_sent > 0);
+    let second = server.open();
+    check(&second, 0, 300_000);
+    wait("giving up", || offered(&server).is_none());
+    let third = server.open();
+    check(&third, 0, 300_000);
+    assert_eq!(second.stats().udp_packets_sent, 0);
+    assert_eq!(third.stats().udp_packets_sent, 0);
+}
+
+#[test]
+fn udp_that_stopped_working_costs_a_moment() {
+    let (both, _first) = Both::known(Mode::Normal, Quic::Normal);
+    both.quic_first(false);
+    both.block();
+    let start = Instant::now();
+    let r = both.tcp.open();
+    check(&r, 0, 300_000);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert_eq!(both.quic.requests(), []);
+    wait("giving up", || offered(&both.tcp).is_none());
+}
+
+#[test]
+fn a_film_goes_on_when_udp_stops() {
+    let (both, _first) = Both::known(Mode::Normal, Quic::Normal);
+    let r = both.tcp.open();
+    check(&r, 0, 300_000);
+    let before = both.over_tcp();
+    both.quic_first(false);
+    both.block();
+    let start = Instant::now();
+    check(&r, 20 << 20, 3 << 20);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    assert!(both.over_tcp() > before);
+    assert_eq!(both.tcp.log.classic.load(Relaxed), 0);
+    wait("giving up", || offered(&both.tcp).is_none());
+}
+
+/// What goes wrong there says nothing about HTTP/2.
+#[test]
+fn http2_comes_after_http3() {
+    for quic in [
+        Quic::AlwaysRefuse(0),
+        Quic::AlwaysRefuse(8 << 20),
+        Quic::Misdirected(0),
+        Quic::Misdirected(8 << 20),
+    ] {
+        let (both, _first) = Both::known(Mode::Normal, quic);
+        let r = both.tcp.open();
+        for at in [0, 12 << 20, 20 << 20] {
+            check(&r, at, 300_000);
+        }
+        assert_ne!(both.quic.requests(), [], "{quic:?}");
+        assert_eq!(both.tcp.log.classic.load(Relaxed), 0, "{quic:?}");
+        assert!(offered(&both.tcp).is_none(), "{quic:?}");
+    }
+}
+
+/// Redirects are followed over HTTP/1.1. The next film can use HTTP/2 all the same.
+#[test]
+fn a_redirect_over_http3_says_nothing_about_http2() {
+    for from in [0, 8 << 20] {
+        let (both, _first) = Both::known(Mode::Normal, Quic::Redirect(from));
+        let r = both.tcp.open();
+        check(&r, 0, 300_000);
+        check(&r, 12 << 20, 300_000);
+        assert_ne!(both.quic.requests(), []);
+        let classic = || both.tcp.log.classic.load(Relaxed);
+        r.close();
+        // Its last requests can still be on their way.
+        let mut before = 0;
+        wait("the end of the first film", || {
+            let last = std::mem::replace(&mut before, classic());
+            thread::sleep(Duration::from_millis(100));
+            last > 0 && last == classic()
+        });
+        let mut cfg = HttpConfig::new(format!("https://{}/file", both.tcp.addr));
+        (cfg.http2, cfg.own_connections) = (true, true);
+        let r = SharedReader::new(&both.tcp.client, cfg);
+        assert_eq!(r.open(), Ok(SIZE));
+        check(&r, 0, 300_000);
+        assert_eq!(classic(), before, "{from}");
+    }
+}
+
+/// Some networks slow UDP down.
+#[test]
+fn a_much_slower_http3_rests() {
+    let (both, _first) = Both::known(Mode::Normal, Quic::Normal);
+    let (host, port) = address(&both.tcp);
+    let known = &both.tcp.client.alternatives;
+    known.reached(&host, port, false, 1e12, SystemTime::now());
+    // On a busy machine not every film shows its speed.
+    let films = (1..10).find(|_| {
+        let r = both.tcp.open();
+        r.set_stream_buffer(16 << 20);
+        check(&r, 0, 24 << 20);
+        r.close();
+        offered(&both.tcp).is_none()
+    });
+    assert!(films >= Some(2), "{films:?}");
+}
+
+/// A film over HTTP/3 has ended and left its connection for the next one.
+fn after_a_film_over_quic() -> (Both, Arc<SharedReader>) {
+    let (both, first) = Both::known(Mode::Normal, Quic::Normal);
+    let r = both.tcp.open();
+    check(&r, 0, 300_000);
+    assert!(r.stats().http3_bytes > 0);
+    r.close();
+    (both, first)
+}
+
+#[test]
+fn a_kept_connection_counts_for_the_film_that_uses_it() {
+    let (both, _first) = after_a_film_over_quic();
+    let accepted = || both.quic.server.log.accepted.load(Relaxed);
+    let before = accepted();
+    let r = both.tcp.open();
+    check(&r, 0, 300_000);
+    let s = r.stats();
+    assert_eq!(accepted(), before);
+    assert!(s.http3_bytes >= 300_000);
+    assert!(
+        s.udp_packets_received > 200 && s.udp_packets_sent > 0,
+        "{s:?}"
+    );
+}
+
+#[test]
+fn a_kept_connection_needs_the_setting() {
+    let (both, _first) = after_a_film_over_quic();
+    let mut cfg = HttpConfig::new(format!("https://{}/file", both.tcp.addr));
+    (cfg.http2, cfg.own_connections) = (true, true);
+    assert!(!cfg.http3);
+    let r = SharedReader::new(&both.tcp.client, cfg);
+    assert_eq!(r.open(), Ok(SIZE));
+    check(&r, 0, 300_000);
+    assert_eq!(r.stats().http3_bytes, 0);
+}
+
+#[test]
+fn a_kept_connection_rests_with_the_server() {
+    let (both, _first) = after_a_film_over_quic();
+    let (host, port) = address(&both.tcp);
+    let known = &both.tcp.client.alternatives;
+    known.failed(&host, port, None, Instant::now());
+    assert!(offered(&both.tcp).is_none());
+    let r = both.tcp.open();
+    check(&r, 0, 300_000);
+    assert_eq!(r.stats().http3_bytes, 0);
+}
+
+#[test]
+fn a_nonsense_handshake_time_is_harmless() {
+    let both = Both::new(Mode::Normal, Quic::Normal);
+    let (host, port) = address(&both.tcp);
+    both.tcp
+        .client
+        .restore_http3_servers(vec![crate::Http3Server {
+            host,
+            port,
+            http3_port: both.quic.server.addr.port(),
+            until: SystemTime::now() + Duration::from_secs(3600),
+            persist: true,
+            handshake: Duration::MAX,
+            tcp_speed: Some(u64::MAX),
+            slower_films: u8::MAX,
+            rests_until: Some(SystemTime::UNIX_EPOCH),
+        }]);
+    let r = both.tcp.open();
+    check(&r, 0, 300_000);
+}

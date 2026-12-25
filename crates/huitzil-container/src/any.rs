@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Runtime dispatch for the enabled container formats.
+use crate::SeekOutcome;
+use huitzil_core::{Allocator, ByteSource, IoError, Limits, Packet, Track};
+
+/// Common demuxer failure categories.
+#[derive(Debug)]
+pub enum Error {
+    /// Source failure.
+    Io(IoError),
+    /// Allocation failed.
+    Alloc(String),
+    /// Configured resource bound.
+    Limit(String),
+    /// Malformed data or failed seek.
+    Data(String),
+    /// Unknown, disabled or unsupported format.
+    Unsupported(String),
+    /// Reopened tracks differ.
+    NotContinuation,
+}
+#[cfg(any(
+    feature = "rawaudio",
+    feature = "flac",
+    feature = "mpegts",
+    feature = "matroska",
+    feature = "isobmff"
+))]
+macro_rules! errors {
+    ($module:ident $(,$unsupported:ident)?) => {
+        impl From<crate::$module::Error> for Error {
+            fn from(e:crate::$module::Error)->Self {
+                use crate::$module::Error as E;
+                match e {
+                    E::Io(e)=>Self::Io(e), E::Alloc(_)=>Self::Alloc(e.to_string()),
+                    E::LimitExceeded{..}=>Self::Limit(e.to_string()),
+                    $(E::$unsupported(_)=>Self::Unsupported(e.to_string()),)?
+                    E::NotContinuation=>Self::NotContinuation,
+                    _=>Self::Data(e.to_string()),
+                }
+            }
+        }
+    }
+}
+#[cfg(any(feature = "rawaudio", feature = "flac"))]
+errors!(audio_io);
+#[cfg(feature = "matroska")]
+errors!(matroska, Unsupported);
+#[cfg(feature = "isobmff")]
+errors!(isobmff);
+#[cfg(feature = "mpegts")]
+errors!(mpegts);
+
+/// Options shared by runtime-selected demuxers.
+#[derive(Default, Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct OpenOptions {
+    /// Fallback Windows code page for non-Unicode subtitles (default 1252).
+    pub text_code_page: Option<u32>,
+    /// Expected initial playback time in microseconds. Nonpositive means read
+    /// from the beginning. Positive values predict an explicit seek, never perform it.
+    pub start_time_us: Option<i64>,
+}
+
+macro_rules! open_format {
+    (FragmentedMp4Demuxer,$source:expr,$alloc:expr,$limits:expr,$options:expr) => {
+        FragmentedMp4Demuxer::open_with($source, $alloc, $limits, $options)
+    };
+    (MkvDemuxer,$source:expr,$alloc:expr,$limits:expr,$options:expr) => {
+        MkvDemuxer::open_with($source, $alloc, $limits, $options)
+    };
+    (AssDemuxer,$source:expr,$alloc:expr,$limits:expr,$options:expr) => {
+        AssDemuxer::open_with($source, $alloc, $limits, $options)
+    };
+    (SrtDemuxer,$source:expr,$alloc:expr,$limits:expr,$options:expr) => {
+        SrtDemuxer::open_with($source, $alloc, $limits, $options)
+    };
+    ($ty:ident,$source:expr,$alloc:expr,$limits:expr,$options:expr) => {
+        $ty::open($source, $alloc, $limits)
+    };
+}
+macro_rules! formats {
+    ($($feature:literal $name:literal $variant:ident $module:ident $ty:ident),*)=>{
+        /// One open container with a common source and allocator type.
+        pub enum AnyDemuxer<S,A>{
+            $(#[cfg(feature=$feature)] #[doc=$name] $variant(Box<crate::$module::$ty<S,A>>),)*
+        }
+        impl<S:ByteSource,A:Allocator> AnyDemuxer<S,A>{
+            /// Open by the short name returned by the format detector.
+            pub fn open(format:&str,source:S,alloc:A,limits:Limits)->Result<Self,Error>{
+                Self::open_with(format,source,alloc,limits,&OpenOptions::default())
+            }
+            /// Open with host-supplied decoding preferences.
+            pub fn open_with(format:&str,source:S,alloc:A,limits:Limits,_options:&OpenOptions)->Result<Self,Error>{
+                match format {
+                    $(#[cfg(feature=$feature)] $name=>{use crate::$module::$ty; Ok(Self::$variant(Box::new(open_format!($ty,source,alloc,limits,_options)?)))},)*
+                    _=>Err(Error::Unsupported("unsupported format".into()))
+                }
+            }
+            /// Tracks in container order.
+            pub fn tracks(&self)->&[Track]{match self {$(#[cfg(feature=$feature)] Self::$variant(d)=>d.tracks(),)*}}
+            /// Next packet, or None at end.
+            pub fn read_packet(&mut self)->Result<Option<Packet>,Error>{match self {$(#[cfg(feature=$feature)] Self::$variant(d)=>Ok(d.read_packet()?),)*}}
+            /// Drain pending rule events.
+            pub fn take_diagnostics(&mut self)->Vec<huitzil_core::Diagnostic>{match self {$(#[cfg(feature=$feature)] Self::$variant(d)=>d.take_diagnostics(),)*}}
+            /// Validate and switch to a reopened stream.
+            pub fn resume(&mut self,source:S,timeline:crate::Timeline)->Result<(),Error> where A:Clone {
+                match self {$(#[cfg(feature=$feature)] Self::$variant(d)=>Ok(d.resume(source,timeline)?),)*}
+            }
+            /// Seek in microseconds.
+            pub fn seek(&mut self,time_us:i64)->Result<SeekOutcome,Error>{match self {$(#[cfg(feature=$feature)] Self::$variant(d)=>Ok(d.seek(time_us)?),)*}}
+        }
+    }
+}
+formats!(
+"ass" "ass" Ass ass AssDemuxer,
+"sup" "sup" Sup sup SupDemuxer,
+"srt" "srt" Srt srt SrtDemuxer,
+"webvtt" "webvtt" WebVtt webvtt WebVttDemuxer,
+"isobmff" "mp4" Mp4 isobmff FragmentedMp4Demuxer,
+"mpegts" "ts" Ts mpegts TsDemuxer,
+"matroska" "mkv" Mkv matroska MkvDemuxer,
+"avi" "avi" Avi avi AviDemuxer,
+"wav" "wav" Wav wav WavDemuxer,
+"ogg" "ogg" Ogg ogg OggDemuxer,
+"flac" "flac" Flac flac FlacDemuxer,
+"rawaudio" "rawaudio" RawAudio rawaudio RawAudioDemuxer
+);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "I/O error: {e}"),
+            Self::Alloc(s) | Self::Limit(s) | Self::Data(s) | Self::Unsupported(s) => {
+                f.write_str(s)
+            }
+            Self::NotContinuation => f.write_str("resumed stream is not a continuation"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
+    /// Embedded files in source order, without loading their decoded payloads.
+    pub fn attachments(&self) -> &[huitzil_core::Attachment] {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => d.attachments(),
+            #[cfg(feature = "ass")]
+            Self::Ass(d) => d.attachments(),
+            _ => &[],
+        }
+    }
+    /// Read one attachment into allocator-owned storage.
+    pub fn read_attachment(&mut self, _index: usize) -> Result<huitzil_core::PacketBuf, Error> {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => Ok(d.read_attachment(_index)?),
+            #[cfg(feature = "ass")]
+            Self::Ass(d) => d.read_attachment(_index),
+            _ => Err(Error::Unsupported("attachments".into())),
+        }
+    }
+}

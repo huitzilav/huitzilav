@@ -1,0 +1,61 @@
+# Known issues
+
+What doesn't work, is slower than it should be, or was never tested. The design pages have more detail on single topics. Reports about anything that isn't listed here are
+[very welcome](../CONTRIBUTING.md).
+
+There are two network readers: the default one (`HttpSource`) and the fast one (`SharedReader` with `own_connections`). See the [host guide](host-guide.md#the-shortest-way).
+
+## Missing
+
+- **Encrypted streams.** HLS refuses them with "unsupported". Matroska leaves out encrypted tracks. In MP4 there is no check yet: an encrypted track appears with an unknown codec.
+- **HLS:** no live streams with a sliding window, no switching between qualities, no separate audio playlists.
+- **The HTTP reader has no C interface.** Apps in other languages supply the bytes through a callback for now.
+- **HDR10+ in HEVC and AV1 streams** isn't read from the pictures themselves. What the container carries is passed on.
+- **DTS:X is reported as DTS-HD MA.** No public document says how to tell them apart. It plays as DTS-HD MA.
+- **WebVTT times inside a cue,** as karaoke subtitles have them, are passed on unchanged. In a file they count from the start of the film, in Matroska from the start of the cue. The app has to
+  know which one it has.
+
+## Not tested
+
+- macOS, iOS and tvOS. On Windows only the Xbox was tested.
+- A real app on Android. Only the [comparison](benchmarks.md#android-media3) ran there.
+- The fast reader with Plex or Jellyfin. Only the default reader was tried with them. Of the web servers in front of them, [seven were tested](servers.md#seven-servers-tested).
+- HTTP/3 on lines at home whose router slows down or drops long UDP streams.
+- A login that expires in the middle of a film was only tested with a test server.
+- Cloud storage, where the first access to a part of a file can take seconds, was only simulated.
+
+## Network
+
+- **The fast reader needs much more processor time than FFmpeg's network code:** 0.94 against 0.26 s for opening an MKV and watching a minute of it, 1.71 against 0.41 s over HTTPS
+  ([benchmarks](benchmarks.md#ffmpeg)). It makes thousands of small requests where FFmpeg makes one. This has been cut once
+  ([HTTP-D65](line-speed.md#results)), the rest hasn't been looked into yet.
+- **The first skip in a long MP4** can take 0.7 to 1.9 s on a line with 130 ms round trip. Seen in 3 of 6 runs.
+- **A long wait now and then.** While a film loads at full speed, a request can get lost on the line and is only repeated after some time. On a real line 130 ms away a few skips in a hundred took
+  1 to 2.5 s because of it. Asking again on a second connection helped in one test and not in the next, so it isn't built in.
+- **Opening a long MP4** reads the index in steps, each of which waits for the one before. With many tracks, that takes several round trips.
+- **Matroska files with many large fonts** open slowly on distant lines: one round trip for each font.
+- **Films without an index** take about 11 round trips to resume.
+- **Skips over HTTP/2 with lost packets behind a CDN** get their first byte later than over one plain connection (0.44 instead of 0.23 s), but the following data sooner.
+- **Servers that limit the speed of each request:** the reader finds that out by trying more connections, but has forgotten it by the next film.
+- **Idle threads** of the default reader stay alive after a burst and wake up every 50 ms until the file is closed.
+
+## HTTP/3
+
+Off by default. [http3.md](http3.md#open) has its own list. The most important points:
+
+- A film that starts less than 45 s after the last one stays on HTTP/2, because it takes over the open connections. That starts it quickly, but its skips are slower than over HTTP/3.
+- One film on the Xbox went back to HTTP/2 after 102 KB for an unknown reason. It didn't happen again in 26 films.
+- With lost packets it needs two to five times the processor time of HTTP/2.
+- `h3`, the library for the protocol, calls itself experimental. Five faults in it are worked around (HTTP-D88).
+
+## Formats
+
+- **MKV:** when a film without an index is skipped, audio that is stored before the picture it belongs to can be missing for some milliseconds.
+- **HLS:** times after the join of two encodings can differ by some milliseconds, depending on whether the part before was played or skipped. Picture and sound move together.
+- **HLS with fMP4:** `start_us` of a stream opened in the middle can be off by a few pictures. The times of the packets are right.
+- **Damaged MPEG-TS:** a false size in an Opus stream can make the reader hold up to 8 MB for a frame that never comes, and one call can read through up to 200 MB
+  before it finds the next packet. An abort ends it.
+
+## Tests
+
+Some network tests have time limits and can fail on a very busy computer. They pass alone.

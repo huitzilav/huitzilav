@@ -1,0 +1,12 @@
+WEBVTT
+
+STYLE
+::cue { color: lime }
+
+first
+00:00.125 --> 00:01.750 align:start
+Blue <i>kite</i>
+over the hill
+
+00:01.000 --> 00:03.500
+Three green flags.

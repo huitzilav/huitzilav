@@ -1,0 +1,31 @@
+[package]
+name = "huitzil-container"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["isobmff", "mpegts", "matroska", "rawaudio", "flac", "ogg", "wav", "avi", "srt", "webvtt", "ass", "sup"]
+srt = ["dep:encoding_rs"]
+ass = ["dep:encoding_rs"]
+webvtt = []
+sup = []
+rawaudio = []
+flac = []
+ogg = ["flac"]
+wav = ["rawaudio"]
+avi = ["rawaudio"]
+isobmff = []
+mpegts = ["dep:memchr"]
+matroska = ["dep:miniz_oxide"]
+
+[dependencies]
+encoding_rs = { version = "0.8", optional = true, default-features = false }
+huitzil-core = { path = "../huitzil-core" }
+memchr = { version = "2", optional = true }
+miniz_oxide = { version = "0.8", optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

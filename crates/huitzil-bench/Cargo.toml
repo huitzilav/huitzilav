@@ -1,0 +1,19 @@
+[package]
+name = "huitzil-bench"
+description = "Benchmark CLI: engine vs FFmpeg over a local test HTTP server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# `seek --capi`: HLS through the exported C functions.
+capi = ["dep:huitzil"]
+
+[dependencies]
+huitzil = { package = "huitzil-capi", path = "../huitzil-capi", optional = true, features = ["fuzzing"] }
+huitzil-core = { path = "../huitzil-core" }
+huitzil-container = { path = "../huitzil-container" }
+huitzil-hls = { path = "../huitzil-hls" }
+huitzil-transport-http = { path = "../huitzil-transport-http" }

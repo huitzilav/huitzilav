@@ -1,0 +1,1051 @@
+{
+  "packets": [
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 126000,
+      "pts_time": "1.400000",
+      "dts": 126000,
+      "dts_time": "1.400000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "115",
+      "pos": "564",
+      "flags": "K__",
+      "data_hash": "adler32:19f037e5",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 127800,
+      "pts_time": "1.420000",
+      "dts": 127800,
+      "dts_time": "1.420000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "73",
+      "flags": "K__",
+      "data_hash": "adler32:025f2523",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 129600,
+      "pts_time": "1.440000",
+      "dts": 129600,
+      "dts_time": "1.440000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "77",
+      "flags": "K__",
+      "data_hash": "adler32:ebe92674",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 131400,
+      "pts_time": "1.460000",
+      "dts": 131400,
+      "dts_time": "1.460000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "79",
+      "flags": "K__",
+      "data_hash": "adler32:37b42707",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 133200,
+      "pts_time": "1.480000",
+      "dts": 133200,
+      "dts_time": "1.480000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "81",
+      "flags": "K__",
+      "data_hash": "adler32:8ee428cf",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 135000,
+      "pts_time": "1.500000",
+      "dts": 135000,
+      "dts_time": "1.500000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "78",
+      "pos": "1504",
+      "flags": "K__",
+      "data_hash": "adler32:d4502542",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 136800,
+      "pts_time": "1.520000",
+      "dts": 136800,
+      "dts_time": "1.520000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "76",
+      "flags": "K__",
+      "data_hash": "adler32:9cde261b",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 138600,
+      "pts_time": "1.540000",
+      "dts": 138600,
+      "dts_time": "1.540000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "70",
+      "flags": "K__",
+      "data_hash": "adler32:69dd1ff2",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 140400,
+      "pts_time": "1.560000",
+      "dts": 140400,
+      "dts_time": "1.560000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "75",
+      "flags": "K__",
+      "data_hash": "adler32:7ede23b7",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 142200,
+      "pts_time": "1.580000",
+      "dts": 142200,
+      "dts_time": "1.580000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "70",
+      "flags": "K__",
+      "data_hash": "adler32:042b2398",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 144000,
+      "pts_time": "1.600000",
+      "dts": 144000,
+      "dts_time": "1.600000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "71",
+      "pos": "2444",
+      "flags": "K__",
+      "data_hash": "adler32:189e2617",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 145800,
+      "pts_time": "1.620000",
+      "dts": 145800,
+      "dts_time": "1.620000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "78",
+      "flags": "K__",
+      "data_hash": "adler32:10ed2895",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 147600,
+      "pts_time": "1.640000",
+      "dts": 147600,
+      "dts_time": "1.640000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "73",
+      "flags": "K__",
+      "data_hash": "adler32:26a224dd",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 149400,
+      "pts_time": "1.660000",
+      "dts": 149400,
+      "dts_time": "1.660000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "73",
+      "flags": "K__",
+      "data_hash": "adler32:42241ecf",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 151200,
+      "pts_time": "1.680000",
+      "dts": 151200,
+      "dts_time": "1.680000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "76",
+      "flags": "K__",
+      "data_hash": "adler32:57b824d5",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 153000,
+      "pts_time": "1.700000",
+      "dts": 153000,
+      "dts_time": "1.700000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "74",
+      "pos": "3384",
+      "flags": "K__",
+      "data_hash": "adler32:8aac2639",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 154800,
+      "pts_time": "1.720000",
+      "dts": 154800,
+      "dts_time": "1.720000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "71",
+      "flags": "K__",
+      "data_hash": "adler32:1018253b",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 156600,
+      "pts_time": "1.740000",
+      "dts": 156600,
+      "dts_time": "1.740000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "115",
+      "flags": "K__",
+      "data_hash": "adler32:1f0b36ec",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 158400,
+      "pts_time": "1.760000",
+      "dts": 158400,
+      "dts_time": "1.760000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "97",
+      "flags": "K__",
+      "data_hash": "adler32:c0c132b6",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 160200,
+      "pts_time": "1.780000",
+      "dts": 160200,
+      "dts_time": "1.780000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "94",
+      "flags": "K__",
+      "data_hash": "adler32:d8a32e57",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 162000,
+      "pts_time": "1.800000",
+      "dts": 162000,
+      "dts_time": "1.800000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "95",
+      "pos": "4324",
+      "flags": "K__",
+      "data_hash": "adler32:82f23295",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 163800,
+      "pts_time": "1.820000",
+      "dts": 163800,
+      "dts_time": "1.820000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "95",
+      "flags": "K__",
+      "data_hash": "adler32:6c5c2d54",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 165600,
+      "pts_time": "1.840000",
+      "dts": 165600,
+      "dts_time": "1.840000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "94",
+      "flags": "K__",
+      "data_hash": "adler32:f1822b89",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 167400,
+      "pts_time": "1.860000",
+      "dts": 167400,
+      "dts_time": "1.860000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "95",
+      "flags": "K__",
+      "data_hash": "adler32:533f30e1",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 169200,
+      "pts_time": "1.880000",
+      "dts": 169200,
+      "dts_time": "1.880000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "95",
+      "flags": "K__",
+      "data_hash": "adler32:1e582b4b",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 171000,
+      "pts_time": "1.900000",
+      "dts": 171000,
+      "dts_time": "1.900000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "97",
+      "pos": "5452",
+      "flags": "K__",
+      "data_hash": "adler32:9921343e",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 172800,
+      "pts_time": "1.920000",
+      "dts": 172800,
+      "dts_time": "1.920000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "97",
+      "flags": "K__",
+      "data_hash": "adler32:084630f5",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 174600,
+      "pts_time": "1.940000",
+      "dts": 174600,
+      "dts_time": "1.940000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "98",
+      "flags": "K__",
+      "data_hash": "adler32:2bfb33af",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 176400,
+      "pts_time": "1.960000",
+      "dts": 176400,
+      "dts_time": "1.960000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "98",
+      "flags": "K__",
+      "data_hash": "adler32:95dc31af",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 178200,
+      "pts_time": "1.980000",
+      "dts": 178200,
+      "dts_time": "1.980000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "99",
+      "flags": "K__",
+      "data_hash": "adler32:f6c730d3",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 180000,
+      "pts_time": "2.000000",
+      "dts": 180000,
+      "dts_time": "2.000000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "103",
+      "pos": "6392",
+      "flags": "K__",
+      "data_hash": "adler32:6a023713",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 181800,
+      "pts_time": "2.020000",
+      "dts": 181800,
+      "dts_time": "2.020000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "104",
+      "flags": "K__",
+      "data_hash": "adler32:3ed13660",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 183600,
+      "pts_time": "2.040000",
+      "dts": 183600,
+      "dts_time": "2.040000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "105",
+      "flags": "K__",
+      "data_hash": "adler32:ce7f3881",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 185400,
+      "pts_time": "2.060000",
+      "dts": 185400,
+      "dts_time": "2.060000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "108",
+      "flags": "K__",
+      "data_hash": "adler32:f14831d6",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 187200,
+      "pts_time": "2.080000",
+      "dts": 187200,
+      "dts_time": "2.080000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "107",
+      "flags": "K__",
+      "data_hash": "adler32:0ac9344f",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 189000,
+      "pts_time": "2.100000",
+      "dts": 189000,
+      "dts_time": "2.100000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "109",
+      "pos": "7520",
+      "flags": "K__",
+      "data_hash": "adler32:9b8e349e",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 190800,
+      "pts_time": "2.120000",
+      "dts": 190800,
+      "dts_time": "2.120000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "108",
+      "flags": "K__",
+      "data_hash": "adler32:ee3b3367",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 192600,
+      "pts_time": "2.140000",
+      "dts": 192600,
+      "dts_time": "2.140000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "108",
+      "flags": "K__",
+      "data_hash": "adler32:78f935b9",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 194400,
+      "pts_time": "2.160000",
+      "dts": 194400,
+      "dts_time": "2.160000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "108",
+      "flags": "K__",
+      "data_hash": "adler32:9b3537de",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 196200,
+      "pts_time": "2.180000",
+      "dts": 196200,
+      "dts_time": "2.180000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "107",
+      "flags": "K__",
+      "data_hash": "adler32:0ae93457",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 198000,
+      "pts_time": "2.200000",
+      "dts": 198000,
+      "dts_time": "2.200000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "109",
+      "pos": "8648",
+      "flags": "K__",
+      "data_hash": "adler32:169a363d",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 199800,
+      "pts_time": "2.220000",
+      "dts": 199800,
+      "dts_time": "2.220000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "108",
+      "flags": "K__",
+      "data_hash": "adler32:ee3b3367",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 201600,
+      "pts_time": "2.240000",
+      "dts": 201600,
+      "dts_time": "2.240000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "107",
+      "flags": "K__",
+      "data_hash": "adler32:7073363c",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 203400,
+      "pts_time": "2.260000",
+      "dts": 203400,
+      "dts_time": "2.260000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "108",
+      "flags": "K__",
+      "data_hash": "adler32:f15131d7",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 205200,
+      "pts_time": "2.280000",
+      "dts": 205200,
+      "dts_time": "2.280000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "107",
+      "flags": "K__",
+      "data_hash": "adler32:0ac9344f",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 207000,
+      "pts_time": "2.300000",
+      "dts": 207000,
+      "dts_time": "2.300000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "109",
+      "pos": "9776",
+      "flags": "K__",
+      "data_hash": "adler32:9d6f3521",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 208800,
+      "pts_time": "2.320000",
+      "dts": 208800,
+      "dts_time": "2.320000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "108",
+      "flags": "K__",
+      "data_hash": "adler32:ee3b3367",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 210600,
+      "pts_time": "2.340000",
+      "dts": 210600,
+      "dts_time": "2.340000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "108",
+      "flags": "K__",
+      "data_hash": "adler32:713c351a",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 212400,
+      "pts_time": "2.360000",
+      "dts": 212400,
+      "dts_time": "2.360000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "108",
+      "flags": "K__",
+      "data_hash": "adler32:9b3537de",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 214200,
+      "pts_time": "2.380000",
+      "dts": 214200,
+      "dts_time": "2.380000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "107",
+      "flags": "K__",
+      "data_hash": "adler32:0ae93457",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    },
+    {
+      "codec_type": "audio",
+      "stream_index": 0,
+      "pts": 216000,
+      "pts_time": "2.400000",
+      "dts": 216000,
+      "dts_time": "2.400000",
+      "duration": 1800,
+      "duration_time": "0.020000",
+      "size": "157",
+      "pos": "11092",
+      "flags": "K__",
+      "data_hash": "adler32:c8ca517d",
+      "side_data_list": [
+        {
+          "side_data_type": "MPEGTS Stream ID",
+          "id": 189
+        }
+      ]
+    }
+  ],
+  "streams": [
+    {
+      "index": 0,
+      "codec_name": "opus",
+      "codec_long_name": "Opus (Opus Interactive Audio Codec)",
+      "codec_type": "audio",
+      "codec_tag_string": "Opus",
+      "codec_tag": "0x7375704f",
+      "mime_codec_string": "opus",
+      "sample_fmt": "fltp",
+      "sample_rate": "48000",
+      "channels": 1,
+      "channel_layout": "mono",
+      "bits_per_sample": 0,
+      "initial_padding": 0,
+      "ts_id": "1",
+      "ts_packetsize": "188",
+      "id": "0x100",
+      "r_frame_rate": "0/0",
+      "avg_frame_rate": "0/0",
+      "time_base": "1/90000",
+      "start_pts": 126000,
+      "start_time": "1.400000",
+      "duration_ts": 90000,
+      "duration": "1.000000",
+      "nb_read_packets": "51",
+      "extradata_size": 19,
+      "extradata_hash": "adler32:38170457",
+      "disposition": {
+        "default": 0,
+        "dub": 0,
+        "original": 0,
+        "comment": 0,
+        "lyrics": 0,
+        "karaoke": 0,
+        "forced": 0,
+        "hearing_impaired": 0,
+        "visual_impaired": 0,
+        "clean_effects": 0,
+        "attached_pic": 0,
+        "timed_thumbnails": 0,
+        "non_diegetic": 0,
+        "captions": 0,
+        "descriptions": 0,
+        "metadata": 0,
+        "dependent": 0,
+        "still_image": 0,
+        "multilayer": 0
+      },
+      "tags": {
+        "language": "eng"
+      }
+    }
+  ],
+  "format": {
+    "filename": "ts_opus.ts",
+    "nb_streams": 1,
+    "nb_programs": 1,
+    "nb_stream_groups": 0,
+    "format_name": "mpegts",
+    "format_long_name": "MPEG-TS (MPEG-2 Transport Stream)",
+    "start_time": "1.400000",
+    "duration": "1.000000",
+    "size": "11280",
+    "bit_rate": "90240",
+    "probe_score": 100
+  }
+}

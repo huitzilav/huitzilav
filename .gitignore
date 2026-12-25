@@ -1,0 +1,3 @@
+/target
+/test-media/local/
+/compare/ffmpeg/*.jsonl

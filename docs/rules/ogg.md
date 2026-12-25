@@ -1,0 +1,5 @@
+# Ogg audio
+- OGG-D01 (RFC 3533 §§5–6). Verify page CRC with the checksum field cleared. Discard corrupt pages and orphan continuations. Diagnose truncation. Assemble laces per serial, ignoring unrecognized BOS streams including Skeleton.
+- OGG-D02 (RFC 7845 §§4–5, Xiph FLAC mapping 1.0, Vorbis I §§4.2–4.3). Keep OpusHead including gain, subtract pre-skip at 48 kHz and trim the end. Use native STREAMINFO for FLAC. Xiph-lace the three Vorbis headers. Estimate modes from the setup suffix, taking the longest valid table, and use adjacent block sizes. The initial half-block matches the single-page ffprobe fixture. A page granule anchors its completed packets.
+- OGG-D03 (RFC 7845 §4.6, RFC 3533 §6). Use the TS tail and probe budgets for EOS duration and granule bisection. Seek on the first track with 80 ms Opus pre-roll.
+- OGG-D04 (RFC 3533 §4). After EOS, match new streams in BOS order. Continue equal configurations on the previous sample timeline. Diagnose and stop on a changed configuration. Tail duration and random access refer to the first logical link.

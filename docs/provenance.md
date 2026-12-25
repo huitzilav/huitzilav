@@ -1,0 +1,86 @@
+# Provenance
+
+What HuitzilAV is built from: the libraries it uses, the texts it follows, and what was left out on purpose. The rules behind this are in [clean-room.md](clean-room.md).
+
+## Dependencies
+
+No library here is only available under the GPL, LGPL or AGPL. `r-efi`, which `Cargo.lock` lists for UEFI systems, offers the LGPL as one of three choices, and MIT is another. `cargo deny check` enforces that, with the list of allowed licences in [deny.toml](../deny.toml). Exact versions are in `Cargo.lock`. As of
+December 2026:
+
+| Library | Licence | For | Built with |
+|---|---|---|---|
+| encoding_rs | (Apache-2.0 or MIT) and BSD-3-Clause | Older text encodings in subtitles | `srt`, `ass` |
+| memchr | Unlicense or MIT | Fast search in MPEG-TS | `mpegts` |
+| miniz_oxide, adler2 | MIT, Zlib or Apache-2.0. adler2 also 0BSD | Compressed Matroska tracks | `matroska` |
+| ureq, ureq-proto, http, httparse, base64, bytes, itoa, log, once_cell, percent-encoding, utf8-zero | MIT or Apache-2.0. bytes: MIT | HTTP/1.1 | always (network crate) |
+| rustls, rustls-pki-types, zeroize | Apache-2.0 or MIT. rustls also ISC | TLS | `tls` |
+| rustls-webpki, untrusted | ISC | Checking certificates | `tls` |
+| ring | Apache-2.0 and ISC | Cryptography | `tls` |
+| subtle | BSD-3-Clause | Cryptography | `tls` |
+| webpki-roots | CDLA-Permissive-2.0 | Mozilla's list of root certificates | `tls` |
+| h2, tokio, tokio-util, slab, tracing | MIT | HTTP/2 | `http2` |
+| atomic-waker, equivalent, fnv, futures, hashbrown, indexmap, pin-project-lite | MIT or Apache-2.0 | HTTP/2 | `http2` |
+| h3 | MIT | HTTP/3 | `http3` |
+| quinn-proto, quinn-udp | MIT or Apache-2.0 | QUIC | `http3` |
+| socket2 and smaller helpers of these libraries | MIT or Apache-2.0, some also Zlib. One build helper also Unicode-3.0 | | `http3` |
+
+For tests and tools only: `rcgen` and its helpers (MIT or Apache-2.0) for test certificates, and `libfuzzer-sys` (MIT or Apache-2.0, and NCSA) for the fuzz targets. The
+[comparison on Android](../compare/android/README.md) uses Media3 and OkHttp (Apache-2.0), and the [comparison on a PC](../compare/ffmpeg/README.md) FFmpeg (LGPL-2.1 or later) as finished libraries.
+Neither is part of the engine.
+
+## Specifications
+
+The code and the [rule tables](rules/) cite them by section. Their text isn't copied.
+
+| For | Texts |
+|---|---|
+| Matroska, WebM | RFC 8794 (EBML), RFC 9559, the IETF drafts on codecs and tags |
+| MPEG-TS | ITU-T H.222.0 (the free edition of August 2023), ETSI EN 300 468, EN 300 743, TS 101 154 |
+| MP4 | Apple's QuickTime File Format, Microsoft's MS-SSTR, the W3C byte stream formats for Media Source Extensions, the MP4RA registry, the box syntax in MPEG's file format conformance repository (BSD-3-Clause-Clear) |
+| HLS | RFC 8216 and its successor draft |
+| AVI, WAV, Ogg, FLAC | Microsoft's RIFF pages, OpenDML, EBU documents on RF64 and BWF, RFC 2361, RFC 3533, RFC 9639, Vorbis I |
+| Video headers | ITU-T H.262, H.264, H.265 and H.273, SMPTE ST 2084, 2086 and 2094-40, ITU-T T.35 |
+| Audio headers | ETSI TS 102 366 and ATSC A/52 (AC-3), TS 103 420 (Atmos in E-AC-3), TS 102 114 and TS 103 491 (DTS), Dolby's TrueHD bitstream description, RFC 6716 and 7845 (Opus) |
+| Subtitles | W3C WebVTT, the Matroska pages on subtitles, for PGS see [below](#sup-files). SRT has no specification |
+| Network | RFC 9110 to 9114 and the RFCs on TLS, TCP, QUIC and congestion control that the rules name |
+
+Where no free text exists, the source is the output of a program (mostly `ffprobe`) for a test file, or a decision of this project. The rule tables say which.
+
+## Not used
+
+**ISO and IEC standards.** Their terms forbid using the texts with AI tools, even those that cost nothing. So nobody opened them for this project, and that has consequences: for the parts of MP4, AAC and
+MPEG audio that only ISO describes, the engine relies on the free texts above and on comparisons with other programs. Please don't quote ISO texts in issues.
+
+**Texts under ordinary copyright,** such as those of ITU, ETSI, Dolby or Apple, were read as any implementer reads them. None is redistributed here.
+
+## Test media
+
+The clips in `test-media/open` and in the tests were generated for this project with FFmpeg's programs from test pictures and tones. Their licence is that of the project. One font is embedded in
+some of them, see the [manifest](../test-media/open/MANIFEST.md). No clip comes from a real film.
+
+## Patents
+
+Some formats the engine reads are covered by patents of others, for example HEVC, AC-3 and E-AC-3, TrueHD, Dolby Vision and DTS. The engine reads the containers and the headers of these streams
+and never decodes them. Whether your product needs a licence, for its decoder for example, is for you to find out. The licence of this project gives no rights to such patents.
+
+## SUP files
+
+PGS subtitles (`.sup`) have no free specification. This is every fact the demuxer uses, and where it comes from. The demuxer splits display sets. It doesn't decode pictures.
+
+| Fact | Origin |
+|---|---|
+| Each segment starts with `PG`, a 32-bit time, a second 32-bit time, a type byte and a 16-bit size, all big-endian (13 bytes), then the data | Public format description [1]; confirmed with a `.sup` written by hand and read by the `ffprobe` binary (positions, sizes) |
+| Times count at 90 kHz. The second one (decode time) is usually zero, so it is ignored | [1]; `ffprobe` on the same file |
+| Types: `0x14` palette, `0x15` object, `0x16` composition, `0x17` window, `0x80` end | [1] |
+| A display set starts with a composition segment and ends with an end segment of size zero | [1]; patent application US 2009/0185789 A1 [2] |
+| Composition segment: width (2), height (2), one byte, number (2), state (1), then fields that are not needed here | [1] |
+| State `0x80` epoch start, `0x40` acquisition point, `0x00` normal | Values from [1]; meaning from [2] |
+| A normal set only holds changes and cannot be shown alone. The other two can | [2] |
+| In Matroska one block holds a display set without the 10 bytes of `PG` and times, but with type and size | The `ffmpeg` binary copying the hand-written file to MKV (72 = 22 + 13 + 10 + 24 + 3 bytes) |
+| A set stays on screen until the next one | Matroska subtitle page [3] |
+
+[1] blog.thescorpius.com, "Presentation Graphic Stream (SUP files) BluRay Subtitle Format" (2017).
+[2] patents.google.com/patent/US20090185789A1 (read in part; gives no numeric values).
+[3] matroska.org/technical/subtitles.html, "HDMV presentation graphics subtitles".
+
+No decoder, player or subtitle tool source was read.

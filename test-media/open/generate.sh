@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+set -euo pipefail
+out=${1:-$(dirname "$0")}
+mkdir -p "$out"
+cd "$out"
+font=$(fc-match -f '%{file}' 'Liberation Mono:style=Regular')
+[[ ${font##*/} == LiberationMono-Regular.ttf ]]
+cat > lines.srt <<'SRT'
+1
+00:00:00,100 --> 00:00:00,900
+Line one
+
+2
+00:00:01,000 --> 00:00:02,100
+Line two
+SRT
+cat > styled.ass <<'ASS'
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 160
+PlayResY: 96
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Liberation Mono,12,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,4,4,4,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.10,0:00:00.90,Default,,0,0,0,,{\pos(80,40)\b1\c&H00FFFF&}Styled line
+Dialogue: 0,0:00:01.00,0:00:02.10,Default,,0,0,0,,{\c&HFF8800&}Line two
+ASS
+
+encode() {
+    local file=$1
+    shift
+    ffmpeg -nostdin -v error -y -fflags +bitexact "$@" -map_metadata -1 \
+        -fflags +bitexact -flags "${flags:-+bitexact}" -threads 1 -t 2.2 "$file"
+}
+video=(-f lavfi -i testsrc2=s=160x96:r=24000/1001)
+audio=(-f lavfi -i sine=frequency=440:sample_rate=48000)
+avc=(-c:v libx264 -bf 0 -g 24)
+for ext in mkv mp4 ts; do
+    opts=()
+    if [[ $ext == mp4 ]]; then opts=(-movflags +faststart); fi
+    encode "avc.$ext" "${video[@]}" "${audio[@]}" "${avc[@]}" -c:a aac "${opts[@]}"
+    if [[ $ext != ts ]]; then
+        encode "hevc.$ext" "${video[@]}" "${audio[@]}" -c:v libx265 \
+            -x265-params pools=none:frame-threads=1:log-level=error:bframes=0 -c:a eac3 "${opts[@]}"
+    fi
+done
+for ext in mkv ts; do
+    encode "truehd.$ext" "${audio[@]}" -af 'pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0' -c:a truehd -strict -2
+    encode "dts.$ext" "${audio[@]}" -ac 2 -c:a dca -strict -2 -b:a 768k
+    fields=(-f lavfi -i testsrc2=s=160x96:r=50 -vf tinterlace=interleave_top -field_order tt)
+    flags=+ilme+ildct+bitexact encode "mpeg2-tff.$ext" "${fields[@]}" -c:v mpeg2video
+    encode "avc-tff.$ext" "${fields[@]}" "${avc[@]}" -x264opts tff=1
+done
+encode styled.mkv "${video[@]}" -i styled.ass "${avc[@]}" -c:s ass -attach "$font" -metadata:s:t mimetype=font/ttf
+encode lines.mkv "${video[@]}" -i lines.srt "${avc[@]}" -c:s srt
+encode languages.mkv "${audio[@]}" -map 0:a -map 0:a -map 0:a \
+    -c:a:0 aac -c:a:1 ac3 -c:a:2 libopus \
+    -metadata:s:a:0 language=eng -metadata:s:a:1 language=fra -metadata:s:a:2 language=spa \
+    -disposition:a:0 default -disposition:a:1 forced -disposition:a:2 0
+tone() {
+    local name=$1
+    shift
+    ffmpeg -v error -y -f lavfi -i sine=sample_rate=48000:duration=0.32 -bitexact "$@" "$name"
+}
+tone tone.flac -c:a flac
+python3 - <<'PY'
+import pathlib, subprocess, json, struct
+p = pathlib.Path('tone.flac').read_bytes()
+frames = json.loads(subprocess.check_output(['ffprobe','-v','error','-show_packets','-of','json','tone.flac']))['packets']
+table = b''.join(struct.pack('>QQH', f['pts'], int(f['pos'])-int(frames[0]['pos']), f['duration']) for f in frames)
+pathlib.Path('table.flac').write_bytes(p[:42]+b'\x03'+len(table).to_bytes(3,'big')+table+p[42:])
+PY
+tone tone.opus -c:a libopus
+tone vorbis.ogg -c:a libvorbis
+tone flac.oga -c:a flac
+tone pcm.wav -c:a pcm_s16le -write_bext 1
+tone pcm24.wav -c:a pcm_s24le
+tone float.wav -c:a pcm_f32le
+tone surround.wav -ac 6 -c:a pcm_s16le
+tone rf64.wav -rf64 always
+tone dts.wav -ac 2 -c:a dca -strict -2 -b:a 768k
+
+# AVI fixtures
+avi_clip() {
+    local name=$1
+    shift
+    ffmpeg -v error -y -f lavfi -i testsrc2=size=96x64:rate=10:duration=2 \
+        -f lavfi -i sine=sample_rate=32000:duration=2 -threads:v 1 -g 5 \
+        -fflags +bitexact -flags:v +bitexact -flags:a +bitexact "$@" "$name"
+}
+avi_clip visual.avi -c:v mpeg4 -vtag XVID -c:a libmp3lame -b:a 64k
+avi_clip bframes.avi -c:v libx264 -bf 2 -c:a ac3 -b:a 96k
+avi_clip odml.avi -c:v mjpeg -c:a pcm_s16le
+# Reuse the two reserved strl slots for super indexes and replace idx1.
+python3 - <<'PY'
+from pathlib import Path
+from struct import pack, iter_unpack, unpack_from
+path = Path('odml.avi')
+data = bytearray(path.read_bytes())
+base = data.index(b'movi')
+end = data.index(b'idx1', base)
+rows = list(iter_unpack('<4sIII', data[end+8:]))
+del data[end:]
+slot = 0
+for number, tag in enumerate((b'00dc', b'01wb')):
+    slot = data.index(b'JUNK', slot)
+    entries = [(offset+8, size) for kind, _, offset, size in rows if kind == tag]
+    body = pack('<HBBI4sQI', 2, 0, 1, len(entries), tag, base, 0)
+    body += b''.join(pack('<II', *entry) for entry in entries)
+    duration = sum(n for _, n in entries)//2 if number else len(entries)
+    data[slot:slot+4] = b'indx'
+    data[slot+8:slot+48] = pack('<HBBI4s12xQII', 4, 0, 0, 1, tag, len(data), len(body)+8, duration)
+    data += b'ix'+tag[:2]+pack('<I', len(body))+body
+data[4:8] = pack('<I', len(data)-8)
+path.write_bytes(data)
+PY

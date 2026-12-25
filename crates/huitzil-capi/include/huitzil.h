@@ -1,0 +1,370 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#ifndef HUITZIL_H
+#define HUITZIL_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* ABI 1.12. Zero initialize descriptors and set struct_size = sizeof(object)
+ * including on outputs. Future trailing bytes are ignored. All pointers must
+ * be aligned, live, and non-overlapping. Serialize calls except huitzil_interrupt. Callbacks
+ * must not throw, reenter (except huitzil_interrupt), or retain borrowed buffers. Keep opaque contexts
+ * alive through destroy (or successful I/O replacement), including when moving a handle between threads. */
+typedef struct huitzil_handle huitzil_handle;
+enum { HUITZIL_OK=0, HUITZIL_END=1, HUITZIL_NEEDS_REOPEN=2, HUITZIL_E_ARG=-1, HUITZIL_E_DATA=-2,
+ HUITZIL_E_IO=-3, HUITZIL_E_UNSUPPORTED=-4, HUITZIL_E_NOMEM=-5, HUITZIL_E_LIMIT=-6,
+ HUITZIL_E_ABORTED=-7, HUITZIL_E_NOT_CONTINUATION=-8, HUITZIL_E_INTERNAL=-9, HUITZIL_E_NOT_READY=-10, HUITZIL_E_NO_MEDIA=-11 };
+enum { HUITZIL_FORMAT_AUTO, HUITZIL_FORMAT_MKV, HUITZIL_FORMAT_MP4, HUITZIL_FORMAT_TS, HUITZIL_FORMAT_FLAC,
+ HUITZIL_FORMAT_OGG, HUITZIL_FORMAT_WAV, HUITZIL_FORMAT_AVI, HUITZIL_FORMAT_RAWAUDIO,
+ HUITZIL_FORMAT_SRT, HUITZIL_FORMAT_WEBVTT, HUITZIL_FORMAT_ASS, HUITZIL_FORMAT_SUP, HUITZIL_FORMAT_HLS=13 };
+enum { HUITZIL_IO_SEEKABLE=1, HUITZIL_KEY=1, HUITZIL_CORRUPT=2, HUITZIL_DISCARD=4 };
+enum { HUITZIL_VIDEO=1, HUITZIL_AUDIO, HUITZIL_SUBTITLE, HUITZIL_OTHER };
+enum { HUITZIL_DEFAULT=1, HUITZIL_FORCED=2, HUITZIL_HEARING_IMPAIRED=4, HUITZIL_VISUALLY_IMPAIRED=8,
+ HUITZIL_ORIGINAL=16, HUITZIL_COMMENTARY=32 };
+enum { HUITZIL_NONE=0, HUITZIL_LENGTH_PREFIXED_1=1, HUITZIL_LENGTH_PREFIXED_2=2,
+ HUITZIL_LENGTH_PREFIXED_4=4, HUITZIL_ANNEX_B=8 };
+enum { HUITZIL_WIDTH=1, HUITZIL_HEIGHT=2, HUITZIL_FRAME_RATE=4, HUITZIL_SAR=8, HUITZIL_FIELD_ORDER=16,
+ HUITZIL_ROTATION=32, HUITZIL_COLOR=64, HUITZIL_FULL_RANGE=128, HUITZIL_MASTERING=256,
+ HUITZIL_LIGHT=512, HUITZIL_SAMPLE_RATE=1024, HUITZIL_CHANNELS=2048, HUITZIL_BITS=4096, HUITZIL_PROFILE=8192 };
+enum { HUITZIL_PROGRESSIVE=1, HUITZIL_TOP_FIRST, HUITZIL_BOTTOM_FIRST, HUITZIL_INTERLACED };
+enum { HUITZIL_WILL_READ=1, HUITZIL_INDEX_AT, HUITZIL_SEEK_TARGET, HUITZIL_SEQUENTIAL, HUITZIL_KEEP, HUITZIL_LANDING };
+enum { HUITZIL_NOW=1, HUITZIL_SOON };
+enum { HUITZIL_CODEC_UNKNOWN=0,
+       HUITZIL_CODEC_H264=1,
+       HUITZIL_CODEC_HEVC=2,
+       HUITZIL_CODEC_AV1=3,
+       HUITZIL_CODEC_VP9=4,
+       HUITZIL_CODEC_AAC=5,
+       HUITZIL_CODEC_AC3=6,
+       HUITZIL_CODEC_EAC3=7,
+       HUITZIL_CODEC_OPUS=8,
+       HUITZIL_CODEC_FLAC=9,
+       HUITZIL_CODEC_MPEG1VIDEO=10,
+       HUITZIL_CODEC_MPEG2VIDEO=11,
+       HUITZIL_CODEC_MPEG4VISUAL=12,
+       HUITZIL_CODEC_VC1=13,
+       HUITZIL_CODEC_MP1=14,
+       HUITZIL_CODEC_MP2=15,
+       HUITZIL_CODEC_MP3=16,
+       HUITZIL_CODEC_AACLATM=17,
+       HUITZIL_CODEC_DTS=18,
+       HUITZIL_CODEC_TRUEHD=19,
+       HUITZIL_CODEC_PCMBLURAY=20,
+       HUITZIL_CODEC_DVBSUBTITLE=21,
+       HUITZIL_CODEC_DVBTELETEXT=22,
+       HUITZIL_CODEC_HDMVPGS=23,
+       HUITZIL_CODEC_HDMVTEXT=24,
+       HUITZIL_CODEC_BINDATA=25,
+       HUITZIL_CODEC_VP8=26,
+       HUITZIL_CODEC_THEORA=27,
+       HUITZIL_CODEC_MJPEG=28,
+       HUITZIL_CODEC_MSMPEG4V3=29,
+       HUITZIL_CODEC_WMV3=30,
+       HUITZIL_CODEC_VORBIS=31,
+       HUITZIL_CODEC_MLP=32,
+       HUITZIL_CODEC_ALAC=33,
+       HUITZIL_CODEC_PCM=34,
+       HUITZIL_CODEC_SUBRIP=35,
+       HUITZIL_CODEC_ASS=36,
+       HUITZIL_CODEC_WEBVTT=37,
+       HUITZIL_CODEC_DVDSUBTITLE=38,
+       HUITZIL_CODEC_PNG=39,
+       HUITZIL_CODEC_GIF=40,
+       HUITZIL_CODEC_TIFF=41,
+       HUITZIL_CODEC_TTF=42,
+       HUITZIL_CODEC_OTF=43
+};
+enum { HUITZIL_PROFILE_UNKNOWN=0,
+       HUITZIL_PROFILE_DTSCORE=1,
+       HUITZIL_PROFILE_DTSES=2,
+       HUITZIL_PROFILE_DTS9624=3,
+       HUITZIL_PROFILE_DTSHDHRA=4,
+       HUITZIL_PROFILE_DTSHDMA=5,
+       HUITZIL_PROFILE_DTSEXPRESS=6,
+       HUITZIL_PROFILE_DTSX=7,
+       HUITZIL_PROFILE_DTSUHD=8,
+       HUITZIL_PROFILE_TRUEHD=9,
+       HUITZIL_PROFILE_TRUEHDATMOS=10,
+       HUITZIL_PROFILE_EAC3=11,
+       HUITZIL_PROFILE_EAC3ATMOS=12
+};
+enum { HUITZIL_CONTINUES=0, HUITZIL_STARTS_AT=1, HUITZIL_NO_PADDING=1, HUITZIL_START_HINT=2, HUITZIL_SEEK_TOLERANCE=4 };
+enum { HUITZIL_DOLBY_VISION=1, HUITZIL_BLOCK_MAPPING, HUITZIL_BLOCK_ADDITIONAL, HUITZIL_HDR10_PLUS, HUITZIL_NEW_EXTRADATA };
+enum { HUITZIL_DV_BL=1, HUITZIL_DV_EL=2, HUITZIL_DV_RPU=4 };
+/* Track entries live through destroy. HUITZIL_DOLBY_VISION (full record) precedes
+ * HUITZIL_BLOCK_MAPPING entries (id, mapping_type, extra bytes or NULL/0, id zero when absent).
+ * Packets carry HUITZIL_BLOCK_ADDITIONAL or HUITZIL_HDR10_PLUS (complete T.35 payload),
+ * with stored id and mapping_type (0 if absent). WebVTT uses id 1 with UTF-8
+ * settings LF identifier LF. Packet lists and bytes survive huitzil_packet_free
+ * until huitzil_read_packet, huitzil_seek, huitzil_resume or huitzil_destroy on the same handle.
+ * Missing profile, level or compatibility is UINT8_MAX. HUITZIL_NEW_EXTRADATA
+ * replaces the track decoder configuration before this packet (id and
+ * mapping_type zero). HUITZIL_DISCARD is reserved. */
+typedef struct huitzil_side_data {
+    uint32_t struct_size, kind;
+    const uint8_t *data;
+    uint64_t size, id;
+    uint8_t profile, level, flags, compatibility;
+    uint64_t mapping_type, reserved[2];
+} huitzil_side_data;
+typedef struct huitzil_chapter {
+    uint32_t struct_size;
+    uint64_t uid;
+    int64_t start_us, end_us;
+    const char *title;
+    uint64_t reserved[4];
+} huitzil_chapter;
+typedef struct huitzil_attachment {
+    uint32_t struct_size;
+    const char *name, *media_type;
+    uint64_t size, reserved[4];
+} huitzil_attachment;
+typedef struct huitzil_diagnostic {
+    uint32_t struct_size, track;
+    const char *rule;
+    uint64_t offset, reserved[4];
+} huitzil_diagnostic;
+typedef struct huitzil_stats {
+    uint32_t struct_size;
+    uint64_t reads, bytes_read, bytes_direct, bytes_copied, resyncs, dropped_packets;
+    uint64_t reserved[4];
+} huitzil_stats;
+typedef struct huitzil_hint {
+    uint32_t struct_size;
+    uint32_t kind;
+    uint64_t offset;
+    uint64_t len;
+    uint32_t priority;
+    uint64_t reserved[4];
+} huitzil_hint;
+typedef struct huitzil_io {
+    uint32_t struct_size;
+    uint32_t flags;
+    uint64_t size;
+    void *opaque;
+    int64_t (*read_at)(void *, uint64_t, uint8_t *, uint64_t);
+    int32_t (*abort)(void *);
+    /* Ignore unknown hint kinds. HUITZIL_KEEP (priority 0) suggests loading
+     * offset and len behind all other work and keeping the bytes until close.
+     * HUITZIL_LANDING (priority 0) says reading resumes at offset for len bytes
+     * once the index arrives. Earlier hints still apply. */
+    void (*hint)(void *, const huitzil_hint *);
+    /* ABI 1.11, "resident". Nonzero if the range can be read without waiting.
+     * NULL means unknown and is treated as yes. Runs on the caller thread. */
+    int32_t (*resident)(void *opaque, uint64_t offset, uint64_t len);
+    uint64_t reserved[3];
+} huitzil_io;
+enum { HUITZIL_HLS_PLAYLIST = 1, HUITZIL_HLS_INIT, HUITZIL_HLS_MEDIA };
+enum { HUITZIL_HLS_UNCHANGED = 1 };          /* open result, playlist reloads only */
+enum { HUITZIL_HLS_ENDED = 1 };              /* huitzil_hls_info flags */
+
+typedef struct huitzil_hls_request {
+    uint32_t struct_size, kind;
+    const char *uri;                    /* resolved, UTF-8, valid during the call only */
+    uint64_t offset, len;               /* byte range. 0 and UINT64_MAX: the whole resource */
+    uint64_t sequence;                  /* media sequence number, HUITZIL_HLS_MEDIA only */
+    uint64_t reserved[4];
+} huitzil_hls_request;
+
+typedef struct huitzil_hls_stream {          /* filled in by open */
+    uint32_t struct_size, flags;        /* HUITZIL_IO_SEEKABLE or 0 */
+    uint64_t size;                      /* bytes in this range, UINT64_MAX if unknown */
+    void *opaque;
+    const char *uri;                    /* playlists: address after redirects, or NULL. Copied before close */
+    uint64_t reserved[4];
+} huitzil_hls_stream;
+
+typedef struct huitzil_hls_io {
+    uint32_t struct_size, flags;        /* flags 0 */
+    void *opaque;
+    int32_t (*open)(void *, const huitzil_hls_request *, huitzil_hls_stream *);
+    int64_t (*read_at)(void *, void *stream, uint64_t offset, uint8_t *, uint64_t);
+    void (*close)(void *, void *stream);
+    void (*upcoming)(void *, const huitzil_hls_request *);   /* optional */
+    int32_t (*abort)(void *);                           /* optional */
+    uint64_t reserved[4];
+} huitzil_hls_io;
+
+typedef struct huitzil_hls_info {
+    uint32_t struct_size, flags;        /* HUITZIL_HLS_ENDED: the list is complete */
+    int64_t start_us;                   /* packet clock origin, estimated for a direct open past segment zero */
+    int64_t listed_us;                  /* sum of the listed segment durations */
+    uint64_t segment_count;
+    uint64_t target_duration_us;        /* latest EXT-X-TARGETDURATION, zero if absent */
+    uint64_t reserved[3];
+} huitzil_hls_info;
+
+typedef struct huitzil_allocator {
+    uint32_t struct_size;
+    void *opaque;
+    void *(*alloc)(void *, uint64_t, uint64_t, void **);
+    void (*release)(void *, void *);
+    uint64_t reserved[4];
+} huitzil_allocator;
+typedef struct huitzil_config {
+    uint32_t struct_size;
+    uint32_t format;
+    uint64_t padding;
+    uint64_t align;
+    uint64_t flags;
+    uint64_t text_code_page; /* SRT and ASS fallback Windows code page, 0 selects 1252 */
+    int64_t start_time_us; /* HUITZIL_START_HINT only. For MP4, <=0 predicts playback from zero.
+                              MP4 and Matroska use the packet clock. HLS uses time from the
+                              first listed segment. See huitzil_open_hls. */
+    uint64_t seek_tolerance_us; /* HUITZIL_SEEK_TOLERANCE only, with struct_size >= 56. HLS may land this many
+                                 * microseconds early on open and seek. Zero keeps the usual scan.
+                                 * Values above INT64_MAX count as INT64_MAX. Other formats ignore it. */
+} huitzil_config;
+typedef struct huitzil_format {
+    uint32_t struct_size;
+    uint32_t format;
+    int64_t duration_us;
+    uint32_t track_count;
+    uint32_t chapter_count;
+    uint32_t attachment_count;
+    uint32_t seekable;
+    uint64_t reserved[4];
+} huitzil_format;
+typedef struct huitzil_track {
+    uint32_t struct_size;
+    uint32_t kind;
+    uint32_t codec;
+    uint8_t fourcc[4];
+    uint32_t tb_num;
+    uint32_t tb_den;
+    int64_t duration;
+    const char *language;
+    const char *name;
+    uint32_t flags;
+    uint32_t bitstream;
+    int64_t codec_delay_ns;
+    int64_t seek_preroll_ns;
+    const uint8_t *extradata;
+    uint64_t extradata_size;
+    uint32_t valid;
+    uint32_t width;
+    uint32_t height;
+    uint32_t fps_num;
+    uint32_t fps_den;
+    uint32_t sar_num;
+    uint32_t sar_den;
+    uint32_t field_order;
+    uint32_t rotation;
+    uint32_t primaries;
+    uint32_t transfer;
+    uint32_t matrix;
+    uint32_t full_range;
+    uint16_t mastering_xy[8];
+    uint32_t max_luminance;
+    uint32_t min_luminance;
+    uint32_t max_cll;
+    uint32_t max_fall;
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t bits_per_sample;
+    uint32_t profile;
+    uint32_t pcm_float;
+    uint32_t pcm_big_endian;
+    uint32_t side_data_count;
+    const huitzil_side_data *side_data;
+    uint64_t reserved[3];
+} huitzil_track;
+typedef struct huitzil_packet {
+    uint32_t struct_size;
+    uint32_t track;
+    int64_t pts;
+    int64_t dts;
+    int64_t duration;
+    uint64_t pos;
+    uint32_t flags;
+    uint32_t trim_start;
+    uint32_t trim_end;
+    uint32_t side_data_count;
+    void *data;
+    uint64_t size;
+    void *token;
+    const huitzil_side_data *side_data;
+    uint64_t reserved[3];
+} huitzil_packet;
+
+/* Major in high 16 bits. Capabilities are NUL-terminated format names
+ * (mkv, mp4, ts, flac, ogg, wav, avi, rawaudio, srt, webvtt, ass, sup, hls) or
+ * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance" or
+ * "hls_set_seek_tolerance". */
+uint32_t huitzil_abi_version(void);
+int32_t huitzil_has_capability(const char *name);
+/* kind 0 = header, 1 = packet. needed includes each NUL. Short buffers are unchanged. */
+int32_t huitzil_ass_font_names(const uint8_t *data, uint64_t len, uint32_t kind, char *out, uint64_t cap, uint64_t *needed);
+int32_t huitzil_probe(const uint8_t *bytes, uint64_t len, uint64_t size, uint32_t *format);
+/* read_at returns bytes read (short OK), zero at EOF or negative on error.
+ * abort, hint and resident are optional. Unknown size is UINT64_MAX. Config may be
+ * NULL. Zero padding and align select defaults of 64 each.
+ * Include HUITZIL_NO_PADDING in flags with padding=0 to request zero padding. alloc receives
+ * payload size and alignment and must supply payload PLUS padding bytes,
+ * exclusively writable until released. release handles undelivered tokens.
+ * NULL allocator selects engine heap. */
+int32_t huitzil_open(const huitzil_io *, const huitzil_allocator *, const huitzil_config *, huitzil_handle **);
+/* HLS callbacks run on the caller thread. Only huitzil_interrupt may reenter.
+ * open returns 0 once sent, negative on failure, or HUITZIL_HLS_UNCHANGED on
+ * playlist reload only. Report playlist redirects before returning and keep
+ * uri valid until close. Offset zero starts the requested range. read_at
+ * follows huitzil_io, with contiguous offsets unless seekable. abort is polled
+ * before and after open and read_at. Cancel blocked requests in the host.
+ * Each success gets one close even on error, interrupt, panic or destroy.
+ * At most one init and one media stream are open at once.
+ * upcoming returns immediately, replacing the last hint. Match URI and
+ * range before reuse. Drop outstanding hints after destroy.
+ * With "hls_start_hint", pass HUITZIL_START_HINT and a playlist position.
+ * After open, get huitzil_hls_info and seek to start_us + start_time_us.
+ * The first playable segment qualifies. Zero honors EXT-X-START and
+ * preserves ordinary playback until a seek. Negative hints open normally.
+ * The fixed origin is exact for segment zero. Later direct opens use
+ * preceding playlist durations, including gaps.
+ * Use format AUTO or HLS. Retry HUITZIL_E_NOT_READY later on growing lists. */
+int32_t huitzil_open_hls(const char *playlist_uri, const huitzil_hls_io *, const huitzil_allocator *,
+                    const huitzil_config *, huitzil_handle **);
+int32_t huitzil_hls_get_info(huitzil_handle *, huitzil_hls_info *);
+/* Check "hls_set_seek_tolerance" or huitzil_abi_version() >= 65545 (ABI 1.9).
+ * Set the tolerance for subsequent HLS seeks, capped at INT64_MAX.
+ * Zero restores the usual scan. No I/O, packet loss or interrupt change.
+ * Call outside callbacks. Returns HUITZIL_OK, HUITZIL_E_ARG for NULL or HUITZIL_E_UNSUPPORTED
+ * for other formats. Without HLS support always returns HUITZIL_E_UNSUPPORTED. */
+int32_t huitzil_hls_set_seek_tolerance(huitzil_handle *, uint64_t tolerance_us);
+int32_t huitzil_format_info(huitzil_handle *, huitzil_format *);
+/* Zero-based indices. Borrowed strings and extradata live through destroy.
+ * For MP4 and Matroska/WebM, query again after the first AVC or HEVC keyframe
+ * for missing colour and HDR fields. Earlier copies stay unchanged.
+ * valid is a bitmask. mastering_xy contains R,G,B,white x/y pairs.
+ * HUITZIL_COLOR includes unspecified CICP codes (2). HUITZIL_FULL_RANGE marks a known range.
+ * Unknown times are INT64_MIN. Track and packet times are track ticks
+ * except explicit _ns fields. */
+int32_t huitzil_track_info(huitzil_handle *, uint32_t index, huitzil_track *);
+int32_t huitzil_set_track_enabled(huitzil_handle *, uint32_t index, int32_t on);
+/* On OK the host owns its token. For engine heap packets instead call
+ * huitzil_packet_free once with the original handle before destroying it. */
+int32_t huitzil_read_packet(huitzil_handle *, huitzil_packet *);
+int32_t huitzil_packet_free(huitzil_handle *, huitzil_packet *);
+/* flags must be zero. Output is landing time or requested reopen time. */
+int32_t huitzil_seek(huitzil_handle *, int64_t time_us, uint32_t flags, int64_t *out_us);
+/* On success only, io replaces the previous descriptor and context. */
+int32_t huitzil_resume(huitzil_handle *, const huitzil_io *, uint32_t timeline, int64_t start_us);
+/* Interrupt may race any call except destroy. A blocked callback must return
+ * before the library can observe the flag. Clear on the owner thread. */
+int32_t huitzil_interrupt(huitzil_handle *);
+int32_t huitzil_clear_interrupt(huitzil_handle *);
+/* Chapter and attachment strings live until successful resume or destroy. */
+int32_t huitzil_chapter_info(huitzil_handle *, uint32_t index, huitzil_chapter *);
+int32_t huitzil_attachment_info(huitzil_handle *, uint32_t index, huitzil_attachment *);
+/* Same ownership and free as packets. Matroska requires seekable I/O. ASS fonts are resident. */
+int32_t huitzil_read_attachment(huitzil_handle *, uint32_t index, huitzil_packet *);
+/* Initialize struct_size for each slot. Drains up to cap, oldest first.
+ * Rule strings are static. UINT32_MAX means no track. */
+int32_t huitzil_take_diagnostics(huitzil_handle *, huitzil_diagnostic *, uint64_t cap, uint64_t *out_count);
+int32_t huitzil_counters(huitzil_handle *, huitzil_stats *);
+/* Returns HUITZIL_OK or HUITZIL_E_INTERNAL for a poisoned handle. */
+int32_t huitzil_state(huitzil_handle *);
+int32_t huitzil_destroy(huitzil_handle *);
+#ifdef __cplusplus
+}
+#endif
+#endif

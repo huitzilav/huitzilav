@@ -1,0 +1,72 @@
+# Packet source
+
+`huitzil-packet-source` is a C interface through which a host that already uses FFmpeg can take packets from this engine. It plays HLS only.
+[Its header](../../crates/huitzil-packet-source/include/huitzil_packet_source.h) has its own names and numbers, and the host translates them into
+FFmpeg's types. The header is the full reference. This is the part of the contract that the rules build on.
+
+## Contract
+
+- **One export.** `huitzil_packet_source_get_api(1)` returns a table of functions. Any other version returns NULL.
+- **One worker thread per stream** runs the engine and keeps packets ready in a queue. `create` returns at once. `wait_open` waits for the result.
+- **The host supplies the network** as callbacks: `open`, `read`, `final_uri`, `close`, `interrupt` and `released`. The worker calls all of
+  them except `interrupt`, which comes from the thread that seeks or cancels and must return at once.
+- **Network retries and login stay in the host.** Once a stream is open, a failed request stops loading until the next seek. `net_error` holds the host's code.
+- **Queued packets come first.** `state` shows a final status at once, while `read` still delivers what is in the queue.
+- **Accepted:** one H.264 or HEVC track with at most one AAC, AC-3 or E-AC-3 track. Subtitles and other kinds are left out. Everything else is refused
+  while opening with `HUITZIL_PKS_E_UNSUPPORTED`, so that the host can play the stream another way.
+
+**Threads.** `read` and `seek` come from one thread at a time. All other calls may come from any thread. `interrupt_read(1)` makes `read`
+return `HUITZIL_PKS_E_INTERRUPTED` until `interrupt_read(0)`, without losing a packet.
+
+**Growing lists.** When a list has nothing new, the worker waits and asks again. After `list_wait_ms` (60 seconds by default) it ends with
+`HUITZIL_PKS_E_LIST_STALLED`. A seek to a place that isn't listed returns `HUITZIL_PKS_E_NOT_LISTED` after one reload, and playback goes on. Opening at such
+a place waits for it on a growing list, up to the same limit, and then takes the end of the list. On a complete list it takes the end at once.
+
+**Times.** Packet times are passed on unchanged. `landed_us` is where delivery starts on that clock, and `list_position_us` is the same moment counted from
+the start of the list. On a stream opened in the middle, the second one relies on the listed durations and is an estimate.
+
+**End.** `HUITZIL_PKS_END` follows at least one packet since opening or the last seek. `HUITZIL_PKS_END_EMPTY` means there was none. A failure is never
+reported as an end. `HUITZIL_PKS_E_DATA` stands for one damaged place, and `read` can be called again.
+
+**Closing.** `cancel` never waits. It frees the queued packets, and blocked calls return `HUITZIL_PKS_E_CANCELLED`. The last `release` cancels too. The worker then
+closes its streams and calls `released` exactly once, as the last callback. Only after that may the host free its network object.
+A packet stays valid after its source is gone and can be freed from any thread, so the library has to stay loaded until the worker has ended and every packet is freed.
+
+## Rules
+
+Contract tests call the public table with shorter internal timers. The C smoke test uses the normal shared library.
+
+| Rule | Decision | Tests |
+|---|---|---|
+| PKS-D01 | Expose one versioned table. Check sizes before access and write outputs only on success. | c_host |
+| PKS-D02 | Align to 64 bytes and pad with 64 zero bytes. Each token owns its layout until freed. | packet_lifetime_and_limit, c_host |
+| PKS-D03 | Count packet allocations and setup bytes. Stop at the limit and resume at three quarters. | packet_lifetime_and_limit |
+| PKS-D04 | Use host I/O. Prepare one matching range during unread init and close each success once. | prepared_and_redirected, interrupted_preparation |
+| PKS-D05 | Only the worker uses the C handle. Copy borrowed setup before reading again. | changed_setup, packets_and_resume |
+| PKS-D06 | Accept one video and up to one audio track. Disable other kinds. | low_rate, low_rate_adts, ts_aac_configuration, ac3_without_setup |
+| PKS-D07 | Serialize interrupt changes under one lock. Cancel permanently and release the host last. | race_200, blocked_callbacks |
+| PKS-D08 | Charge only reload sleeps. Reset on growth or a list call over five seconds. | growth_and_end, slow_reload, cancel_wait |
+| PKS-D09 | Seek from a positive list offset. Clamp at the listed end after the wait or on completion. | past_list, growing_empty_end |
+| PKS-D10 | Start on a video keyframe. Drop audio ending before or at landing. Keep packet times. | packets_and_resume, audio_before_keyframe |
+| PKS-D11 | Keep the queue for an unlisted seek or read interrupt. Other failed seeks clear it. | unlisted_keeps_queue, interrupt_read |
+| PKS-D12 | Publish final status while draining. A successful seek restarts delivery. | empty_tail, failures, failed_seek_recovers |
+| PKS-D13 | Report a configured engine limit as unsupported. Reserve out-of-memory for allocation failure. | playlist_line_limit |
+
+## Details
+
+The default queue holds 16 MiB plus at most one crossing packet. Opening waits for all first packets, a full queue or termination.
+Once the landing is known, two seconds on one track also suffice. Missing start times use INT64_MIN.
+The maximum queued duration is the largest sum of known packet durations on one track.
+A list wait sleeps half a target duration, bounded to 250 ms through five seconds and the remaining budget.
+Before a handle exists there is no target duration available, so the minimum applies.
+
+A damaged place consumes one queue entry. After 100 consecutive data errors the worker stops loading. A network failure preserves
+the host error code. End without a deliverable packet is empty, including a complete TS containing only tables.
+On Windows link the static library with only `huitzil_packet_source_get_api` exported.
+
+Video requires decoder configuration. AAC with no configuration carries ADTS headers in the packets and must exceed 24 kHz.
+For other AAC, inspect the AudioSpecificConfig for rate and explicit SBR. With explicit SBR report its output rate, because the sample
+entry may hold the core rate (explicit_sbr_rate). A reserved output rate is refused. AC-3 and E-AC-3 may omit configuration.
+The packet source preserves the configuration bytes when supplied.
+
+An interrupted preparation is discarded. Only an actual request can report an unexpected interruption as a network failure.

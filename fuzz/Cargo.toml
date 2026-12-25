@@ -1,0 +1,161 @@
+[package]
+name = "huitzil-fuzz"
+description = "Coverage-guided fuzz targets (cargo-fuzz / libFuzzer); see README.md"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+huitzil = { package = "huitzil-capi", path = "../crates/huitzil-capi", features = ["fuzzing"] }
+libfuzzer-sys = "0.4"
+huitzil-core = { path = "../crates/huitzil-core" }
+huitzil-container = { path = "../crates/huitzil-container" }
+huitzil-hls = { path = "../crates/huitzil-hls" }
+huitzil-transport-http = { path = "../crates/huitzil-transport-http", features = ["fuzzing", "http3"] }
+rcgen = "0.13"
+
+[[bin]]
+name = "mp4"
+path = "fuzz_targets/mp4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ts"
+path = "fuzz_targets/ts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mkv"
+path = "fuzz_targets/mkv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hls_playlist"
+path = "fuzz_targets/hls_playlist.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hls_demux"
+path = "fuzz_targets/hls_demux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_parse"
+path = "fuzz_targets/http_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audio_profile"
+path = "fuzz_targets/audio_profile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rawaudio"
+path = "fuzz_targets/rawaudio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flac"
+path = "fuzz_targets/flac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ogg"
+path = "fuzz_targets/ogg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wav"
+path = "fuzz_targets/wav.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "avi"
+path = "fuzz_targets/avi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "capi"
+path = "fuzz_targets/capi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "subtitles"
+path = "fuzz_targets/subtitles.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sup"
+path = "fuzz_targets/sup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_answer"
+path = "fuzz_targets/http_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_plan"
+path = "fuzz_targets/http_plan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_pieces"
+path = "fuzz_targets/http_pieces.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_alt_svc"
+path = "fuzz_targets/http_alt_svc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http3_answer"
+path = "fuzz_targets/http3_answer.rs"
+test = false
+doc = false
+bench = false

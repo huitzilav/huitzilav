@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: MPL-2.0
+use huitzil_core::ByteSource;
+use huitzil_core::IoError;
+
+/// Kind of HLS segment requested from the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestKind {
+    /// Initialization segment from `EXT-X-MAP`.
+    Init,
+    /// Media segment with its RFC 8216 media sequence number.
+    Media { sequence: u64 },
+}
+
+/// Request passed to [`SegmentFetcher::open`] and [`SegmentFetcher::upcoming`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentRequest<'a> {
+    /// Resolved URI of the segment.
+    pub uri: &'a str,
+    /// Optional byte range `(offset, length)` from `EXT-X-BYTERANGE` or `EXT-X-MAP`.
+    pub byte_range: Option<(u64, u64)>,
+    /// Whether this is an initialization segment or a media segment.
+    pub kind: RequestKind,
+}
+
+/// Host-provided segment fetcher for [`crate::HlsDemuxer`].
+///
+/// `huitzil-hls` performs no network or filesystem I/O itself; all fetching goes through this trait.
+pub trait SegmentFetcher {
+    /// Concrete [`ByteSource`] returned for each opened segment.
+    type Source: ByteSource;
+
+    /// Open the requested segment for reading.
+    fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Self::Source, IoError>;
+
+    /// Open an uncached initialization segment and announce its first media
+    /// segment before reading any init bytes. Hosts whose open waits for
+    /// response headers may overlap these two requests. Only the init is
+    /// required to succeed. The subsequent media `open` remains authoritative.
+    fn open_init(
+        &mut self,
+        init: &SegmentRequest<'_>,
+        media: &SegmentRequest<'_>,
+    ) -> Result<Self::Source, IoError> {
+        let source = self.open(init)?;
+        self.upcoming(media);
+        Ok(source)
+    }
+
+    /// Only for playlists without `EXT-X-ENDLIST`: fetch the playlist again (RFC 8216 §6.3.4).
+    ///
+    /// Returning `Ok(None)` means nothing new is available yet; the host decides how long to wait
+    /// before answering or calling `read_packet` again.
+    fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
+        Ok(None)
+    }
+
+    /// Advisory notification of the next media segment the adapter will open (`HLS-D09`).
+    ///
+    /// May precede the first media open of a run. Replace any older hint,
+    /// and match the actual request before reusing prepared bytes. A seek
+    /// may step back or fail without opening the announced segment.
+    /// Return at once and fetch in the background: the demuxer waits for this
+    /// call, so a round trip spent here delays the open or seek.
+    /// Default implementation is a no-op.
+    fn upcoming(&mut self, _req: &SegmentRequest<'_>) {}
+}

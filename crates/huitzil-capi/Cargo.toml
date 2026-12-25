@@ -1,0 +1,23 @@
+[package]
+name = "huitzil-capi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "huitzil"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+huitzil-hls = { path = "../huitzil-hls", optional = true }
+huitzil-core = { path = "../huitzil-core" }
+huitzil-container = { path = "../huitzil-container", default-features=false, features=["isobmff","mpegts","matroska","rawaudio","flac","ogg","wav","avi","srt","webvtt"] }
+
+[features]
+default = ["ass","sup","hls"]
+hls = ["dep:huitzil-hls"]
+sup = ["huitzil-container/sup"]
+ass = ["huitzil-container/ass"]
+fuzzing = []

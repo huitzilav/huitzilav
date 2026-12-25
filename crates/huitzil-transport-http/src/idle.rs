@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MPL-2.0
+//! HTTP-D61 and D62 use separate stores with the same limits.
+use std::cell::Cell;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use ureq::http::uri::{Authority, Scheme};
+use ureq::unversioned::transport::{ConnectionDetails, Transport};
+
+thread_local! {
+    static BACKGROUND: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn with_choice<T>(background: bool, call: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BACKGROUND.set(self.0);
+        }
+    }
+    let _restore = Restore(BACKGROUND.replace(background));
+    call()
+}
+
+// Match ureq's PoolKey. Neither the authority nor the proxy belongs in Debug.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Key(Scheme, Authority, Option<ureq::Proxy>);
+
+impl Key {
+    pub fn from_details(details: &ConnectionDetails) -> Option<Self> {
+        Some(Self(
+            details.uri.scheme()?.clone(),
+            details.uri.authority()?.clone(),
+            details.config.proxy().cloned(),
+        ))
+    }
+}
+
+pub(crate) struct Socket {
+    pub transport: Box<dyn Transport>,
+    pub received: u64,
+}
+
+struct Entry<K, S> {
+    key: K,
+    since: Instant,
+    priority: u64,
+    socket: S,
+}
+
+pub(crate) struct Store<K = Key, S = Socket> {
+    entries: Mutex<Vec<Entry<K, S>>>,
+    total: usize,
+    per_host: usize,
+    age: Duration,
+}
+
+impl<K: Eq, S> Store<K, S> {
+    pub fn new(cfg: &crate::HttpClientConfig) -> Self {
+        Self {
+            entries: Mutex::default(),
+            total: cfg.max_idle_connections,
+            per_host: cfg.max_idle_connections_per_host,
+            age: Duration::from_millis(cfg.max_idle_age_ms),
+        }
+    }
+
+    // Entries are in return order. Move evictions out before closing any sockets.
+    fn edit<T>(&self, f: impl FnOnce(&mut Vec<Entry<K, S>>) -> T) -> T {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let expired = entries.partition_point(|e| e.since.elapsed() >= self.age);
+        let retired: Vec<_> = entries.drain(..expired).collect();
+        let result = f(&mut entries);
+        drop(entries);
+        drop(retired);
+        result
+    }
+
+    pub fn insert(&self, key: K, socket: S, priority: u64) {
+        if self.total == 0 || self.per_host == 0 || self.age.is_zero() {
+            return;
+        }
+        self.edit(|entries| {
+            let host_full = entries.iter().filter(|e| e.key == key).count() >= self.per_host;
+            entries.push(Entry {
+                key,
+                priority,
+                since: Instant::now(),
+                socket,
+            });
+            if !host_full && entries.len() <= self.total {
+                return None;
+            }
+            // min_by_key selects the oldest on ties, max_by_key the newest.
+            let last = entries.last()?;
+            let (i, _) = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| !host_full || e.key == last.key)
+                .min_by_key(|(_, e)| e.priority)?;
+            Some(entries.remove(i))
+        });
+    }
+
+    pub fn clear(&self) {
+        drop(self.edit(std::mem::take));
+    }
+
+    pub fn checkout(
+        &self,
+        key: &K,
+        coldest: Option<fn(&S) -> u64>,
+        mut healthy: impl FnMut(&mut S) -> bool,
+    ) -> Option<S> {
+        loop {
+            let mut entry = self.edit(|entries| {
+                let matching = entries.iter().enumerate().filter(|(_, e)| &e.key == key);
+                let (i, _) = if let Some(bytes) = coldest {
+                    matching.min_by_key(|(_, e)| bytes(&e.socket))
+                } else {
+                    matching.max_by_key(|(_, e)| e.priority)
+                }?;
+                Some(entries.remove(i))
+            })?;
+            if healthy(&mut entry.socket) && entry.since.elapsed() < self.age {
+                return Some(entry.socket);
+            }
+        }
+    }
+}
+
+impl Store {
+    pub fn put(&self, key: Key, socket: Socket) {
+        let priority = u64::from(socket.received >= 256 << 10);
+        self.insert(key, socket, priority);
+    }
+
+    pub fn take(&self, key: &Key) -> Option<Socket> {
+        self.checkout(key, BACKGROUND.get().then_some(|s| s.received), |s| {
+            s.transport.is_open()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

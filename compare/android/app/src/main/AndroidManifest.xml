@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="Media bench" android:usesCleartextTraffic="true" android:largeHeap="false" android:allowBackup="false">
+        <profileable android:shell="true" />
+        <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" />
+    </application>
+</manifest>

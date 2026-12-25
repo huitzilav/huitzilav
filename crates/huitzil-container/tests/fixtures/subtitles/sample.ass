@@ -1,0 +1,9 @@
+[Script Info]
+ScriptType: v4.00+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize
+Style: Default,Demo,20
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.30,Default,,0000,0000,0000,,First, line
+Dialogue: 1,0:00:03.00,0:00:04.00,Default,A,0,0,0,,{\fnSecond}Hello

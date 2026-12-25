@@ -1,0 +1,92 @@
+{
+    "packets": [
+        {
+            "codec_type": "subtitle",
+            "stream_index": 0,
+            "pts": 125,
+            "pts_time": "0.125000",
+            "dts": 125,
+            "dts_time": "0.125000",
+            "duration": 1625,
+            "duration_time": "1.625000",
+            "size": "30",
+            "pos": "405",
+            "flags": "K__",
+            "data_hash": "adler32:9b2d0a3b"
+        },
+        {
+            "codec_type": "subtitle",
+            "stream_index": 0,
+            "pts": 2000,
+            "pts_time": "2.000000",
+            "dts": 2000,
+            "dts_time": "2.000000",
+            "duration": 1500,
+            "duration_time": "1.500000",
+            "size": "18",
+            "pos": "447",
+            "flags": "K__",
+            "data_hash": "adler32:3ee90685"
+        }
+    ],
+    "streams": [
+        {
+            "index": 0,
+            "codec_name": "subrip",
+            "codec_long_name": "SubRip subtitle",
+            "codec_type": "subtitle",
+            "codec_tag_string": "[0][0][0][0]",
+            "codec_tag": "0x0000",
+            "r_frame_rate": "0/0",
+            "avg_frame_rate": "0/0",
+            "time_base": "1/1000",
+            "start_pts": 125,
+            "start_time": "0.125000",
+            "duration_ts": 3500,
+            "duration": "3.500000",
+            "nb_read_packets": "2",
+            "disposition": {
+                "default": 0,
+                "dub": 0,
+                "original": 0,
+                "comment": 0,
+                "lyrics": 0,
+                "karaoke": 0,
+                "forced": 0,
+                "hearing_impaired": 0,
+                "visual_impaired": 0,
+                "clean_effects": 0,
+                "attached_pic": 0,
+                "timed_thumbnails": 0,
+                "non_diegetic": 0,
+                "captions": 0,
+                "descriptions": 0,
+                "metadata": 0,
+                "dependent": 0,
+                "still_image": 0,
+                "multilayer": 0
+            },
+            "tags": {
+                "DURATION": "00:00:03.500000000"
+            }
+        }
+    ],
+    "chapters": [
+
+    ],
+    "format": {
+        "filename": "cues.mkv",
+        "nb_streams": 1,
+        "nb_programs": 0,
+        "nb_stream_groups": 0,
+        "format_name": "matroska,webm",
+        "format_long_name": "Matroska / WebM",
+        "duration": "3.500000",
+        "size": "527",
+        "bit_rate": "1204",
+        "probe_score": 100,
+        "tags": {
+            "encoder": "Lavf"
+        }
+    }
+}

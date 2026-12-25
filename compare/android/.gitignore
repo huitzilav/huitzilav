@@ -1,0 +1,7 @@
+build/
+.gradle/
+jniLibs/
+__pycache__/
+Cargo.lock
+list-*.txt
+*.jsonl

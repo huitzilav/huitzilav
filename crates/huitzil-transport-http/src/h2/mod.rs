@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: MPL-2.0
+//! A single driver owns h2, TLS and all callbacks. Handles only queue commands.
+pub(crate) mod pieces;
+#[cfg(test)]
+pub(crate) mod tests;
+mod wire;
+
+use ::h2::{Reason, RecvStream, SendStream, client};
+use bytes::Bytes;
+use http::{HeaderMap, Request, StatusCode};
+use std::collections::VecDeque;
+use std::net::{Shutdown, TcpStream};
+use std::pin::Pin;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
+};
+use std::task::{Context, Poll, Wake, Waker, ready};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub(crate) trait Sink: Send {
+    /// `silence`: how long nothing at all had arrived before this answer.
+    fn head(&mut self, status: StatusCode, headers: HeaderMap, silence: Duration) -> bool;
+    fn data(&mut self, data: Bytes) -> bool;
+    fn end(&mut self, result: Result<(), StreamError>);
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum StreamError {
+    GoAway,
+    Refused,
+    RequireHttp1,
+    Reset,
+    Lost,
+}
+impl From<::h2::Error> for StreamError {
+    fn from(e: ::h2::Error) -> Self {
+        match e.reason() {
+            Some(Reason::HTTP_1_1_REQUIRED) => Self::RequireHttp1,
+            Some(Reason::REFUSED_STREAM) => Self::Refused,
+            _ if e.is_go_away() && e.is_remote() => Self::GoAway,
+            _ if e.is_reset() => Self::Reset,
+            _ => Self::Lost,
+        }
+    }
+}
+struct Unpark(thread::Thread);
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark()
+    }
+}
+struct Pending {
+    id: usize,
+    request: Request<()>,
+    body: Option<Bytes>,
+    sink: Box<dyn Sink>,
+}
+enum Command {
+    Send(Box<Pending>),
+    Cancel(usize),
+    Idle(Instant),
+}
+struct Shared {
+    commands: Mutex<Option<VecDeque<Command>>>,
+    usable: AtomicBool,
+    limit: AtomicUsize,
+    last: Mutex<Instant>,
+    meter: Arc<wire::Meter>,
+    /// How much the server may have under way, for all answers together.
+    window: AtomicU32,
+    ping: Mutex<Ping>,
+}
+#[derive(Default)]
+struct Ping {
+    wanted: bool,
+    echo: Option<Echo>,
+}
+/// The answer to a ping.
+#[derive(Clone, Copy)]
+pub(crate) struct Echo {
+    pub at: Instant,
+    pub took: Duration,
+}
+/// How much may be under way until the reader knows better. What was allowed once cannot be taken
+/// back, so this is little more than an opening needs.
+const START: u32 = 1 << 20;
+pub(crate) struct Session {
+    shared: Arc<Shared>,
+    tcp: TcpStream,
+    driver: thread::Thread,
+    next: AtomicUsize,
+}
+impl Session {
+    pub fn start(tcp: TcpStream, tls: rustls::ClientConnection) -> std::io::Result<Arc<Self>> {
+        let shared = Arc::new(Shared {
+            commands: Mutex::new(Some(VecDeque::new())),
+            usable: AtomicBool::new(true),
+            limit: AtomicUsize::new(usize::MAX),
+            last: Mutex::new(Instant::now()),
+            meter: Default::default(),
+            window: AtomicU32::new(START),
+            ping: Default::default(),
+        });
+        let state = shared.clone();
+        let socket = tcp.try_clone()?;
+        let driver = thread::Builder::new().name("hz-h2".into()).spawn(move || {
+            let waker = Waker::from(Arc::new(Unpark(thread::current())));
+            let cx = &mut Context::from_waker(&waker);
+            if let Ok(wire) = wire::Wire::new(socket, tls.into(), state.meter.clone()) {
+                state.run(wire, cx);
+            }
+            state.usable.store(false, Relaxed);
+            let rest = state.commands.lock().unwrap().take();
+            for cmd in rest.into_iter().flatten() {
+                if let Command::Send(mut p) = cmd {
+                    p.sink.end(Err(StreamError::Lost))
+                }
+            }
+        })?;
+        Ok(Arc::new(Self {
+            shared,
+            tcp,
+            driver: driver.thread().clone(),
+            next: AtomicUsize::new(1),
+        }))
+    }
+    fn push(&self, cmd: Command) -> bool {
+        let mut lock = self.shared.commands.lock().unwrap();
+        let Some(q) = lock.as_mut() else { return false };
+        q.push_back(cmd);
+        drop(lock);
+        self.driver.unpark();
+        true
+    }
+    pub fn request(
+        &self,
+        request: Request<()>,
+        body: Option<Bytes>,
+        sink: Box<dyn Sink>,
+    ) -> Result<usize, StreamError> {
+        let id = self.next.fetch_add(1, Relaxed);
+        self.push(Command::Send(Box::new(Pending {
+            id,
+            request,
+            body,
+            sink,
+        })))
+        .then_some(id)
+        .ok_or(StreamError::Lost)
+    }
+    /// Asynchronous. Retire the sink's token before calling. A callback may already
+    /// be running or waiting for the caller's lock, so a barrier would deadlock.
+    pub fn cancel(&self, id: usize) {
+        self.push(Command::Cancel(id));
+    }
+    /// Queue cancellation before the next borrower can submit any work.
+    pub fn idle(&self, until: Instant) -> bool {
+        self.push(Command::Idle(until))
+    }
+    /// How much the server may have under way. It keeps what it was allowed before.
+    pub fn window(&self, bytes: u32) {
+        if self.shared.window.swap(bytes, Relaxed) != bytes {
+            self.driver.unpark();
+        }
+    }
+    /// Measures the round trip without a request. The answer to an earlier ping no longer counts.
+    pub fn ping(&self) {
+        *self.shared.ping.lock().unwrap() = Ping {
+            wanted: true,
+            echo: None,
+        };
+        self.driver.unpark();
+    }
+    pub fn echo(&self) -> Option<Echo> {
+        self.shared.ping.lock().unwrap().echo.take()
+    }
+    /// From now on, `pause` tells the longest pause in what the connection carries, counted from
+    /// the last data before.
+    pub fn watch(&self) {
+        self.shared.meter.gap.store(0, Relaxed);
+    }
+    pub fn pause(&self) -> Duration {
+        Duration::from_micros(self.shared.meter.gap.load(Relaxed))
+            .max(self.last_activity().elapsed())
+    }
+    pub fn usable(&self) -> bool {
+        self.shared.usable.load(Relaxed)
+    }
+    pub fn max_streams(&self) -> usize {
+        self.shared.limit.load(Relaxed)
+    }
+    /// Bytes that came over this connection.
+    pub fn received(&self) -> u64 {
+        self.shared.meter.received.load(Relaxed)
+    }
+    pub fn last_activity(&self) -> Instant {
+        *self.shared.last.lock().unwrap()
+    }
+    pub fn close(&self) {
+        self.shared.usable.store(false, Relaxed);
+        let _ = self.tcp.shutdown(Shutdown::Both);
+        self.driver.unpark();
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+
+struct Stream {
+    id: usize,
+    send: SendStream<Bytes>,
+    response: client::ResponseFuture,
+    recv: Option<RecvStream>,
+    sink: Box<dyn Sink>,
+}
+impl Stream {
+    fn poll(&mut self, cx: &mut Context<'_>, silence: Duration) -> Poll<Result<bool, StreamError>> {
+        if self.recv.is_none() {
+            let (parts, body) = ready!(Pin::new(&mut self.response).poll(cx))?.into_parts();
+            if parts.headers.len() > 128 {
+                return Poll::Ready(Err(StreamError::Reset));
+            }
+            if !self.sink.head(parts.status, parts.headers, silence) {
+                return Poll::Ready(Ok(false));
+            }
+            self.recv = Some(body);
+        }
+        if let Some(body) = &mut self.recv {
+            while let Some(chunk) = ready!(body.poll_data(cx)) {
+                let bytes = chunk?;
+                let size = bytes.len();
+                let keep = self.sink.data(bytes);
+                body.flow_control().release_capacity(size)?;
+                if !keep {
+                    return Poll::Ready(Ok(false));
+                }
+            }
+            ready!(body.poll_trailers(cx))?;
+        }
+        Poll::Ready(Ok(true))
+    }
+    fn finish(&mut self, outcome: Result<bool, StreamError>) {
+        match outcome {
+            Ok(false) => self.send.send_reset(Reason::CANCEL),
+            other => self.sink.end(other.map(|_| ())),
+        }
+    }
+}
+impl Shared {
+    fn run(&self, wire: wire::Wire, cx: &mut Context<'_>) {
+        let mut handshake = Box::pin(
+            client::Builder::new()
+                .enable_push(false)
+                .initial_window_size(16 << 20)
+                .initial_connection_window_size(START)
+                // Would follow the small window otherwise.
+                .data_frame_budget(16 << 20)
+                .max_frame_size(64 << 10)
+                .max_header_list_size(64 << 10)
+                .handshake::<_, Bytes>(wire),
+        );
+        let (mut tx, mut conn) = loop {
+            match handshake.as_mut().poll(cx) {
+                Poll::Ready(Ok(pair)) => break pair,
+                Poll::Ready(Err(_)) => return,
+                Poll::Pending => thread::park(),
+            }
+        };
+        let mut active = Vec::<Stream>::new();
+        let mut waiting = VecDeque::new();
+        let mut idle = None;
+        let mut window = START;
+        let mut pings = conn.ping_pong();
+        let mut pinged = None;
+        loop {
+            let target = self.window.load(Relaxed);
+            if target != window {
+                window = target;
+                conn.set_target_window_size(window);
+            }
+            if pinged.is_none() && std::mem::take(&mut self.ping.lock().unwrap().wanted) {
+                pinged = pings
+                    .as_mut()
+                    .and_then(|p| p.send_ping(::h2::Ping::opaque()).ok())
+                    .map(|()| Instant::now());
+            }
+            let done = Pin::new(&mut conn).poll(cx);
+            self.limit
+                .store(conn.max_concurrent_send_streams(), Relaxed);
+            let commands = self
+                .commands
+                .lock()
+                .unwrap()
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default();
+            for cmd in commands {
+                match cmd {
+                    Command::Send(p) => {
+                        idle = None;
+                        waiting.push_back(p);
+                    }
+                    Command::Idle(until) => {
+                        for mut s in active.drain(..) {
+                            s.finish(Ok(false));
+                        }
+                        waiting.clear();
+                        idle = Some(until);
+                    }
+                    Command::Cancel(id) => {
+                        waiting.retain(|p| p.id != id);
+                        if let Some(i) = active.iter().position(|s| s.id == id) {
+                            active.swap_remove(i).finish(Ok(false))
+                        }
+                    }
+                }
+            }
+            let silence = Duration::from_micros(self.meter.silence.swap(0, Relaxed));
+            let mut again = false;
+            if let (Some(sent), Some(p)) = (pinged, &mut pings)
+                && matches!(p.poll_pong(cx), Poll::Ready(Ok(_)))
+            {
+                pinged = None;
+                let at = Instant::now();
+                let mut ping = self.ping.lock().unwrap();
+                again = ping.wanted;
+                ping.echo = (!again).then(|| Echo {
+                    at,
+                    took: at - sent,
+                });
+            }
+            active.retain_mut(|s| match s.poll(cx, silence) {
+                Poll::Pending => true,
+                Poll::Ready(result) => {
+                    s.finish(result);
+                    false
+                }
+            });
+            let mut sent = again;
+            loop {
+                match tx.poll_ready(cx) {
+                    Poll::Pending => break,
+                    Poll::Ready(Err(e)) => {
+                        self.usable.store(false, Relaxed);
+                        let error = StreamError::from(e);
+                        for mut p in waiting.drain(..) {
+                            p.sink.end(Err(error))
+                        }
+                        break;
+                    }
+                    Poll::Ready(Ok(())) => {}
+                }
+                if done.is_ready() || active.len() >= self.limit.load(Relaxed) {
+                    break;
+                }
+                let Some(p) = waiting.pop_front() else { break };
+                let Pending {
+                    id,
+                    request,
+                    body,
+                    mut sink,
+                } = *p;
+                match tx.send_request(request, body.is_none()) {
+                    Ok((response, mut send)) => {
+                        if let Some(body) = body
+                            && let Err(e) = send.send_data(body, true)
+                        {
+                            sink.end(Err(e.into()));
+                            continue;
+                        }
+                        active.push(Stream {
+                            id,
+                            send,
+                            response,
+                            recv: None,
+                            sink,
+                        });
+                        sent = true;
+                    }
+                    Err(e) => sink.end(Err(e.into())),
+                }
+            }
+            if let Poll::Ready(result) = done {
+                let error = result
+                    .err()
+                    .map(StreamError::from)
+                    .unwrap_or(StreamError::Lost);
+                for mut s in active {
+                    s.sink.end(Err(error))
+                }
+                for mut p in waiting {
+                    p.sink.end(Err(error))
+                }
+                return;
+            }
+            if !active.is_empty() || sent {
+                *self.last.lock().unwrap() = Instant::now()
+            }
+            if let Some(until) = idle {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return;
+                }
+                thread::park_timeout(left);
+            } else if !sent {
+                thread::park()
+            }
+        }
+    }
+}

@@ -1,0 +1,9 @@
+# Example manifest for crates/huitzil-container/tests/local_samples_tests.rs.
+# Copy to test-media/local/samples.txt (gitignored) or point HUITZIL_LOCAL_SAMPLES at it.
+# One sample per line: <feature-id> <absolute path>. Several lines per feature are fine.
+# Feature ids: truehd-atmos eac3-atmos dts-hdma dtsx dts-es pgs dvbsub dvdsub dv5 dv81 dv84
+# Containers: .mkv .mp4 .ts .m2ts (raw .thd/.dts/.sup cannot be opened; wrap them with
+# `ffmpeg -i in.thd -c copy out.mkv`).
+truehd-atmos /path/to/truehd-atmos.mkv
+pgs /path/to/sample.m2ts
+dv81 /path/to/sample.mp4

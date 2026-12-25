@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "compare-engine"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+huitzil-container = { path = "../../../crates/huitzil-container" }
+huitzil-core = { path = "../../../crates/huitzil-core" }
+huitzil-transport-http = { path = "../../../crates/huitzil-transport-http" }
+
+# Its own workspace, so the main one does not include it.
+[workspace]

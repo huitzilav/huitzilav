@@ -1,0 +1,18 @@
+[package]
+name = "huitzil-hls"
+description = "HLS VOD and EVENT playlist parser and demuxer adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+huitzil-core = { path = "../huitzil-core" }
+huitzil-container = { path = "../huitzil-container" }
+
+[dev-dependencies]
+huitzil-transport-http = { path = "../huitzil-transport-http" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

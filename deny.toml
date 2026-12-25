@@ -1,0 +1,36 @@
+# cargo-deny configuration for HuitzilAV.
+# Enforces the project's permissive-only licence rule (no GPL/LGPL/AGPL or copyleft).
+
+[advisories]
+# Default deny for vulnerabilities and unmaintained crates.
+ignore = []
+
+[licenses]
+# Only permissive licences actually used by workspace dependencies.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+# Only used while building, by the derive macros for the errors of quinn-proto (feature `http3`).
+exceptions = [{ name = "unicode-ident", allow = ["Unicode-3.0"] }]
+
+[licenses.private]
+# The workspace's own crates (MPL-2.0) are not published and are not dependencies.
+ignore = true
+
+[bans]
+# Warn on duplicate crate versions in the dependency graph.
+multiple-versions = "warn"
+
+[sources]
+# Allow only crates.io.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

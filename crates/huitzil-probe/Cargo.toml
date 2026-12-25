@@ -1,0 +1,13 @@
+[package]
+name = "huitzil-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+huitzil-core = { path = "../huitzil-core" }
+huitzil-container = { path = "../huitzil-container" }
+huitzil-transport-http = { path = "../huitzil-transport-http" }
+huitzil-hls = { path = "../huitzil-hls" }
