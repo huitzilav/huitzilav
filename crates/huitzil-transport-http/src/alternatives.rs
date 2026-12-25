@@ -8,6 +8,8 @@ use crate::Http3Server;
 const LIMIT: usize = 64;
 const HOUR: Duration = Duration::from_secs(3600);
 const DAY: Duration = Duration::from_secs(86400);
+/// An offer counts no longer than this, whatever the server says.
+const MONTH: Duration = Duration::from_secs(30 * 86400);
 /// A handshake over QUIC that takes longer doesn't get through.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(4);
 
@@ -234,7 +236,7 @@ impl Alternatives {
     pub fn restore(&self, servers: impl IntoIterator<Item = Http3Server>, now: SystemTime) {
         // Saved entries are already newest first. This run's entries are newer still.
         let mut entries = self.entries();
-        let capped = |t: SystemTime| now.checked_add(DAY).map_or(t, |cap| cap.min(t));
+        let capped = |t: SystemTime, most| now.checked_add(most).map_or(t, |cap| cap.min(t));
         for server in servers {
             if entries.len() == LIMIT {
                 break;
@@ -252,14 +254,14 @@ impl Alternatives {
                 port: server.port,
                 service: Some(Service {
                     port: server.http3_port,
-                    until: capped(server.until),
+                    until: capped(server.until, MONTH),
                     persist: server.persist,
                     handshake: Some(server.handshake.min(PATIENCE)),
                     asked: false,
                 }),
                 tcp: server.tcp_speed.map(|rate| rate as f64),
                 slower: server.slower_films.min(1),
-                rests: server.rests_until.map(capped),
+                rests: server.rests_until.map(|t| capped(t, DAY)),
                 ..Default::default()
             });
         }
@@ -311,7 +313,7 @@ fn parse<'a>(
         let seconds = member
             .ma
             .saturating_sub(u128::from(age))
-            .min(u128::from(DAY.as_secs())) as u64;
+            .min(u128::from(MONTH.as_secs())) as u64;
         if seconds > 0
             && let Some(port) = member.http3_port(host)
             && let Some(until) = now.checked_add(Duration::from_secs(seconds))

@@ -43,7 +43,9 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 
 Off by default. [http3.md](http3.md#open) has its own list. The most important points:
 
-- A film that starts less than 45 s after the last one stays on HTTP/2, because it takes over the open connections. That starts it quickly, but its skips are slower than over HTTP/3.
+- The first film on a server runs over HTTP/2, and so do those that start less than 45 s after it, because they take over its connections. Their skips are slower than over HTTP/3. After a longer break
+  HTTP/3 is used, also for films that follow one another. An app that stores what `HttpClient::http3_servers` returns and hands it back at the next start has this only once per server, for as long as the
+  server's offer lasts (30 days at most).
 - One film on the Xbox went back to HTTP/2 after 102 KB for an unknown reason. It didn't happen again in 26 films.
 - With lost packets it needs two to five times the processor time of HTTP/2.
 - `h3`, the library for the protocol, calls itself experimental. Five faults in it are worked around (HTTP-D88).

@@ -324,8 +324,21 @@ Sizes are estimates of code without tests.
 | **HTTPS records** in DNS ([RFC 9460](https://www.rfc-editor.org/rfc/rfc9460.html)) | They come before the first connection. But the standard library can't ask for them. So another call on each platform, or our own DNS client, which goes around the system's settings | Not built. Servers at home rarely have such a record |
 | Stored by the app | The app can store what the engine found out and hand it back at the next start | **Built**, together with `Alt-Svc` |
 
-The memory holds host, port, until when, and the last handshake time. `ma` counts, but a day at most, and `Alt-Svc: clear` deletes the entry. Only the same host name is accepted, with the usual
+The memory holds host, port, until when, and the last handshake time. `ma` counts, but 30 days at most (without it a day, as the RFC says), and `Alt-Svc: clear` deletes the entry. Only the same host name is accepted, with the usual
 check of the certificate. When the network changes, entries without `persist=1` go, as the RFC asks.
+
+**A forgotten server costs a whole evening.** The first film then opens over HTTP/2, and those that follow it take over its connections. Until 2026-12-25 every server was forgotten after a day. Two films in
+a row on the real server (136 ms), the second with five skips, five runs each in turn:
+
+| | Server not known, HTTP/2 | Known, HTTP/3 |
+|---|---|---|
+| First film, first MiB from the middle | 1567 ms | **1085 ms** |
+| The next film, the same | 347 (up to 994) ms | 356 (up to 369) ms |
+| First MiB after a skip in it, median (slowest) | 261 (860) ms | **228 (293) ms** |
+| Skips over 400 ms | 9 of 25 | **0 of 25** |
+
+A trial let a film that runs over HTTP/2 change to HTTP/3 while it plays. It was put aside: in a comparison during quiet playback nginx looks quick, because it only holds back larger pieces, and then
+some skips took up to eight times as long as over HTTP/2. With the longer memory the case is rare.
 
 ### 2. UDP that is blocked or slow
 

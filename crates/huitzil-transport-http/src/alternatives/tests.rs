@@ -97,9 +97,10 @@ fn age_before_cap_and_first_parameter_wins() {
         (
             ";ma=999999999999999999999999999999999999999999",
             u64::MAX,
-            86400,
+            30 * 86400,
             false,
         ),
+        (";ma=2592000", 0, 30 * 86400, false),
     ] {
         let store = Alternatives::default();
         let field = format!("h3=\":4\"{params}");
@@ -286,12 +287,27 @@ fn slower_films_count_after_a_restart() {
     assert_eq!(server.slower_films, 1);
 }
 
+/// An evening off, and the server is still known.
+#[test]
+fn a_server_is_known_as_long_as_it_says() {
+    let store = Alternatives::default();
+    learn(&store, 443, r#"h3=":3";ma=2592000"#);
+    store.connected(HOST, 443, 3, RTT, Instant::now());
+    let later = NOW + 3 * DAY;
+    let again = Alternatives::default();
+    again.restore(store.export(NOW), later);
+    for store in [store, again] {
+        let offer = store.find(HOST, 443, later, Instant::now());
+        assert_eq!(offer.and_then(|o| o.handshake), Some(RTT));
+    }
+}
+
 fn saved(port: u16) -> Http3Server {
     Http3Server {
         host: HOST.into(),
         port,
         http3_port: 4,
-        until: NOW + DAY * 2,
+        until: NOW + MONTH * 2,
         persist: true,
         handshake: RTT,
         tcp_speed: Some(5_000_000),
@@ -330,7 +346,7 @@ fn restore_filters_caps_and_respects_live_state() {
     assert_eq!(
         store.export(NOW),
         [Http3Server {
-            until: NOW + DAY,
+            until: NOW + MONTH,
             ..saved(6)
         }]
     );
