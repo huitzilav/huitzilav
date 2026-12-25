@@ -598,9 +598,8 @@ fn reuse_limits() {
         })
         .unwrap();
         finish(film(&client, &s, "first"));
-        if age == 1 {
-            thread::sleep(Duration::from_millis(30));
-        }
+        // A connection that has just brought its answer comes back a moment after the end.
+        thread::sleep(Duration::from_millis(50));
         let _next = film(&client, &s, "second");
         assert_eq!(s.connections(), 6 - kept);
     }
