@@ -69,6 +69,25 @@ impl Write for Handshake<'_> {
     }
 }
 
+/// HTTP-D91. rustls writes with `write_vectored`, which is `writev` for a socket. On Linux and Android
+/// that raises SIGPIPE when the connection has been closed, and the signal ends a program that does not
+/// ignore it, as most in C and C++. `write` asks the kernel for an error instead.
+pub(crate) struct Quiet<S>(pub S);
+impl<S: Read> Read for Quiet<S> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.0.read(out)
+    }
+}
+// Without a `write_vectored` of its own, each part goes through `write`.
+impl<S: Write> Write for Quiet<S> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn certificate() -> (rustls::ServerConfig, Vec<u8>) {
     let cert = rcgen::generate_simple_self_signed(vec![std::net::Ipv4Addr::LOCALHOST.to_string()])
@@ -85,4 +104,40 @@ pub(crate) fn certificate() -> (rustls::ServerConfig, Vec<u8>) {
         .unwrap();
     server.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     (server, der.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tests cannot see the signal, because Rust's own programs ignore it.
+    #[test]
+    fn a_closed_connection_raises_no_signal() {
+        struct Socket(Vec<u8>);
+        impl Write for Socket {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn write_vectored(&mut self, _: &[io::IoSlice<'_>]) -> io::Result<usize> {
+                panic!("writev raises SIGPIPE")
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let config = rustls::ClientConfig::builder_with_provider(crate::http::tls_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        let name = "localhost".try_into().unwrap();
+        let mut tls = rustls::ClientConnection::new(config.into(), name).unwrap();
+        let mut socket = Socket(Vec::new());
+        while tls.wants_write() {
+            assert!(tls.write_tls(&mut Quiet(&mut socket)).unwrap() > 0);
+        }
+        // The first record of a handshake.
+        assert_eq!(socket.0[0], 22);
+    }
 }

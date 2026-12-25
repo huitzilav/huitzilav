@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Only the receiving thread blocks on reads. TLS belongs to the driver.
 use super::pieces::Pieces;
-use crate::tls_record::Records;
+use crate::tls_record::{Quiet, Records};
 use bytes::{Buf, Bytes};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -72,7 +72,7 @@ impl Wire {
     }
     fn flush(&mut self) -> io::Result<()> {
         while self.tls.wants_write() {
-            if self.tls.write_tls(&mut self.tcp)? == 0 {
+            if self.tls.write_tls(&mut Quiet(&self.tcp))? == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
         }

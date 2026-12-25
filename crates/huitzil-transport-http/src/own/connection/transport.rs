@@ -78,7 +78,8 @@ impl Transport for Direct {
             // rustls retains a partial record over the outer stop flag's short polls.
             #[cfg(feature = "tls")]
             let result = if let Some(tls) = &mut self.conn.tls {
-                rustls::Stream::new(tls.get_mut().unwrap(), tcp).read(out)
+                let mut tcp = crate::tls_record::Quiet(&*tcp);
+                rustls::Stream::new(tls.get_mut().unwrap(), &mut tcp).read(out)
             } else {
                 tcp.read(out)
             };
