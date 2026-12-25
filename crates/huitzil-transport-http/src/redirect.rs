@@ -102,7 +102,7 @@ pub(crate) fn get(
     stopped: impl Fn() -> bool,
     background: bool,
 ) -> Result<(Response<ureq::Body>, bool, u64), ureq::Error> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "outage"))]
     let _guard = crate::outage::Request::begin(cancel)?;
     let original: Uri = cfg.url.parse().map_err(|_| ureq::Error::RedirectFailed)?;
     let mut target = original.clone();
@@ -133,7 +133,7 @@ pub(crate) fn get(
             return Err(ureq::Error::RedirectFailed);
         }
         let response = crate::idle::with_choice(background, || req.call())?;
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         if let Some(request) = crate::outage::Request::current() {
             request.check()?;
         }

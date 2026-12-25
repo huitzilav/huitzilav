@@ -583,7 +583,7 @@ fn loss_with_and_without_buffer() {
     s.log.cut.store(true, Relaxed);
     check(&r, 0, 100000);
     check(&r, 10 << 20, 200000);
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "outage"))]
     {
         r.set_outage(true);
         check(&r, 0, 100000);
@@ -658,7 +658,7 @@ fn switch_during_playback() {
     assert_eq!(s.log.requests.load(Relaxed), requests);
 }
 #[test]
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "outage"))]
 fn outage_blocks_until_recovery() {
     let s = Server::new(Mode::Normal);
     let r = s.open();

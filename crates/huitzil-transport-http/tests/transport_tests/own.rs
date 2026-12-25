@@ -258,7 +258,7 @@ fn close_during_handshake() {
     assert!(start.elapsed() < Duration::from_millis(100));
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "outage"))]
 #[test]
 fn outage_and_recovery() {
     let b = server();
@@ -494,7 +494,7 @@ fn early_requests_on_unusual_servers() {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "outage"))]
 #[test]
 fn a_jump_during_an_outage_resumes_soon_after_it() {
     let b = server();
@@ -659,7 +659,7 @@ fn reuse_after_readahead() {
     assert_eq!(s.connections(), 3);
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "outage"))]
 #[test]
 fn outage_on_reused_connections() {
     let client = HttpClient::new(&Default::default()).unwrap();

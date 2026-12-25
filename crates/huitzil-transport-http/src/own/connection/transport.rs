@@ -59,7 +59,7 @@ impl Transport for Direct {
         let t = t.for_write();
         self.conn.tcp.set_write_timeout(limit(t)?)?;
         // ProbeTransport checks the current borrower's outage generation.
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         {
             self.conn.outage = None;
         }

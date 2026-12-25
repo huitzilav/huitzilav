@@ -141,7 +141,7 @@ pub(super) struct Flight {
     session: Session,
     id: usize,
     inbox: Arc<Mutex<Inbox>>,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "outage"))]
     outage: Option<crate::outage::Request>,
 }
 impl Drop for Flight {
@@ -159,7 +159,7 @@ impl Flight {
         wake: &Wake,
         urgent: bool,
     ) -> Result<Self, Failure> {
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         let _guard = crate::outage::Request::begin(&file.cancel).map_err(|_| Failure::Lost)?;
         let (generation, headers) = file.cancel.login.snapshot();
         a.generation = generation;
@@ -218,12 +218,12 @@ impl Flight {
             session: link.session.clone(),
             id,
             inbox,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "outage"))]
             outage: crate::outage::Request::current(),
         })
     }
     pub fn check(&self) -> Result<(), Failure> {
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         if self.outage.as_ref().is_some_and(|r| r.check().is_err()) {
             return Err(Failure::Lost);
         }

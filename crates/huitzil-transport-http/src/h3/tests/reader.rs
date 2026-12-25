@@ -371,7 +371,7 @@ fn forgotten_connections() {
 }
 
 #[test]
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "outage"))]
 fn outage_blocks_until_recovery() {
     let film = Film::new(Mode::Normal);
     let r = film.open();

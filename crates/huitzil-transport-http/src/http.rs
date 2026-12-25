@@ -247,7 +247,7 @@ impl InterruptInner {
 /// Shared cancellation state.
 pub(crate) struct CancelInner {
     pub shared: bool,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "outage"))]
     pub outage: Arc<AtomicU64>,
     pub login: crate::login::Login,
     pub release_cache: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -274,7 +274,7 @@ impl CancelInner {
     pub(crate) fn new() -> Self {
         Self {
             shared: false,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "outage"))]
             outage: Default::default(),
             login: Default::default(),
             release_cache: Default::default(),

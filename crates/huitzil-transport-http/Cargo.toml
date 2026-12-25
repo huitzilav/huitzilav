@@ -12,6 +12,8 @@ default = ["tls", "http2"]
 http2 = ["tls", "dep:h2", "dep:tokio", "dep:http", "dep:bytes"]
 http3 = ["http2", "dep:quinn-proto", "dep:quinn-udp", "dep:h3", "dep:socket2"]
 tls = ["ureq/rustls-no-provider", "ureq/rustls-webpki-roots", "dep:rustls", "dep:webpki-roots"]
+# `SharedReader::set_outage` in release builds too, for test builds of an app (HTTP-D57). Connections then wake every 25 ms.
+outage = []
 # Exposes HTTP internals to the targets in `fuzz/`; never enable it in a product build.
 fuzzing = ["dep:tokio"]
 

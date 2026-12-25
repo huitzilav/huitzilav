@@ -55,7 +55,7 @@ pub(crate) struct Conn {
     tls: Option<Mutex<rustls::ClientConnection>>,
     #[cfg(feature = "tls")]
     write: Mutex<()>,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "outage"))]
     outage: Option<crate::outage::Request>,
     stall: Duration,
     pub rtt: Duration,
@@ -79,7 +79,7 @@ impl File {
             .idle
             .checkout(&self.key(), None, Conn::healthy)?;
         c.reused = true;
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         {
             let _guard = crate::outage::Request::begin(&self.cancel).ok()?;
             c.outage = crate::outage::Request::current();
@@ -93,7 +93,7 @@ impl Conn {
     }
     pub(super) fn connect(t: &Target, file: &File, _offer: bool) -> Dial {
         let cfg = &file.client.config;
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         let _guard = crate::outage::Request::begin(&file.cancel).map_err(|_| Failure::Lost)?;
         let begin = Instant::now();
         let timeout = Duration::from_millis(cfg.connect_timeout_ms.into());
@@ -159,7 +159,7 @@ impl Conn {
             tls,
             #[cfg(feature = "tls")]
             write: Mutex::new(()),
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "outage"))]
             outage: crate::outage::Request::current(),
         })
     }
@@ -204,7 +204,7 @@ impl Conn {
         let _ = self.tcp.shutdown(Shutdown::Both);
     }
     pub fn check(&self) -> io::Result<()> {
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         if self.outage.as_ref().is_some_and(|r| r.check().is_err()) {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
@@ -254,7 +254,7 @@ impl Conn {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             let interval = Duration::from_millis(25);
-            let poll = cfg!(debug_assertions) && left > interval;
+            let poll = cfg!(any(debug_assertions, feature = "outage")) && left > interval;
             let wait = Some(if poll { interval } else { left });
             if *limit != wait {
                 self.tcp.set_read_timeout(wait)?;
@@ -347,7 +347,7 @@ impl Input {
         if !c.healthy() {
             return None;
         }
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         {
             c.outage = None;
         }

@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 impl crate::SharedReader {
-    /// Simulate a connection loss for this file until disabled (debug builds only).
+    /// Simulate a connection loss for this file until disabled (only with debug assertions or the feature `outage`).
     pub fn set_outage(&self, enabled: bool) {
         // Odd generations are offline. A toggle invalidates earlier connections.
         let _ = self

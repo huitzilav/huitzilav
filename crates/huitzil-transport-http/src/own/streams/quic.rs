@@ -80,7 +80,7 @@ impl File {
 }
 
 fn connect(file: &File, port: u16) -> Result<Handshaken, Failure> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "outage"))]
     let _guard = crate::outage::Request::begin(&file.cancel).map_err(|_| Failure::Lost)?;
     let (t, network) = (&file.target, &file.client.network);
     let until = Instant::now() + PATIENCE;

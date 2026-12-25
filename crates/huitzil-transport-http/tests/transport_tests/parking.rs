@@ -192,7 +192,7 @@ fn close_during_jump() {
     assert_eq!(f.r.stats().buffered_bytes, 0);
     gate.store(true, Ordering::Release);
 }
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "outage"))]
 #[test]
 fn outage_and_login() {
     let f = File::new(4 * M, None);

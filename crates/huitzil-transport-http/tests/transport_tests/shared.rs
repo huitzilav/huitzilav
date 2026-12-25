@@ -224,7 +224,7 @@ fn progressive_changed() {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "outage"))]
 #[test]
 fn outage_cuts_body_and_blocks_new_requests() {
     let b = ServerBehavior::new(synthetic_data(500000));
@@ -255,7 +255,7 @@ fn outage_cuts_body_and_blocks_new_requests() {
     assert_eq!(s.requests(), before);
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "outage"))]
 #[test]
 fn default_retries_survive_outage() {
     let b = ServerBehavior::new(synthetic_data(500000));
@@ -485,7 +485,7 @@ fn progressive_shrink_discards_consumed_history_at_end() {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "outage"))]
 #[test]
 fn retry_after_sequential_failure() {
     for own in [false, true] {

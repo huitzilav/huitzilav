@@ -27,7 +27,7 @@ mod h3;
 mod http;
 mod idle;
 mod login;
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "outage"))]
 mod outage;
 mod own;
 mod parking;

@@ -102,7 +102,7 @@ pub(crate) struct ProbeTransport {
     idle: std::sync::Weak<Store>,
     active: Option<(Key, Socket)>,
     clean: bool,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "outage"))]
     outage: Option<crate::outage::Request>,
 }
 
@@ -131,7 +131,7 @@ impl ProbeTransport {
             idle: Arc::downgrade(store),
             active: Some((key, socket)),
             clean: false,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "outage"))]
             outage: None,
         }
     }
@@ -160,7 +160,7 @@ impl Transport for ProbeTransport {
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
         self.clean = false;
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         {
             self.outage = crate::outage::Request::current();
             if let Some(request) = &self.outage {
@@ -178,18 +178,18 @@ impl Transport for ProbeTransport {
             let _ = start.send(());
         }
         let stop = STOP.with_borrow(Clone::clone);
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         let outage = self.outage.is_some();
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(any(debug_assertions, feature = "outage")))]
         let outage = false;
         if stop.is_none() && !outage {
             return self.wait(timeout);
         }
         // HTTP-D57/D59. Poll without shortening the configured read deadline.
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "outage"))]
         let outage = self.outage.clone();
         let check = || {
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "outage"))]
             if let Some(request) = &outage {
                 request.check()?;
             }

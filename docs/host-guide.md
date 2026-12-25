@@ -137,6 +137,10 @@ To forward hints yourself, call `SharedReader::hint` after opening. `SharedReade
 checks whether every byte is ready. Neither waits for another read. A source that reports which bytes have yet to arrive helps long MP4 films open sooner. A fallback source reports true and
 accepts hints while free. Direct ranged files can use an additional 4 MiB for pages and 32 MiB for kept ranges.
 
+**Hints from another thread** than the one that reads are fine, once `open` has returned. Announce the place with `WillRead` and `HintPriority::Now`, for example its first MiB (4 MiB at most).
+`Landing` and `SeekTarget` say where the same thread reads next: with own connections they ask for nothing while a read waits. With `Now`, everything else waits until the place has arrived.
+`SharedReader` does one read at a time, so a second thread that reads holds up the first one. Let it take what the first one has read, or only what `resident` says is there.
+
 Set initial headers in `cfg.headers`. For login, register `on_login(timeout, callback)` before
 opening. Queue the rejected generation for refresh and return promptly. Use a weak reference
 if the callback needs the reader. Call `set_headers` with the whole set, even when unchanged.
@@ -145,8 +149,9 @@ The reader uses this mechanism in place of `cfg.auth` and handles skips without 
 Set `cfg.open_retry` for the first GET and `cfg.retry` for playback. Sequential buffering starts
 automatically. Budget cache and stream separately, for example 16 one-MiB cache blocks plus
 `set_stream_buffer(bytes)` sized for the desired playback duration. Shrinking drains unread excess.
-Inspect `stats()` for bytes, download time and read waits. Debug builds with assertions also
-offer `set_outage(true)` to simulate a lost connection until `set_outage(false)`.
+Inspect `stats()` for bytes, download time and read waits. Builds with debug assertions or the
+Cargo feature `outage` also offer `set_outage(true)` to simulate a lost connection until
+`set_outage(false)`. Connections wake every 25 ms in such a build, so don't measure processor time with it.
 
 Direct connections share the client’s address history and HTTP/1.1 TLS tickets. The client races up to eight addresses within the connect timeout (HTTP-D66). Proxies keep the ureq connector.
 
