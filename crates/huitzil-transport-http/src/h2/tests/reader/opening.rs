@@ -2,6 +2,7 @@
 //! The three connections of an opening, on servers that do not want all of them.
 use super::*;
 use huitzil_core::{HintPriority::Now, TransportHint::WillRead};
+use std::sync::atomic::AtomicU64;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Case {
@@ -33,6 +34,8 @@ pub(super) struct History {
     end_sent: AtomicBool,
     died: AtomicBool,
     refused: AtomicUsize,
+    /// So many milliseconds until it answers a request for the start.
+    slow: AtomicU64,
 }
 
 pub(super) fn ends_before_tls(log: &Log, id: usize) -> bool {
@@ -113,6 +116,9 @@ pub(super) fn serve(
         if waits && a == 0 && (dies || !h.end_sent.load(Relaxed)) {
             held.push((response, a, b));
             continue;
+        }
+        if a == 0 {
+            thread::sleep(Duration::from_millis(h.slow.load(Relaxed)));
         }
         answer(response, a, b, size);
         if b == size {
@@ -309,6 +315,27 @@ fn small_files() {
     }
 }
 
+/// HTTP-D93. A server that always takes so long isn't asked twice, and one that does so once
+/// is, without harm.
+#[test]
+fn a_slow_answer_on_a_kept_connection() {
+    for known in [true, false] {
+        let s = Server::new(Mode::Opening(Case::Small(SIZE)));
+        let slow = &s.log.opening.slow;
+        slow.store(if known { 400 } else { 0 }, Relaxed);
+        play(&s).close();
+        slow.store(400, Relaxed);
+        thread::sleep(Duration::from_millis(100));
+        let before = requests(&s).len();
+        let connections = s.log.accepted.load(Relaxed);
+        play(&s);
+        let starts = requests(&s)[before..].iter().filter(|r| r.1 == 0).count();
+        let new = s.log.accepted.load(Relaxed) - connections;
+        assert_eq!(starts, if known { 1 } else { 2 });
+        assert_eq!(new == 0, known, "{new}");
+    }
+}
+
 /// How the server treats one of the two kept sessions before the next film.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Stale {
@@ -347,6 +374,9 @@ fn the_next_film_uses_both_sessions() {
             let connections = log.accepted.load(Relaxed);
             let begin = Instant::now();
             let r = s.open();
+            // Before a resting connection counts as dead (HTTP-D93).
+            let opened = begin.elapsed();
+            assert!(opened < Duration::from_secs(1), "{stale:?} {opened:?}");
             check(&r, 0, 100_000);
             check(&r, SIZE - 1000, 1000);
             let took = begin.elapsed();

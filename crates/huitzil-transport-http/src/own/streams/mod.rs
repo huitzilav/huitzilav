@@ -107,15 +107,7 @@ pub(super) fn open(file: Arc<File>, mut profile: Profile) -> Result<Open, HttpEr
     let mut reused = initial.is_some();
     profile.kept = reused;
     if !reused {
-        let (tx, rx) = mpsc::channel();
-        for _ in 0..BASE {
-            let (f, sender, opener) = (file.clone(), tx.clone(), thread::current());
-            spawn(move || {
-                drop(sender.send(negotiate(&f)));
-                opener.unpark();
-            })?;
-        }
-        drop(tx);
+        let rx = dial(&file, BASE)?;
         if let Some(c) = rx.iter().find_map(Result::ok) {
             if c.multiplexed() {
                 initial = c.into_link().ok();
@@ -161,8 +153,9 @@ pub(super) fn open(file: Arc<File>, mut profile: Profile) -> Result<Open, HttpEr
         // The start was refused with the end of the file under way.
         end_first |= driver.flights.len() > 1;
         driver.flights.clear();
-        early = None;
         let stale = std::mem::take(&mut reused);
+        // Of a dead connection the end of the file is still to come as well.
+        early = early.filter(|_| stale && problem.of_connection());
         if stale {
             // It is as old as the first.
             driver.retire(1);
@@ -223,6 +216,18 @@ pub(super) fn open(file: Arc<File>, mut profile: Profile) -> Result<Open, HttpEr
     drop(driver);
     classic(file, profile)
 }
+/// So many new connections at once. Each one wakes the caller when it is there or has failed.
+fn dial(file: &Arc<File>, count: usize) -> Result<mpsc::Receiver<Offered>, HttpErrorKind> {
+    let (tx, rx) = mpsc::channel();
+    for _ in 0..count {
+        let (f, sender, opener) = (file.clone(), tx.clone(), thread::current());
+        spawn(move || {
+            drop(sender.send(negotiate(&f)));
+            opener.unpark();
+        })?;
+    }
+    Ok(rx)
+}
 // Keep the winning HTTP/1.1 socket and send early GETs as the others finish.
 fn first_classic(
     file: Arc<File>,
@@ -248,6 +253,8 @@ fn first_classic(
 struct Driver {
     links: [Option<Link>; LINKS],
     extra: Option<mpsc::Receiver<Offered>>,
+    /// What came of a dial while the kept connection was silent (HTTP-D93).
+    dialed: Option<Offered>,
     flights: Vec<Flight>,
     // Preserve the continuation count across resets and connection changes.
     pending: VecDeque<Unfinished>,
@@ -298,6 +305,7 @@ impl Driver {
         Self {
             links: std::array::from_fn(|k| link.clone().filter(|_| k == 0)),
             extra,
+            dialed: None,
             flights: vec![],
             pending: VecDeque::new(),
             wake: Arc::new(Mutex::new(thread::current())),
@@ -366,11 +374,14 @@ impl Driver {
         self.links[1].as_ref()
     }
     fn connect(&mut self, file: &Arc<File>, i: usize) -> Result<(), Problem> {
-        let c = self.extra.as_ref().and_then(|rx| {
-            rx.try_iter()
-                .filter_map(Result::ok)
-                .find(|c| c.multiplexed())
-        });
+        let c = match self.dialed.take() {
+            Some(dialed) => Some(dialed?),
+            None => self.extra.as_ref().and_then(|rx| {
+                rx.try_iter()
+                    .filter_map(Result::ok)
+                    .find(|c| c.multiplexed())
+            }),
+        };
         self.extra = None;
         let c = match c {
             Some(c) => c,
@@ -399,10 +410,7 @@ impl Driver {
         let first = Flight::send(file, link, 0, *a, None, &self.wake, true)?;
         *a = first.a;
         self.flights.push(first);
-        let mut timeout = file.timeout(false);
-        if reused {
-            timeout = timeout.min(file.patience(link.rtt))
-        }
+        let timeout = file.timeout(false);
         let first = link.clone();
         loop {
             if file.cancel.is_cancelled() {
@@ -428,11 +436,37 @@ impl Driver {
             if let Some(h) = self.flights[0].opening()? {
                 return status(file, &first.session, h);
             }
-            if a.sent.elapsed() >= timeout {
+            let silent = a.sent.elapsed();
+            if silent >= timeout || reused && self.overtaken(file, silent, first.rtt)? {
                 return Err(Failure::Timeout.into());
             }
             thread::park_timeout(Duration::from_millis(25));
         }
+    }
+    /// HTTP-D93. Whether to give up a kept connection that has been silent for so long. A new one
+    /// is dialed before that, and if it is ready first, the old one is no better.
+    fn overtaken(
+        &mut self,
+        file: &Arc<File>,
+        silent: Duration,
+        rtt: Duration,
+    ) -> Result<bool, Failure> {
+        if silent < file.doubt(rtt) {
+            return Ok(false);
+        }
+        let Some(rx) = &self.extra else {
+            self.extra = Some(dial(file, 1).map_err(Failure::Fatal)?);
+            return Ok(false);
+        };
+        if let Ok(dialed) = rx.try_recv() {
+            self.dialed = Some(dialed);
+        }
+        Ok(match &self.dialed {
+            // While it is under way the old one may still answer.
+            None => false,
+            Some(Ok(_)) => true,
+            Some(Err(_)) => silent >= file.patience(rtt),
+        })
     }
     fn start(
         mut self,

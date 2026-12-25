@@ -350,6 +350,9 @@ some skips took up to eight times as long as over HTTP/2. With the longer memory
   each). These gaps are within the spread. For the skips the order changed from one half of the rounds to the other.
 - **UDP that dies during a film** looks like any lost connection. The rule for silence (HTTP-D70) replaces it after a second and eight round trips, with the same race (HTTP-D85),
   so TCP can take over.
+- **UDP that dies while a connection rests between two films** looks like a server that takes its time. The next film dials a new one after four round trips instead of waiting a whole second
+  (HTTP-D93). With a round trip of 40 ms it opened after 368 instead of 1,196 ms, and after 264 instead of 1,104 ms where the server had only been restarted. Measured twice each, with the same result
+  within 7 ms.
 - **UDP that is slowed down** only shows in comparison. The reader remembers the speed over TCP for each server. After two films in a row with less than two thirds of it, HTTP/3 rests for a day
   there (HTTP-D86). A new network clears that.
 

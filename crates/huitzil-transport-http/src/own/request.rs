@@ -132,6 +132,12 @@ impl File {
     pub(super) fn patience(&self, rtt: Duration) -> Duration {
         patience(rtt, self.client.history.get(&self.key()).first)
     }
+    /// How long it may be silent before a new one is dialed beside it (HTTP-D93).
+    #[cfg(feature = "http2")]
+    pub(super) fn doubt(&self, rtt: Duration) -> Duration {
+        let think = self.client.history.get(&self.key()).first;
+        Duration::from_millis(100).max(4 * rtt) + 2 * think
+    }
     pub(super) fn head(
         &self,
         r: &mut Reader,
