@@ -84,7 +84,7 @@ impl State {
         self.trim();
     }
     pub(super) fn trim(&mut self) {
-        self.make_room(((self.ahead + (16 << 20)) / CELL) as usize);
+        self.make_room(self.most());
     }
     pub(super) fn copy(&mut self, offset: u64, out: &mut [u8]) -> usize {
         let want = (out.len() as u64).min(self.size - offset);
@@ -156,7 +156,7 @@ impl State {
         }
     }
     /// Cell `k` no longer has what it had.
-    fn recount(&mut self, k: u64) {
+    pub(super) fn recount(&mut self, k: u64) {
         for r in self.runs.iter_mut().filter(|r| k < r.front.max(r.ready)) {
             (r.front, r.ready) = (0, 0);
         }
@@ -264,15 +264,21 @@ impl State {
             let inside = at % CELL;
             let n = data.len().min((CELL - inside) as usize);
             // Two requests can bring bytes of the same cell. Whoever has the next ones adds them.
-            if let Some(c) = self.cells.get_mut(&(at / CELL))
-                && c.flying
-                && let Some(known) = c.filled().checked_sub(inside)
-                && known < n as u64
+            let k = at / CELL;
+            let known = |c: &Cell| {
+                let known = c.filled().checked_sub(inside)?;
+                (c.flying && known < n as u64).then_some(known)
+            };
+            let new = |c: &&Cell| c.data.is_empty() && known(c).is_some();
+            let new = self.cells.get(&k).filter(new).map(|c| c.from);
+            // Growing step by step could reserve twice the size of the cell.
+            let len = |from| (CELL.min(self.size - (at - inside)) - from) as usize;
+            let block = new.map(len).map(|len| self.block(len));
+            if let Some(c) = self.cells.get_mut(&k)
+                && let Some(known) = known(c)
             {
-                if c.data.is_empty() {
-                    // Growing step by step could reserve twice the size of the cell.
-                    c.data
-                        .reserve_exact((CELL.min(self.size - (at - inside)) - c.from) as usize);
+                if let Some(block) = block {
+                    c.data = block;
                 }
                 c.data.extend_from_slice(&data[known as usize..n]);
                 c.touched = self.clock;

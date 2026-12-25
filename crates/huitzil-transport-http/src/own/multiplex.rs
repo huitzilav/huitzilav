@@ -343,7 +343,7 @@ impl Planner {
         let line = self.choose(&s.speed, load, need, CELL, now)?;
         let len = piece(s, line);
         s.speed.idle = true;
-        if s.cells.len() > ((s.ahead + (16 << 20)) / CELL) as usize {
+        if s.cells.len() > s.most() {
             return None;
         }
         let mut order: Vec<_> = (0..s.runs.len())
@@ -376,10 +376,7 @@ impl Planner {
         self.resting = false;
         let coming = load.iter().find_map(|l| l.coming);
         let busy: usize = load.iter().map(|l| l.streams).sum();
-        if busy > 1
-            || !s.due(coming, s.speed.round, now)
-            || s.cells.len() > ((s.ahead + (16 << 20)) / CELL) as usize
-        {
+        if busy > 1 || !s.due(coming, s.speed.round, now) || s.cells.len() > s.most() {
             return None;
         }
         let line = self.choose(&s.speed, load, Need::Soon, CELL, now)?;

@@ -155,6 +155,9 @@ Inspect `stats()` for bytes, download time and read waits. Builds with debug ass
 Cargo feature `outage` also offer `set_outage(true)` to simulate a lost connection until
 `set_outage(false)`. Connections wake every 25 ms in such a build, so don't measure processor time with it.
 
+When the system refuses memory for the film, `SharedReader` on its own connections loads less ahead for a
+while instead of ending the program (HTTP-D94). `buffered_bytes` in the statistics then stays below the setting.
+
 Direct connections share the client’s address history and HTTP/1.1 TLS tickets. The client races up to eight addresses within the connect timeout (HTTP-D66). Proxies keep the ureq connector.
 
 For direct ranged files, set `cfg.own_connections = true` before constructing a `SharedReader`

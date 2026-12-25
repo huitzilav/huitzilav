@@ -10,6 +10,7 @@ mod announced;
 mod backlog;
 mod burst;
 mod cells;
+mod memory;
 #[cfg(any(feature = "http2", feature = "fuzzing"))]
 mod multiplex;
 #[cfg(feature = "http2")]
@@ -83,6 +84,7 @@ impl State {
         let mut state = Self {
             size,
             ahead,
+            shortage: Default::default(),
             cells: Default::default(),
             runs: vec![],
             lines: (0..BASE).map(|_| Line::default()).collect(),
@@ -561,8 +563,7 @@ impl Pipe {
     }
     pub fn resize(&self, bytes: u32) {
         let mut s = self.lock();
-        s.ahead = bytes.clamp(1, 256 << 20).into();
-        s.trim();
+        s.resize(bytes.clamp(1, 256 << 20).into());
         self.notify();
     }
     pub fn hint(&self, h: huitzil_core::TransportHint) {

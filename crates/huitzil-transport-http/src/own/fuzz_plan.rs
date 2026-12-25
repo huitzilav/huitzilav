@@ -407,7 +407,8 @@ impl Model {
     /// From here on every answer comes. Then every page has to be asked for and arrive, and what a
     /// read waits for.
     fn drain(&mut self, mut planner: Option<Planner>) {
-        self.s.ahead = 1;
+        self.s.resize(1);
+        self.s.shortage.deny = 0;
         for i in 0..self.s.lines.len() {
             // Their film data would only take time.
             if self.s.lines[i].flying > BUDGET {
@@ -608,10 +609,8 @@ fn run(mut m: Model, ops: &[u8], mut h2: Option<Planner>) {
                 }
             }
             13 => s.speed.connected(Duration::from_millis(v.max(5))),
-            14 => {
-                s.ahead = 1 + v * CELL;
-                s.trim();
-            }
+            14 if op[0] >= 192 => s.shortage.deny = v as u32,
+            14 => s.resize(1 + v * CELL),
             // Reach long trials even with a small input. A stalled receiver
             // keeps its queue while the others make progress.
             15 => match v % 4 {

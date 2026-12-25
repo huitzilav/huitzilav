@@ -129,6 +129,7 @@ pub(super) struct Coming {
 pub(super) struct State {
     pub(super) size: u64,
     pub(super) ahead: u64,
+    pub(super) shortage: memory::Shortage,
     pub(super) cells: HashMap<u64, Cell>,
     pub(super) runs: Vec<Run>,
     pub(super) lines: Vec<Line>,
@@ -333,6 +334,7 @@ impl State {
     }
     /// The speed rules depend on what is in hand for the cursor that has the least.
     pub(super) fn stock(&mut self, now: Instant) {
+        self.regrow(now);
         self.advance();
         let held = self.runs.iter().filter(|r| r.active).map(Run::held).min();
         if let Some(held) = held {
@@ -642,7 +644,7 @@ impl State {
             return Some(ask);
         }
         // Shrinking can leave more protected bytes than the new budget.
-        let cap = ((self.ahead + (16 << 20)) / CELL) as usize;
+        let cap = self.most();
         if self.cells.len() > cap {
             self.make_room(cap);
             if self.cells.len() > cap {

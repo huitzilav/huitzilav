@@ -1499,6 +1499,7 @@ mod announcements;
 mod exact;
 mod joined;
 mod long_parts;
+mod memory;
 
 #[test]
 fn the_planner_looks_less_often_with_plenty_in_hand() {
