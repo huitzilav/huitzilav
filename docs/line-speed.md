@@ -453,6 +453,26 @@ last row), on a PC that other jobs used as well. The spread is up to a factor of
   too late for such a pause, the reader notices and stops.
 - **Decrypting in place is not worth it.** rustls's unbuffered interface saves about 70 ms per GiB (590 to 520 ms in a program that only decrypts and stores), 1 to 3 % of the reader's time.
 
+**Processor time while watching** (HTTP-D90, 2026-12-25). Opening a two-hour film with 7.4 Mbit/s and playing its first minute, on a line with 50 ms round trip and 100 Mbit/s. Medians of five runs,
+the old and the new version at the same time. The processor runs faster when several programs are at work, so these numbers are lower than in the [benchmarks](benchmarks.md#ffmpeg). The last two rows
+load 460 MB as fast as the line allows, three runs each.
+
+| Film | Processor time before | now | Wake-ups before | now |
+|---|---|---|---|---|
+| MKV, HTTP/1.1 | 475 ms | 266 ms | 27,300 | 7,800 |
+| MKV, HTTP/2 | 891 ms | 546 ms | 54,500 | 11,100 |
+| MP4, HTTP/1.1 | 621 ms | 346 ms | 32,000 | 8,800 |
+| MP4, HTTP/2 | 1,097 ms | 667 ms | 62,700 | 12,900 |
+| MKV at full speed, HTTP/1.1 | 8.3 s | 6.0 s | 862,000 | 503,000 |
+| MP4 at full speed, HTTP/1.1 | 8.8 s | 3.5 s | 896,000 | 272,000 |
+
+- While a film plays, the reader asks for a little more several times a second. These answers were too short for HTTP-D65, so every packet still woke up to three threads. With plenty in hand nobody
+  needs the bytes at once, and they gather for 1 to 4 ms.
+- The planner went through everything after each small step, although hardly any of them changed something for it.
+- At full speed the result depends on how many connections the reader settles on: 2.7 to 3.5 s with one, 6.0 to 7.4 s with several.
+- Starts, resumes and skips take as long as before: 8, 8 and 96 of each on five lines (20 to 130 ms, HTTP/1.1 and HTTP/2, MKV and MP4). Resumes vary by a round trip from place to place, so they
+  were repeated up to 110 times on some of these lines, with the same result for both versions.
+
 ## What the real line taught
 
 - **The simulated lines were too even.** They won on all of them and lost on a real server. Its answers come in bursts, and a turn takes half as long again under load. A line with

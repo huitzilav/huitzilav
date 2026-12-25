@@ -27,9 +27,9 @@ FFmpeg or your platform's player is the better choice.
 
 ## How fast is it?
 
-<img src="assets/ffmpeg-comparison.png" alt="Bar charts comparing HuitzilAV and FFmpeg 9.1 when starting, resuming and skipping in a two-hour film. HuitzilAV is quicker in all three. It needs more memory for MKV, less for MP4, and more processor time for both." width="800">
+<img src="assets/ffmpeg-comparison.png" alt="Bar charts comparing HuitzilAV and FFmpeg 9.1 when starting, resuming and skipping in a two-hour film. HuitzilAV is quicker in all three. It needs more memory and processor time for MKV, and less of both for MP4." width="800">
 
-Starting, resuming and skipping are quicker than with FFmpeg's own network code. FFmpeg needs less processor time, and less memory for MKV files. The
+Starting, resuming and skipping are quicker than with FFmpeg's own network code. FFmpeg mostly needs less processor time, and less memory for MKV files. The
 [benchmarks](docs/benchmarks.md) have more lines and films, a comparison with Android's players, and how to repeat the measurements. They use the fast reader with
 its own connections, which is off by default (see the Rust example below).
 

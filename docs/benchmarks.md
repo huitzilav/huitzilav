@@ -12,7 +12,7 @@ Keep in mind:
 
 ## FFmpeg
 
-Measured on 2026-12-24 on a laptop with Linux. The program is in [compare/ffmpeg](../compare/ffmpeg/README.md).
+Measured on 2026-12-24 on a laptop with Linux, processor time while streaming on 2026-12-25. The program is in [compare/ffmpeg](../compare/ffmpeg/README.md).
 
 ![HuitzilAV and FFmpeg 9.1, streaming the same film](../assets/ffmpeg-comparison.png)
 
@@ -45,15 +45,18 @@ Memory and processor time on the first line:
 | HuitzilAV / FFmpeg | MKV | MP4, index at the front |
 |---|---|---|
 | Highest memory use, without the program itself | 36.9 / **14.4 MiB** | **64.7** / 83.0 MiB |
-| Processor time for opening and one minute of watching | 0.94 / **0.26 s** | 1.14 / **0.82 s** |
-| The same over HTTPS | 1.71 / **0.41 s** | 2.13 / **1.02 s** |
-| Processor time for 460 MB at full speed over the network | 12.7 / **3.8 s** | 12.6 / **3.9 s** |
+| Processor time for opening and one minute of watching | 0.53 / **0.26 s** | **0.64** / 0.82 s |
+| The same over HTTPS | 0.95 / **0.40 s** | 1.17 / **0.99 s** |
+| Processor time for 460 MB at full speed over the network | 9.8 / **5.4 s** | 16.7 / **5.8 s** |
 | Processor time for the same 460 MB from memory, no network | **68** / 111 ms | **73** / 110 ms |
 
 What to make of it:
 
-- **FFmpeg needs less processor time while streaming.** The last row shows that the file formats aren't the reason. HuitzilAV's network reader is, with thousands of small
-  requests where FFmpeg makes one. This is a [known issue](known-issues.md).
+- **FFmpeg mostly needs less processor time while streaming.** The last row shows that the file formats aren't the reason. HuitzilAV's network reader is: it loads about 32 MB ahead, which FFmpeg
+  doesn't, and asks for the film in many parts. This is a [known issue](known-issues.md). With MP4 and plain HTTP it's the other way round, because FFmpeg reads the whole index first.
+- **Compare processor time only within a row.** One program ran at a time, three times each, and the processor runs slower when it has little to do.
+  FFmpeg ran only as it comes there, because its other setting took the same in a round with both. HuitzilAV's numbers were 0.94, 1.71, 1.14 and
+  2.13 s until a [change on 2026-12-25](line-speed.md#results).
 - **FFmpeg needs less memory with MKV,** because it doesn't read ahead. With MP4 it holds the whole index.
 - **Outliers:** on the 130 ms line one of 18 skips in the MP4 took 1.9 s with HuitzilAV, the first one after a start. The others took 0.15 to 0.95 s.
 - **Not compared:** FFmpeg with a player's loading ahead, other servers, and lines that lose packets.
