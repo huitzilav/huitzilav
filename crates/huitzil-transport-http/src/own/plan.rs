@@ -154,6 +154,10 @@ pub(super) struct State {
     pub(super) carried: u64,
     /// Everything that was read, and how much of it before the last jump.
     pub(super) read: u64,
+    /// What `read` was when a read last told the planner.
+    pub(super) told: u64,
+    /// The last read had to wait.
+    pub(super) waited: bool,
     /// A reader went on at another place, and nobody has told the planner yet.
     pub(super) moved: bool,
     pub(super) jumped: Option<u64>,
@@ -169,6 +173,8 @@ pub(super) struct State {
 
 /// How long before the last answer ends there the next request gets to a slow server.
 const OVERLAP: Duration = Duration::from_millis(15);
+/// After such a pause a small refill keeps the connection from slowing down.
+const REST: Duration = Duration::from_millis(200);
 /// The first bytes of an index page say where the next one is, so they count when a connection is
 /// chosen for it.
 pub(super) const BEGINNING: u64 = 16 << 10;
@@ -239,9 +245,7 @@ impl Run {
         let missing = goal.saturating_sub(have);
         if missing == 0 {
             self.filling = false;
-        } else if missing >= (2 << 20).min(goal / 2)
-            || (missing >= CELL && rest >= Duration::from_millis(200))
-        {
+        } else if missing >= (2 << 20).min(goal / 2) || (missing >= CELL && rest >= REST) {
             self.filling = true;
         }
         self.filling
@@ -312,6 +316,12 @@ impl State {
         let enough = (self.portion() / 2).min(4 << 20);
         let mut active = self.runs.iter().filter(|r| r.active);
         active.all(|r| r.held() >= enough)
+    }
+    /// Whether the planner could ask for more now that the film has moved on. With plenty in hand it
+    /// need not look after every cell (HTTP-D90).
+    pub(super) fn worth_a_look(&self, now: Instant) -> bool {
+        let some = (self.portion() / 8).min(512 << 10);
+        !self.stocked() || self.read - self.told >= some || now - self.last >= REST
     }
     /// So much is in hand that the film needs little under way (HTTP-D74). Then the answer to a skip
     /// should not have to wait behind it.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Only the receiving thread blocks on reads. TLS belongs to the driver.
 use super::pieces::Pieces;
+use crate::gather::Need;
 use crate::tls_record::{Quiet, Records};
 use bytes::{Buf, Bytes};
 use std::io::{self, Read, Write};
@@ -9,11 +10,11 @@ use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
 };
 use std::task::{Context, Poll};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Everything the connection carries, also answers that nobody wants any more.
@@ -24,6 +25,18 @@ pub(super) struct Meter {
     pub silence: AtomicU64,
     /// The same since `Session::watch`.
     pub gap: AtomicU64,
+    /// Nobody needs what comes next soon.
+    pub calm: AtomicBool,
+}
+impl Meter {
+    /// Not known here is whether a read waits, only that none does while it is calm.
+    pub fn need(&self) -> Need {
+        if self.calm.load(Relaxed) {
+            Need::Later
+        } else {
+            Need::Waited
+        }
+    }
 }
 pub(super) struct Wire {
     tcp: TcpStream,
@@ -38,17 +51,23 @@ pub(super) struct Wire {
 
 impl Wire {
     // The caller polls on this same thread, with a waker that unparks it.
-    pub fn new(tcp: TcpStream, mut tls: rustls::Connection, meter: Arc<Meter>) -> io::Result<Self> {
+    pub fn new(
+        tcp: TcpStream,
+        mut tls: rustls::Connection,
+        meter: Arc<Meter>,
+        rtt: Duration,
+    ) -> io::Result<Self> {
         tcp.set_read_timeout(None)?;
         let mut input = tcp.try_clone()?;
         let driver = thread::current();
         // Bound ciphertext even when a callback or write stalls.
         let (tx, chunks) = mpsc::sync_channel(8);
+        let needed = meter.clone();
         thread::Builder::new()
             .name("hz-h2-read".into())
             .spawn(move || {
-                let mut waiting = Records::new(super::pieces::FRESH);
-                while let Ok(records) = next(&mut waiting, &mut input) {
+                let mut waiting = Records::new(rtt);
+                while let Ok(records) = next(&mut waiting, &mut input, &needed) {
                     if tx.send((Instant::now(), records)).is_err() {
                         return;
                     }
@@ -80,14 +99,14 @@ impl Wire {
     }
 }
 /// All complete records that have arrived, at least one.
-fn next(waiting: &mut Records, input: &mut TcpStream) -> io::Result<Bytes> {
+fn next(waiting: &mut Records, input: &mut TcpStream, needed: &Meter) -> io::Result<Bytes> {
     loop {
         let records = Bytes::copy_from_slice(waiting.ready()?);
         if !records.is_empty() {
             waiting.taken(records.len());
             return Ok(records);
         }
-        waiting.fill(true, |out| input.read(out))?;
+        waiting.fill(needed.need(), |out| input.read(out))?;
     }
 }
 impl Drop for Wire {
@@ -112,7 +131,9 @@ impl AsyncRead for Wire {
                 this.left = match this.chunks.try_recv() {
                     Ok((at, chunk)) => {
                         let pause = at.saturating_duration_since(this.last);
-                        this.pieces.paused(pause);
+                        if this.meter.need() != Need::Later {
+                            this.pieces.paused(pause);
+                        }
                         let pause = pause.as_micros() as u64;
                         this.meter.silence.fetch_max(pause, Relaxed);
                         this.meter.gap.fetch_max(pause, Relaxed);

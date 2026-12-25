@@ -337,12 +337,8 @@ impl Flight {
             p.file.stats.http3_bytes.fetch_add(n, Relaxed);
         }
         window.progress(&p.file.cfg.retry, n);
-        if s.announced
-            .waiting
-            .is_some_and(|at| (from..self.pos).contains(&at))
-            || s.demand.is_some_and(|(at, _)| at >= from && at < self.pos)
-        {
-            p.cv.notify_all();
+        if p.awaited(&s, from, n) == Some(true) {
+            p.came.notify_all();
         }
         Ok(())
     }

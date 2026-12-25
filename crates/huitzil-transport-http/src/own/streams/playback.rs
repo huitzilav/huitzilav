@@ -60,7 +60,7 @@ impl Driver {
         let early = std::array::from_fn(|_| mpsc::channel().1);
         if let Err(e) = p.workers(None, None, early) {
             p.lock().error = Some(e);
-            p.cv.notify_all();
+            p.came.notify_all();
         }
     }
     fn fail(&mut self, p: &Pipe, e: HttpErrorKind) {
@@ -73,7 +73,7 @@ impl Driver {
         self.hold = None;
         self.login = false;
         self.window = RetryWindow::default();
-        p.cv.notify_all();
+        p.came.notify_all();
     }
     pub(super) fn clear(&mut self, p: &Pipe, line: Option<usize>) {
         let mut s = p.lock();
@@ -270,7 +270,7 @@ impl Driver {
                 ) {
                     s.error = Some(HttpErrorKind::SourceChanged);
                 }
-                p.cv.notify_all();
+                p.came.notify_all();
                 return Ok(true);
             }
             if let Err(problem) = outcome {
@@ -422,6 +422,10 @@ impl Driver {
             return Ok(false);
         }
         *p.kept.lock().unwrap() = self.kept();
+        let calm = s.demand.is_none() && s.announced.waiting.is_none() && s.stocked();
+        for link in self.links.iter().flatten() {
+            link.session.calm(calm);
+        }
         // The planner does not get to it while a skip waits for its answer.
         s.advance();
         self.planner.prompt = std::array::from_fn(|k| self.quic(k));
@@ -587,7 +591,7 @@ impl Driver {
             Err(_) if a.index.is_some() => {
                 s.announced.sent(&a);
                 s.announced.release(&a, true, now);
-                p.cv.notify_all();
+                p.came.notify_all();
                 return Ok(true);
             }
             Err(e) => {

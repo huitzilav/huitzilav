@@ -29,7 +29,7 @@ fn pair() -> (Arc<Session>, Peer, String) {
         while tls.is_handshaking() {
             tls.complete_io(&mut &tcp).unwrap();
         }
-        Session::start(tcp, tls).unwrap()
+        Session::start(tcp, tls, Duration::ZERO).unwrap()
     });
     let mut peer = Peer::new(
         rustls::ServerConnection::new(Arc::new(config)).unwrap(),
@@ -120,6 +120,15 @@ fn cancel_refused_and_cut() {
     assert_eq!(event(&b), Err(StreamError::Refused));
     drop(peer);
     assert_eq!(event(&c), Err(StreamError::Lost));
+}
+/// The next film starts on this connection and waits for its first bytes.
+#[test]
+fn a_kept_connection_is_no_longer_calm() {
+    let (session, _peer, _) = pair();
+    session.calm(true);
+    assert_eq!(session.shared.meter.need(), crate::gather::Need::Later);
+    assert!(session.idle(Instant::now() + Duration::from_secs(60)));
+    assert_eq!(session.shared.meter.need(), crate::gather::Need::Waited);
 }
 #[test]
 fn silent_shutdown() {

@@ -3,7 +3,7 @@
 //! round trips on a new connection, or three if another answer gets in between. This passes on
 //! what has arrived of a frame as a frame of its own. Every piece costs processor time, and later
 //! the rest of a frame follows at once, so this ends soon after the start and after every pause.
-use crate::gather::PAUSE;
+use crate::gather::{PAUSE, WAITED};
 use std::io::{self, BufRead};
 use std::time::Duration;
 use tokio::io::ReadBuf;
@@ -12,8 +12,9 @@ const HEADER: usize = 9;
 const DATA: u8 = 0;
 const END_STREAM: u8 = 1;
 const PADDED: u8 = 8;
-/// For so many bytes after a pause, frames go on in pieces and nothing gathers.
-pub(crate) const FRESH: usize = 256 << 10;
+/// For so many bytes after a pause, frames go on in pieces and nothing gathers, except while plenty
+/// is in hand (HTTP-D90).
+const FRESH: usize = WAITED;
 
 /// RFC 9113, section 4.1. What `h2` gets are complete frames again, and each stream and the flow
 /// control count the same bytes as before.

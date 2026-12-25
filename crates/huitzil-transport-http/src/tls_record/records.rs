@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! HTTP-D65. Takes complete TLS records from the socket, as many as are here.
-use crate::gather::Flow;
+use crate::gather::{Flow, Need};
 use std::io;
+use std::time::Duration;
 
 const HEADER: usize = 5;
 const LARGEST: usize = HEADER + 16_384 + 2048;
@@ -18,14 +19,13 @@ pub(crate) struct Records {
 }
 
 impl Records {
-    /// `fresh`: so many bytes are read as they come, see `Flow`.
-    pub fn new(fresh: usize) -> Self {
+    pub fn new(rtt: Duration) -> Self {
         Self {
             buf: vec![0; BUFFER].into(),
             start: 0,
             end: 0,
             whole: 0,
-            flow: Flow::new(fresh),
+            flow: Flow::new(rtt),
         }
     }
 
@@ -47,16 +47,16 @@ impl Records {
         self.whole -= n;
     }
 
-    /// Reads once. `patient`: nobody waits for these bytes.
+    /// Reads once.
     pub fn fill(
         &mut self,
-        patient: bool,
+        need: Need,
         mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
     ) -> io::Result<()> {
         self.buf.copy_within(self.start..self.end, 0);
         (self.start, self.end) = (0, self.end - self.start);
         let room = &mut self.buf[self.end..];
-        let n = match self.flow.read(patient, room.len(), || read(room)) {
+        let n = match self.flow.read(need, room.len(), || read(room)) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
             other => other?,
         };
@@ -102,7 +102,7 @@ mod tests {
                 r.taken(ready.len());
                 return Ok(ready);
             }
-            r.fill(true, |out| {
+            r.fill(Need::Now, |out| {
                 if parts.is_empty() {
                     return Ok(0);
                 }
@@ -122,7 +122,7 @@ mod tests {
         for (size, rounds) in [(1, 1), (4, 1), (1460, 10), (30_000, 10), (1 << 20, 10)] {
             let all = [0, 1, 700, 16_401, 18_432, 3, 9000].map(record);
             let all = all.concat().repeat(rounds);
-            let mut r = Records::new(1 << 20);
+            let mut r = Records::new(Duration::ZERO);
             let mut parts = all.chunks(size).map(<[u8]>::to_vec).collect();
             let mut got = vec![];
             while let Ok(records) = next(&mut r, &mut parts) {
@@ -138,8 +138,8 @@ mod tests {
     #[test]
     fn a_record_can_be_taken_in_parts() {
         let all = [record(9000), record(100)].concat();
-        let mut r = Records::new(1 << 20);
-        r.fill(true, |out| {
+        let mut r = Records::new(Duration::ZERO);
+        r.fill(Need::Now, |out| {
             out[..all.len()].copy_from_slice(&all);
             Ok(all.len())
         })
@@ -159,7 +159,7 @@ mod tests {
     fn rejects_long_records_after_the_good_ones() {
         let mut data = record(10);
         data.extend(record(18_433));
-        let (mut r, mut parts) = (Records::new(1 << 20), vec![data]);
+        let (mut r, mut parts) = (Records::new(Duration::ZERO), vec![data]);
         assert_eq!(next(&mut r, &mut parts).unwrap(), record(10));
         let e = next(&mut r, &mut parts).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
@@ -167,7 +167,10 @@ mod tests {
 
     #[test]
     fn a_record_that_breaks_off_is_an_end() {
-        let (mut r, mut parts) = (Records::new(1 << 20), vec![record(10)[..12].to_vec()]);
+        let (mut r, mut parts) = (
+            Records::new(Duration::ZERO),
+            vec![record(10)[..12].to_vec()],
+        );
         let e = next(&mut r, &mut parts).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
         assert!(!r.is_empty());

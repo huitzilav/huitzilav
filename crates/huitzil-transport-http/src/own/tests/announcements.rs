@@ -437,8 +437,9 @@ fn reading_a_cold_kept_range_needs_no_film_stock() {
     let reader = p.clone();
     let task = std::thread::spawn(move || reader.read(offset + 5, &mut [0; 123]));
     let s = p.lock();
-    let (mut s, timeout) =
-        p.cv.wait_timeout_while(s, Duration::from_secs(2), |s| {
+    let (mut s, timeout) = p
+        .work
+        .wait_timeout_while(s, Duration::from_secs(2), |s| {
             s.demand.is_none() && s.announced.waiting.is_none()
         })
         .unwrap();
@@ -447,7 +448,7 @@ fn reading_a_cold_kept_range_needs_no_film_stock() {
     let req = ask.request();
     s.queue(ask.line, req);
     s.deliver(&req, ask.start, &vec![1; (ask.end - ask.start) as usize]);
-    p.notify();
+    p.notify_both();
     drop(s);
     assert_eq!(task.join().unwrap(), Ok(123));
     assert_eq!(ask.index, Some(Index::Page));

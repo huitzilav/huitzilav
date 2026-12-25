@@ -3,12 +3,11 @@ use super::*;
 mod transport;
 pub(crate) use transport::direct;
 
-use crate::gather::Flow;
+use crate::gather::{Flow, Need, Needed};
 #[cfg(feature = "tls")]
 use crate::tls_record::Records;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
-use std::sync::atomic::AtomicBool;
 use ureq::http::Uri;
 
 pub(super) struct Target {
@@ -60,12 +59,8 @@ pub(crate) struct Conn {
     outage: Option<crate::outage::Request>,
     stall: Duration,
     pub rtt: Duration,
-    /// Nobody waits for what comes next, so it may gather (HTTP-D65).
-    pub patient: AtomicBool,
+    pub needed: Needed,
 }
-
-/// Here it is known whether a read waits, so gathering can begin after the first round trips.
-const FRESH: usize = 64 << 10;
 
 pub(super) struct Input {
     pub conn: Arc<Conn>,
@@ -159,7 +154,7 @@ impl Conn {
             tcp,
             rtt,
             stall,
-            patient: AtomicBool::new(false),
+            needed: Needed::default(),
             #[cfg(feature = "tls")]
             tls,
             #[cfg(feature = "tls")]
@@ -359,12 +354,14 @@ impl Input {
         Some(c)
     }
     pub fn new(conn: Arc<Conn>) -> Self {
+        // A film that was closed with plenty in hand may have used it before.
+        conn.needed.set(Need::Now);
         Self {
             probing: conn.reused,
             #[cfg(feature = "tls")]
-            records: conn.tls.is_some().then(|| Records::new(FRESH)),
+            records: conn.tls.is_some().then(|| Records::new(conn.rtt)),
+            flow: Flow::new(conn.rtt),
             conn,
-            flow: Flow::new(FRESH),
             limit: None,
             deadline: None,
         }
@@ -392,14 +389,12 @@ impl Read for Input {
                     return Ok(n);
                 }
                 // The absolute deadline of a head holds for all parts of a record.
-                let patient = c.patient.load(Relaxed);
-                records.fill(patient, |out| c.read_socket(out, deadline, limit))?;
+                records.fill(c.needed.get(), |out| c.read_socket(out, deadline, limit))?;
             }
         }
-        let patient = c.patient.load(Relaxed);
         let room = out.len();
         self.flow
-            .read(patient, room, || c.read_socket(out, deadline, limit))
+            .read(c.needed.get(), room, || c.read_socket(out, deadline, limit))
     }
 }
 #[cfg(feature = "tls")]
@@ -460,7 +455,7 @@ impl Conn {
             .ok_or(Failure::Lost)?
             .into_inner()
             .map_err(|_| Failure::Lost)?;
-        let session = crate::h2::Session::start(c.tcp, tls)?;
+        let session = crate::h2::Session::start(c.tcp, tls, c.rtt)?;
         Ok(super::streams::Link {
             session: super::streams::Session::H2(session),
             rtt: c.rtt,

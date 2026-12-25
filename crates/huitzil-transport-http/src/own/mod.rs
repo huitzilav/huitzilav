@@ -101,6 +101,8 @@ impl State {
             wake: None,
             carried: 0,
             read: 0,
+            told: 0,
+            waited: false,
             moved: false,
             jumped: None,
             thinks: Default::default(),
@@ -248,7 +250,10 @@ pub(crate) struct Pipe {
     file: Arc<File>,
     validator: Validator,
     state: Mutex<State>,
-    cv: Condvar,
+    /// Reads sleep here until their bytes have come.
+    came: Condvar,
+    /// The planner of HTTP/1.1 sleeps here until there may be something to ask for.
+    work: Condvar,
     #[cfg(feature = "http2")]
     dispatcher: std::sync::OnceLock<std::thread::Thread>,
     #[cfg(feature = "http2")]
@@ -385,7 +390,8 @@ fn opening(
         file,
         validator,
         state: Mutex::new(state),
-        cv: Condvar::new(),
+        came: Condvar::new(),
+        work: Condvar::new(),
         #[cfg(feature = "http2")]
         dispatcher: Default::default(),
         #[cfg(feature = "http2")]
@@ -408,23 +414,34 @@ fn spawn(f: impl FnOnce() + Send + 'static) -> Result<(), HttpErrorKind> {
         .map_err(|_| HttpErrorKind::InvalidInput)
 }
 impl Pipe {
+    /// Whether the film began with the planner of HTTP/2 and HTTP/3. One that goes on over HTTP/1.1
+    /// only wakes its own planner more often than it has to.
+    fn streams(&self) -> bool {
+        #[cfg(feature = "http2")]
+        return self.dispatcher.get().is_some();
+        #[cfg(not(feature = "http2"))]
+        false
+    }
+    /// Tells the planner. Reads sleep on: most of what it has to know changes nothing for them.
     fn notify(&self) {
         #[cfg(feature = "http2")]
         if let Some(t) = self.dispatcher.get() {
             t.unpark();
         }
-        self.cv.notify_all();
+        self.work.notify_all();
+    }
+    /// The planner and the reads.
+    fn notify_both(&self) {
+        self.notify();
+        self.came.notify_all();
     }
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
     /// Also the connections that rest.
     fn notify_all(&self) {
-        self.notify();
+        self.notify_both();
         self.parked.lines.notify_all();
-    }
-    fn wait<'a>(&self, s: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
-        self.cv.wait(s).unwrap_or_else(|e| e.into_inner())
     }
     fn wait_line<'a>(&self, s: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
         (self.parked.lines.wait(s)).unwrap_or_else(|e| e.into_inner())
@@ -552,13 +569,15 @@ impl Pipe {
         let mut s = self.lock();
         if !s.closed {
             s.hint(h);
-            self.notify();
+            // A read may wait for a page that is no longer announced.
+            self.notify_both();
         }
     }
     pub fn resident(&self, offset: u64, len: u64) -> bool {
         let s = self.lock();
         !s.closed && s.error != Some(HttpErrorKind::SourceChanged) && s.resident(offset, len)
     }
+    /// One read at a time, which `SharedReader` sees to: only one place is known that a read waits for.
     pub fn read(&self, offset: u64, out: &mut [u8]) -> Result<usize, HttpErrorKind> {
         let mut s = self.lock();
         if offset >= s.size {
@@ -573,7 +592,7 @@ impl Pipe {
         let mut cursor = None;
         let stats = &self.file.stats;
         let mut wait = stats.read_wait();
-        let mut hit = true;
+        let (mut hit, mut told) = (true, false);
         loop {
             if s.closed {
                 return Err(HttpErrorKind::Aborted);
@@ -599,9 +618,13 @@ impl Pipe {
                 }
                 // The planner counts in whole cells, so most reads change nothing for it.
                 let cells = offset / CELL != (offset + n as u64) / CELL;
-                if s.demand.take().is_some() || std::mem::take(&mut s.moved) || !hit || cells {
+                let moved = std::mem::take(&mut s.moved);
+                if told || moved || (cells && s.worth_a_look(Instant::now())) {
+                    s.told = s.read;
                     self.notify();
                 }
+                s.waited = !hit;
+                s.demand = None;
                 return Ok(n);
             }
             if let Some(e) = s.error.take() {
@@ -620,9 +643,15 @@ impl Pipe {
             } else {
                 s.announced.waiting = Some(offset);
             }
-            self.notify();
+            // When each read waits a little for what is on its way, the planner of HTTP/1.1 has
+            // nothing to do. The one of HTTP/2 holds back what has come until a read waits.
+            let known = s.waited && !s.moved && cursor.is_some() && s.urgent().is_none();
+            if self.streams() || !known {
+                told = true;
+                self.notify();
+            }
             self.parked.reads.fetch_add(1, Relaxed);
-            s = self.wait(s);
+            s = self.came.wait(s).unwrap_or_else(|e| e.into_inner());
             self.parked.reads.fetch_sub(1, Relaxed);
         }
     }

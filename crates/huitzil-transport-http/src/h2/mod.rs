@@ -92,7 +92,11 @@ pub(crate) struct Session {
     next: AtomicUsize,
 }
 impl Session {
-    pub fn start(tcp: TcpStream, tls: rustls::ClientConnection) -> std::io::Result<Arc<Self>> {
+    pub fn start(
+        tcp: TcpStream,
+        tls: rustls::ClientConnection,
+        rtt: Duration,
+    ) -> std::io::Result<Arc<Self>> {
         let shared = Arc::new(Shared {
             commands: Mutex::new(Some(VecDeque::new())),
             usable: AtomicBool::new(true),
@@ -107,7 +111,7 @@ impl Session {
         let driver = thread::Builder::new().name("hz-h2".into()).spawn(move || {
             let waker = Waker::from(Arc::new(Unpark(thread::current())));
             let cx = &mut Context::from_waker(&waker);
-            if let Ok(wire) = wire::Wire::new(socket, tls.into(), state.meter.clone()) {
+            if let Ok(wire) = wire::Wire::new(socket, tls.into(), state.meter.clone(), rtt) {
                 state.run(wire, cx);
             }
             state.usable.store(false, Relaxed);
@@ -156,7 +160,13 @@ impl Session {
     }
     /// Queue cancellation before the next borrower can submit any work.
     pub fn idle(&self, until: Instant) -> bool {
+        // The next film waits for its first bytes.
+        self.calm(false);
         self.push(Command::Idle(until))
+    }
+    /// Nobody needs what comes next soon, so it may gather for longer (HTTP-D90).
+    pub fn calm(&self, calm: bool) {
+        self.shared.meter.calm.store(calm, Relaxed);
     }
     /// How much the server may have under way. It keeps what it was allowed before.
     pub fn window(&self, bytes: u32) {

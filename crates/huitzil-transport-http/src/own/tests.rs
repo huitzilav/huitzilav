@@ -1119,7 +1119,8 @@ fn opened_then(bytes: u64, scheme: &str) -> (TcpListener, Arc<Pipe>, Arc<Conn>) 
         file,
         validator: Default::default(),
         state: Mutex::new(s),
-        cv: Condvar::new(),
+        came: Condvar::new(),
+        work: Condvar::new(),
         #[cfg(feature = "http2")]
         dispatcher: Default::default(),
         #[cfg(feature = "http2")]
@@ -1201,7 +1202,7 @@ fn a_connection_given_up_before_its_thread_began_is_not_read() {
     let t = std::thread::spawn(move || worker.receive(0, Some(input(c)), Some(h)));
     let mut s = p.lock();
     while !s.lines[0].online {
-        s = p.wait(s);
+        s = p.work.wait(s).unwrap();
     }
     s.queue(0, Asked::new(CELL, 2 * CELL));
     p.notify_all();
@@ -1498,6 +1499,94 @@ mod announcements;
 mod exact;
 mod joined;
 mod long_parts;
+
+#[test]
+fn the_planner_looks_less_often_with_plenty_in_hand() {
+    let t = Instant::now();
+    let mut s = ready(t);
+    let i = s.cursor(0);
+    (s.last, s.told) = (t, 0);
+    let after = |s: &mut State, held: u64, read: u64, wait: u64| {
+        s.runs[i].ready = held / CELL;
+        s.read = read;
+        s.worth_a_look(t + Duration::from_millis(wait))
+    };
+    // 16 MiB are loaded ahead here, so 4 MiB are plenty.
+    assert!(after(&mut s, (4 << 20) - CELL, CELL, 0));
+    assert!(!after(&mut s, 4 << 20, CELL, 0));
+    // It has moved on by a good piece, or nothing was asked for lately.
+    assert!(!after(&mut s, 4 << 20, (512 << 10) - 1, 199));
+    assert!(after(&mut s, 4 << 20, 512 << 10, 0));
+    assert!(after(&mut s, 4 << 20, CELL, 200));
+}
+
+/// The film before may have been closed with plenty in hand.
+#[test]
+fn a_kept_connection_does_not_gather_before_the_next_answer() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let c = dial(&listener);
+    c.needed.set(crate::gather::Need::Later);
+    drop(input(c.clone()));
+    assert_eq!(c.needed.get(), crate::gather::Need::Now);
+}
+
+/// Over HTTP/2 the planner holds back what has come until a read waits, so each one has to tell it.
+/// Over HTTP/1.1 it has nothing to do while each read waits a little for what is on its way.
+#[test]
+fn the_planner_hears_of_reads_that_wait() {
+    for streams in [false, true] {
+        if streams && !cfg!(feature = "http2") {
+            continue;
+        }
+        let (_listener, p, _c) = opened(4 * CELL);
+        #[cfg(feature = "http2")]
+        if streams {
+            p.dispatcher.set(std::thread::current()).unwrap();
+        }
+        // The planner sleeps, and a read waits: for the first time, again, after a small step back
+        // and for something that nobody has asked for.
+        for (at, told) in [
+            (0, true),
+            (1, streams),
+            (2, streams),
+            (1, true),
+            (2, streams),
+            (4 * CELL, true),
+        ] {
+            if at == 1 {
+                p.lock().cells.get_mut(&0).unwrap().data.truncate(1);
+            }
+            let reader = p.clone();
+            let limit = Duration::from_millis(if told { 5000 } else { 50 });
+            let start = Instant::now();
+            let mut s = p.lock();
+            let read = std::thread::spawn(move || reader.read(at, &mut [0]));
+            if streams {
+                drop(s);
+                std::thread::park_timeout(limit);
+                s = p.lock();
+            } else {
+                s = p.work.wait_timeout(s, limit).unwrap().0;
+            }
+            assert_eq!(start.elapsed() < limit, told, "{at}");
+            while p.parked.reads.load(Relaxed) == 0 {
+                drop(s);
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(1));
+                s = p.lock();
+            }
+            if at == 4 * CELL {
+                s.reserve(at, at + CELL);
+            }
+            s.store(at, &[0]);
+            p.came.notify_all();
+            drop(s);
+            assert_eq!(read.join().unwrap(), Ok(1));
+            // The end of the read may have told it as well.
+            std::thread::park_timeout(Duration::ZERO);
+        }
+    }
+}
 
 /// Only the read that waits for these bytes has to wake up for them.
 #[test]

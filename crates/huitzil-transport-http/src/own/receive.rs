@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::gather::Need;
 
 impl Pipe {
     pub(super) fn check_range(
@@ -126,10 +127,10 @@ impl Pipe {
                     if let Some(t) = s.wake {
                         wait = wait.min(t.saturating_duration_since(Instant::now()));
                     }
-                    let woken = self.cv.wait_timeout(s, wait);
+                    let woken = self.work.wait_timeout(s, wait);
                     woken.unwrap_or_else(|e| e.into_inner()).0
                 } else {
-                    self.wait(s)
+                    self.work.wait(s).unwrap_or_else(|e| e.into_inner())
                 };
                 continue;
             };
@@ -167,7 +168,7 @@ impl Pipe {
             s = self.lock();
         }
         let (_guard, _) = self
-            .cv
+            .work
             .wait_timeout_while(s, DRAIN_TIME, |_| {
                 (0..speed::LINKS).any(|i| self.socket(i).is_some())
             })
@@ -216,7 +217,7 @@ impl Pipe {
             }
             if !s.closed && s.lines[i].asked.is_empty() {
                 s.lines[i].online = true;
-                self.cv.notify_all();
+                self.notify_both();
                 self.parked()[i] = reader.take();
                 while !s.closed
                     && s.lines[i].serial == serial
@@ -237,7 +238,7 @@ impl Pipe {
                 }
                 if head.is_none() && line.asked.front().is_none_or(|a| a.alone && !a.early) {
                     self.socket(i).take();
-                    self.cv.notify_all();
+                    self.notify_both();
                     let bytes = line.received;
                     drop(s);
                     self.recycle(reader, bytes);
@@ -263,7 +264,7 @@ impl Pipe {
             let mut s = self.lock();
             if s.closed && (!matches!(result, Ok(true)) || s.lines[i].serial != serial) {
                 self.socket(i).take();
-                self.cv.notify_all();
+                self.notify_both();
                 return;
             }
             if s.lines[i].serial != serial {
@@ -306,7 +307,7 @@ impl Pipe {
                 serial = s.lost(i);
                 self.stop(i);
             }
-            self.cv.notify_all();
+            self.notify_both();
             drop(s);
             if i < BASE && !keep && !backoff.waiting() && !self.file.cancel.is_cancelled() {
                 reader = if a.extra {
@@ -323,15 +324,27 @@ impl Pipe {
 pub(super) fn input(c: Arc<Conn>) -> Reader {
     Reader::with_capacity(64 << 10, Input::new(c))
 }
-/// Whether the rest of an answer may gather after `n` more bytes. Its end must not lie there for a
-/// while, so this stops when the next two reads may bring it.
-fn far_from_end(left: u64, n: u64) -> bool {
-    left > (2 * n).max(16 << 10)
+/// How soon the `left` bytes of an answer are needed after `n` have come. Its end must not lie there
+/// for a while, so nothing gathers when the next two reads may bring it. With plenty in hand that
+/// does not matter, but the time of the next answer's first byte does.
+fn need(waits: bool, stocked: bool, left: u64, n: u64) -> Need {
+    if left > 0 && stocked && !waits {
+        Need::Later
+    } else if left <= (2 * n).max(16 << 10) {
+        Need::Now
+    } else if waits {
+        Need::Waited
+    } else {
+        Need::Soon
+    }
 }
 /// The dispatcher learns about what arrived in batches of this size.
 const BATCH: u64 = 32 << 10;
 /// On slow lines it does not wait for a whole one.
 const BATCH_TIME: Duration = Duration::from_millis(2);
+/// The same with plenty in hand (HTTP-D90).
+const CALM_BATCH: u64 = 128 << 10;
+const CALM_BATCH_TIME: Duration = Duration::from_millis(10);
 struct Batch {
     bytes: u64,
     last: Option<Instant>,
@@ -344,9 +357,14 @@ impl Batch {
         }
     }
     /// `n` more bytes have arrived. Is it time to tell the dispatcher?
-    fn due(&mut self, n: u64, now: Instant) -> bool {
+    fn due(&mut self, n: u64, need: Need, now: Instant) -> bool {
         self.bytes += n;
-        let due = self.bytes >= BATCH || self.last.is_none_or(|t| now - t >= BATCH_TIME);
+        let (bytes, time) = if need == Need::Later {
+            (CALM_BATCH, CALM_BATCH_TIME)
+        } else {
+            (BATCH, BATCH_TIME)
+        };
+        let due = self.bytes >= bytes || self.last.is_none_or(|t| now - t >= time);
         if due {
             (self.bytes, self.last) = (0, Some(now));
         }
@@ -529,7 +547,7 @@ impl Job<'_> {
             }
             // Nobody wakes this thread when the reader is cancelled.
             let step = left.min(Duration::from_millis(25));
-            let woken = p.cv.wait_timeout(s, step);
+            let woken = p.came.wait_timeout(s, step);
             s = woken.unwrap_or_else(|e| e.into_inner()).0;
         }
         drop(s);
@@ -566,7 +584,7 @@ impl Job<'_> {
             if s.lines[self.i].serial == self.serial {
                 s.lines[self.i].starting = false;
             }
-            p.cv.notify_all();
+            p.notify_both();
             drop(s);
             self.reader = Some(input(p.file.fresh()?));
         }
@@ -588,7 +606,7 @@ impl Job<'_> {
                 s.lines[self.i].starting = false;
                 s.lines[self.i].online = online;
                 s.lines[self.i].asks = asks;
-                p.cv.notify_all();
+                p.notify_both();
                 Ok(())
             };
             if self.a.alone {
@@ -663,14 +681,17 @@ impl Job<'_> {
             pos += n;
             let l = &s.lines[self.i];
             let left = if l.cut { l.flying } else { stop - pos };
-            c.patient
-                .store(waits.is_none() && far_from_end(left, n), Relaxed);
+            let need = need(waits.is_some(), s.stocked(), left, n);
+            c.needed.set(need);
             let done = l.cut && l.flying == 0;
             if done {
                 s.lost(self.i);
             }
-            if batch.due(n, now) || waits == Some(true) || done {
-                p.cv.notify_all();
+            if waits == Some(true) || done {
+                p.came.notify_all();
+            }
+            if batch.due(n, need, now) || done {
+                p.notify();
             }
             if done {
                 return Err(HttpErrorKind::Aborted.into());
@@ -692,10 +713,18 @@ mod tests {
 
     #[test]
     fn the_end_of_an_answer_does_not_gather() {
-        assert!(far_from_end(CELL, 12_000));
-        assert!(!far_from_end(24_000, 12_000));
-        assert!(!far_from_end(16 << 10, 1400));
-        assert!(!far_from_end(0, 0));
+        for (left, n, waited, soon, later) in [
+            (CELL, 12_000, Need::Waited, Need::Soon, Need::Later),
+            (24_000, 12_000, Need::Now, Need::Now, Need::Later),
+            (16 << 10, 1400, Need::Now, Need::Now, Need::Later),
+            (0, 1400, Need::Now, Need::Now, Need::Now),
+        ] {
+            for stocked in [false, true] {
+                assert_eq!(need(true, stocked, left, n), waited, "{left}");
+            }
+            assert_eq!(need(false, false, left, n), soon, "{left}");
+            assert_eq!(need(false, true, left, n), later, "{left}");
+        }
     }
 
     #[test]
@@ -704,12 +733,17 @@ mod tests {
         let at = |us| t + Duration::from_micros(us);
         let mut b = Batch::new();
         // The first bytes at once, then 32 KiB, or what came in 2 ms.
-        assert!(b.due(1000, at(0)));
-        assert!(!b.due(BATCH - 1, at(100)));
-        assert!(b.due(1, at(200)));
-        assert!(!b.due(1400, at(2100)));
-        assert!(b.due(1400, at(2200)));
-        assert!(b.due(1400, at(9000)));
-        assert!(!b.due(1400, at(9100)));
+        assert!(b.due(1000, Need::Soon, at(0)));
+        assert!(!b.due(BATCH - 1, Need::Soon, at(100)));
+        assert!(b.due(1, Need::Soon, at(200)));
+        assert!(!b.due(1400, Need::Soon, at(2100)));
+        assert!(b.due(1400, Need::Soon, at(2200)));
+        assert!(b.due(1400, Need::Soon, at(9000)));
+        assert!(!b.due(1400, Need::Soon, at(9100)));
+        // With plenty in hand 128 KiB, or what came in 10 ms.
+        assert!(!b.due(CALM_BATCH - 1401, Need::Later, at(18_900)));
+        assert!(b.due(1, Need::Later, at(18_950)));
+        assert!(!b.due(1400, Need::Later, at(28_900)));
+        assert!(b.due(1400, Need::Later, at(28_950)));
     }
 }

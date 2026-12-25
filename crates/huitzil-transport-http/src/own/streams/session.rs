@@ -56,6 +56,14 @@ impl Session {
             s.count_for(&film.stats);
         }
     }
+    /// Nobody needs the film's next bytes soon (HTTP-D90). HTTP/3 has its own rule.
+    pub fn calm(&self, calm: bool) {
+        match self {
+            Self::H2(s) => s.calm(calm),
+            #[cfg(feature = "http3")]
+            Self::H3(_) => {}
+        }
+    }
     pub fn window(&self, bytes: u32) {
         either!(self, s => s.window(bytes))
     }

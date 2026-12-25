@@ -160,7 +160,8 @@ impl Server {
                     if tls.alpn_protocol() == Some(b"h2") {
                         serve(
                             id,
-                            wire::Wire::new(tcp, tls.into(), Default::default()).unwrap(),
+                            wire::Wire::new(tcp, tls.into(), Default::default(), Duration::ZERO)
+                                .unwrap(),
                             log,
                             accepted,
                         );
