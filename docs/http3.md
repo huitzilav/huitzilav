@@ -345,6 +345,9 @@ some skips took up to eight times as long as over HTTP/2. With the longer memory
 - **A race with a head start.** On a server known for HTTP/3, QUIC starts at once and TCP after one and a half of the last handshake time, at most 250 ms. Whoever is ready first gets the film.
   Compared with a start at the same time, it spares the server a TLS handshake for nearly every film. IPv6 and IPv4 race as with TCP (HTTP-D66).
 - **Cost where UDP is blocked:** the head start, once. Then no attempt for an hour, and a day after the next failure. A new network clears that.
+- **A CDN can pass on its server's offer without having HTTP/3 itself.** The first film then finds that out beside itself, with one handshake, and costs nothing. Measured on a real CDN that only
+  speaks HTTP/1.1 and refuses UDP, 12 rounds of two films, HTTP/3 off and allowed in turn, medians: first film 1,497 and 1,508 ms, second film 336 and 350 ms, 1 MiB after a skip 197 and 206 ms (60 skips
+  each). These gaps are within the spread. For the skips the order changed from one half of the rounds to the other.
 - **UDP that dies during a film** looks like any lost connection. The rule for silence (HTTP-D70) replaces it after a second and eight round trips, with the same race (HTTP-D85),
   so TCP can take over.
 - **UDP that is slowed down** only shows in comparison. The reader remembers the speed over TCP for each server. After two films in a row with less than two thirds of it, HTTP/3 rests for a day
