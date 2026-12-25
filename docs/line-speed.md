@@ -449,7 +449,7 @@ last row), on a PC that other jobs used as well. The spread is up to a factor of
 
 - Most of it was not reading. Every packet woke the dispatcher, the reader and all resting connections, and they then waited for the same lock.
 - Openings, resumes and skips take as long as before: 10 openings, 10 to 35 resumes and at least 160 skips each at 130 and 26 ms with 100 Mbit/s, and 10, 5 and 8 at 60 ms with 10 Mbit/s.
-- A pause of 1 ms works the same way everywhere. `SO_RCVLOWAT` would need `unsafe` or another crate, and Windows and the Xbox do not have it. Only Linux was measured. Where a system wakes threads
+- A pause of 1 ms works the same way everywhere. `SO_RCVLOWAT` would need `unsafe` or another crate, and Windows and the Xbox do not have it. These numbers are from Linux. Where a system wakes threads
   too late for such a pause, the reader notices and stops.
 - **Decrypting in place is not worth it.** rustls's unbuffered interface saves about 70 ms per GiB (590 to 520 ms in a program that only decrypts and stores), 1 to 3 % of the reader's time.
 
@@ -472,6 +472,25 @@ load 460 MB as fast as the line allows, three runs each.
 - At full speed the result depends on how many connections the reader settles on: 2.7 to 3.5 s with one, 6.0 to 7.4 s with several.
 - Starts, resumes and skips take as long as before: 8, 8 and 96 of each on five lines (20 to 130 ms, HTTP/1.1 and HTTP/2, MKV and MP4). Resumes vary by a round trip from place to place, so they
   were repeated up to 110 times on some of these lines, with the same result for both versions.
+
+**On the Xbox HTTP-D90 saves no processor time** (Series X, real films from a server 136 ms away, HTTP/2, 2026-12-25). The mark was a quarter less.
+
+| | Before | Now |
+|---|---|---|
+| Playing at 10.7 Mbit/s, two runs of 101 s | 0.0201 cores | 0.0204 cores |
+| Playing at 9.1 Mbit/s, two runs of 42 s | 0.0171 cores | 0.0184 cores |
+| Playing at 5.0 Mbit/s, two runs of 42 s | 0.0142 cores | 0.0137 cores |
+| Bytes per read | 26 to 28 KiB | 31 to 32 KiB |
+| Reads and pauses per second | 75 to 80 | 91 to 95 |
+| Until a film plays, median of 12 | 1,768 ms | 1,779 ms |
+| First byte after a skip, median of 24 | 144 ms | 139 ms |
+| 1 MiB after a skip, median of 24 | 214 ms | 180 ms |
+
+- Windows lets data gather by itself, so a pause seldom joins two reads there and is one more wake-up. The planner does run less often: 65 instead of 80 times per second.
+- The difference between two runs of the same version is as large as the one between the versions. A rule that leaves out the pauses where reads are already large would save
+  0.001 to 0.002 cores by the time of the reading thread. That is too little to see in a test, so there is none.
+- The skips came after a minute of quiet playback. 1 MiB came sooner in each of the three runs: 174 instead of 205 ms, 188 instead of 201 and 189 instead of 236. The slowest took 0.5 s with both.
+- No stalls, retries or new connections with either version. Over HTTP/3 other rules apply to pauses: 0.0310 cores before and 0.0329 now.
 
 ## What the real line taught
 
