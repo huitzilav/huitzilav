@@ -782,3 +782,37 @@ fn a_new_file_has_not_changed() {
     let n = r.read_at(4 << 20, &mut out).unwrap();
     assert_eq!(&out[..n], &b.data[4 << 20..][..n]);
 }
+
+#[test]
+fn a_look_does_not_wait_for_a_read() {
+    let mut b = server();
+    b.gate_prefix = 0;
+    let gate = Arc::new(AtomicBool::new(false));
+    // A jump can be asked for twice, and each gate holds one answer.
+    *b.gates.lock().unwrap() = vec![(4 << 20, gate.clone()); 8];
+    let s = TestServer::start(b.clone());
+    let mut cfg = HttpConfig::new(s.url());
+    cfg.own_connections = true;
+    // Only a little is loaded ahead, so the read below has to wait.
+    cfg.stream_buffer = 256 << 10;
+    let r = SharedReader::new(&HttpClient::new(&Default::default()).unwrap(), cfg);
+    let mut out = vec![0; 1000];
+    assert_eq!(r.peek(0, &mut out), 0, "not open yet");
+    r.open().unwrap();
+    wait_for_cache(|| r.resident(0, 1000));
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| r.read_at(4 << 20, &mut [0; 100]));
+        wait_for_cache(|| b.gates.lock().unwrap().len() < 8);
+        thread::sleep(Duration::from_millis(20));
+        let start = Instant::now();
+        assert_eq!(r.peek(10, &mut out), 1000);
+        assert_eq!(out, b.data[10..1010]);
+        assert_eq!(r.peek(4 << 20, &mut out), 0);
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(!waits.is_finished());
+        gate.store(true, Ordering::Release);
+        assert!(waits.join().unwrap().unwrap() > 0);
+    });
+    r.close();
+    assert_eq!(r.peek(10, &mut out), 0, "closed");
+}

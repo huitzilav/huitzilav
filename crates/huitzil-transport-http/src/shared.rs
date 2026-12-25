@@ -197,6 +197,13 @@ impl SharedReader {
             && !self.cancel.is_cancelled()
             && self.pipe.get().is_none_or(|p| p.resident(offset, len))
     }
+    /// Copy what is in memory from `offset` on, without waiting for another read or for the network.
+    /// Zero means that the first byte isn't there, also at the end of the file and after closing.
+    /// Standard sources can't look and always say zero, although [`Self::resident`] says yes: use
+    /// [`Self::read_at`] there. It doesn't count as a read, so nothing is loaded because of it.
+    pub fn peek(&self, offset: u64, buf: &mut [u8]) -> usize {
+        self.pipe.get().map_or(0, |p| p.peek(offset, buf))
+    }
 
     /// Block until data, EOF (zero), failure or close. An empty buffer before EOF is invalid.
     pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, HttpErrorKind> {

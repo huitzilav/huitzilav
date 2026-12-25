@@ -178,6 +178,34 @@ fn gaps_coverage_loss_and_seek() {
 }
 
 #[test]
+fn a_look_takes_what_is_there_and_changes_nothing() {
+    let t = Instant::now();
+    let mut s = ready(t);
+    let base = 32 * CELL;
+    s.reserve(base, base + CELL);
+    s.store(base, &[1; CELL as usize]);
+    s.hint(page(base + CELL, 100));
+    let a = s.next(t).unwrap();
+    s.queue(a.line, a.request());
+    s.deliver(&a.request(), a.start, &[2; 60]);
+    let before = (s.announced.busy(t), s.clock, s.next(t).map(|a| a.start));
+    let mut out = [0; 200];
+    // From the film into an announced page, up to where that one has come.
+    assert_eq!(s.peek(base + CELL - 50, &mut out), 110);
+    assert_eq!((&out[..50], &out[50..110]), (&[1; 50][..], &[2; 60][..]));
+    assert_eq!(out[110..], [0; 90]);
+    assert!(s.resident(base + CELL - 50, 110) && !s.resident(base + CELL - 50, 111));
+    for nothing in [base - 1, base + CELL + 60, s.size, u64::MAX] {
+        assert_eq!(s.peek(nothing, &mut out), 0, "{nothing}");
+    }
+    assert_eq!(s.peek(base, &mut []), 0);
+    assert_eq!(
+        before,
+        (s.announced.busy(t), s.clock, s.next(t).map(|a| a.start))
+    );
+}
+
+#[test]
 fn limits_and_eviction() {
     let t = Instant::now();
     let mut s = ready(t);

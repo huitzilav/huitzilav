@@ -577,6 +577,13 @@ impl Pipe {
         let s = self.lock();
         !s.closed && s.error != Some(HttpErrorKind::SourceChanged) && s.resident(offset, len)
     }
+    pub fn peek(&self, offset: u64, out: &mut [u8]) -> usize {
+        let s = self.lock();
+        if s.closed || s.error == Some(HttpErrorKind::SourceChanged) {
+            return 0;
+        }
+        s.peek(offset, out)
+    }
     /// One read at a time, which `SharedReader` sees to: only one place is known that a read waits for.
     pub fn read(&self, offset: u64, out: &mut [u8]) -> Result<usize, HttpErrorKind> {
         let mut s = self.lock();

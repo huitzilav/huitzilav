@@ -426,6 +426,31 @@ impl State {
         true
     }
 
+    /// Copies what is there from `at` on, as far as [`Self::resident`] reaches. It doesn't count as
+    /// a read, so nothing changes.
+    pub(super) fn peek(&self, at: u64, out: &mut [u8]) -> usize {
+        let mut n = 0;
+        while n < out.len() {
+            let Some(at) = at.checked_add(n as u64) else {
+                break;
+            };
+            let cell = cell_for(&self.cells, at).map(|c| (at % CELL - c.from, &c.data));
+            let mut parts = self
+                .announced
+                .all()
+                .filter_map(|p| Some((at.checked_sub(p.start)?, &p.data)))
+                .chain(cell)
+                .filter_map(|(skip, data)| data.get(usize::try_from(skip).ok()?..));
+            let Some(part) = parts.find(|p| !p.is_empty()) else {
+                break;
+            };
+            let k = part.len().min(out.len() - n);
+            out[n..n + k].copy_from_slice(&part[..k]);
+            n += k;
+        }
+        n
+    }
+
     /// Where a long part of the index from `start` to `end` ends that connection `k` should bring
     /// now, if any. `load` is what each connection has to bring.
     pub(super) fn stretch(

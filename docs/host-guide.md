@@ -139,7 +139,9 @@ accepts hints while free. Direct ranged files can use an additional 4 MiB for pa
 
 **Hints from another thread** than the one that reads are fine, once `open` has returned. Announce the place with `WillRead` and `HintPriority::Now`, for example its first MiB (4 MiB at most).
 `Landing` and `SeekTarget` say where the same thread reads next: with own connections they ask for nothing while a read waits. With `Now`, everything else waits until the place has arrived.
-`SharedReader` does one read at a time, so a second thread that reads holds up the first one. Let it take what the first one has read, or only what `resident` says is there.
+`SharedReader` does one read at a time, so a second thread that reads holds up the first one. `SharedReader::peek(offset, &mut buf)` doesn't wait: it copies what is in memory, says how much that
+was, and doesn't count as a read. Announce what you need with `WillRead`, then look until it is there. If `resident` says yes and `peek` still brings nothing, the server has no ranges or the reader runs
+without own connections. Then use `read_at`.
 
 Set initial headers in `cfg.headers`. For login, register `on_login(timeout, callback)` before
 opening. Queue the rejected generation for refresh and return promptly. Use a weak reference

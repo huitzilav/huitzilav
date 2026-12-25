@@ -451,6 +451,12 @@ impl Model {
             assert_eq!(l.flying, bytes - self.delivered[i]);
         }
         s.announced.check();
+        // A look finds the file's bytes, and just those that are there.
+        let mut out = [0; 256];
+        let n = s.peek(self.pos, &mut out);
+        assert_eq!(&out[..n], file(self.pos, n));
+        assert!(n == 0 || s.resident(self.pos, n as u64));
+        assert!(n == out.len() || !s.resident(self.pos, n as u64 + 1));
         // A page may be asked for although the background is about to bring it, but never twice. One
         // that has arrived can make room for others and be wanted again before its receiver reports.
         let coming = |(l, received): (&Line, u64)| {
