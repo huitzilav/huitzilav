@@ -56,6 +56,17 @@ impl<'a> RangeDecoder<'a> {
         self.front = &self.front[..self.front.len().saturating_sub(n)];
     }
 
+    /// The number of bytes there are.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.front.len()
+    }
+
+    /// Counts all bits as read.
+    pub fn finish(&mut self) {
+        self.total += 8 * self.front.len() as i32 - self.tell();
+    }
+
     /// Reads bytes until the range is large enough for the next symbol.
     #[inline]
     fn widen(&mut self) {
