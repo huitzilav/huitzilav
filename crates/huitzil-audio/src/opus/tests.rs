@@ -16,7 +16,8 @@ struct Recorded {
 
 /// Sound made for this test, in packets of 2.5 to 120 ms that go back and forth between SILK, hybrid and CELT. Some frames
 /// are left out as silence, and some packets are lost. The first stream has two channels and a gain, the second eight
-/// channels, and the third four in an unusual order of which one is silent.
+/// channels, and the third four in an unusual order of which one is silent. The short ones after them go through a change of
+/// mode each: with and without the extra 5 ms for it, after a loss, and with frames left out right behind it.
 fn streams() -> Vec<(&'static [u8], Vec<Recorded>)> {
     fn take<const N: usize>(from: &mut &'static [u8]) -> [u8; N] {
         let (first, rest) = from.split_first_chunk().unwrap();
@@ -59,7 +60,7 @@ fn decoder(settings: &[u8]) -> OpusDecoder {
 #[test]
 fn whole_streams_sound_like_libopus() {
     let streams = streams();
-    assert_eq!(streams.len(), 3);
+    assert_eq!(streams.len(), 11);
     for (settings, packets) in streams {
         let mut opus = decoder(settings);
         let mut out = Vec::new();
