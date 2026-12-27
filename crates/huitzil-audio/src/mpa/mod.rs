@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0 AND CC0-1.0
 // Translated from https://github.com/lieff/minimp3 at 43ca0d8, put in the public domain by its authors under CC0.
 mod header;
+mod huffman;
 mod layer12;
+mod layer3;
+mod spectral;
 mod synthesis;
 mod tables;
+mod transform;
 use super::*;
 use header::Header;
 use huitzil_core::CodecId;
@@ -14,7 +18,7 @@ impl Codec for Mpeg {
         "mp3"
     }
     fn supports(&self, t: &Track) -> bool {
-        matches!(t.codec.codec, CodecId::Mp1 | CodecId::Mp2)
+        matches!(t.codec.codec, CodecId::Mp1 | CodecId::Mp2 | CodecId::Mp3)
     }
     fn decoder(&self, _: &Track) -> Result<Box<dyn Decoder>, Error> {
         Ok(Box::<Frames>::default())
@@ -24,6 +28,7 @@ type Bands = [[f32; 576]; 2];
 #[derive(Default)]
 struct Frames {
     filter: Filter,
+    layer3: layer3::State,
     previous: Option<(AudioFormat, usize)>,
 }
 impl Decoder for Frames {
@@ -64,10 +69,12 @@ impl Frames {
             out.resize(offset + len, 0.);
             let payload = &data[h.start..h.len];
             if h.layer == 3 {
-                return Err(Error::Damaged);
+                self.layer3
+                    .decode(h, payload, &mut self.filter, &mut out[offset..])
+            } else {
+                layer12::decode(h, payload, &mut self.filter, &mut out[offset..])
             }
-            layer12::decode(h, payload, &mut self.filter, &mut out[offset..])
-                .ok_or(Error::Damaged)?;
+            .ok_or(Error::Damaged)?;
             format = Some(h.format());
             data = &data[h.len..];
         }
@@ -94,6 +101,10 @@ impl Bits<'_> {
     }
     #[inline]
     fn read(&mut self, n: usize) -> Option<usize> {
+        self.read_word(n).map(|word| word as usize)
+    }
+    #[inline]
+    fn read_word(&mut self, n: usize) -> Option<u64> {
         if n == 0 {
             return Some(0);
         }
@@ -102,7 +113,7 @@ impl Bits<'_> {
         }
         let value = self.peek() >> (64 - n);
         self.pos += n;
-        Some(value as usize)
+        Some(value)
     }
 }
 #[cfg(test)]

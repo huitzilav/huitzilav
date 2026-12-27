@@ -76,7 +76,7 @@ fn scales(bits: &mut Bits, h: Header, bands: &mut [[Band; 2]], bound: usize) -> 
 fn samples<const N: usize>(bits: &mut Bits, code: usize) -> Option<[f32; N]> {
     let mut values = [0.; N];
     if code < 17 {
-        let mut word = bits.read(code * N)?;
+        let mut word = bits.read_word(code * N)?;
         let half = (1usize << (code - 1)) - 1;
         for v in values.iter_mut().rev() {
             *v = (word & ((1 << code) - 1)) as f32 - half as f32;
