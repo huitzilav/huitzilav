@@ -1710,7 +1710,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                     if first_moof_offset.is_none() {
                         first_moof_offset = Some(box_offset);
                     }
-                    if let Some(pts) = self.moof_primary_first_pts(&moof, primary_id, edit_off) {
+                    if let Some(pts) = Self::moof_primary_first_pts(&moof, primary_id, edit_off) {
                         if pts <= target_ticks {
                             best_moof_offset = Some(box_offset);
                         } else {
@@ -1770,12 +1770,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         self.emit_fragment_will_read(HintPriority::Now);
     }
 
-    fn moof_primary_first_pts(
-        &self,
-        moof: &MoofData,
-        primary_id: u32,
-        edit_offset: i64,
-    ) -> Option<i64> {
+    fn moof_primary_first_pts(moof: &MoofData, primary_id: u32, edit_offset: i64) -> Option<i64> {
         let traf = moof.trafs.iter().find(|t| t.tfhd.track_id == primary_id)?;
         let dts_raw = traf.base_media_decode_time.unwrap_or(0);
         let cto = traf

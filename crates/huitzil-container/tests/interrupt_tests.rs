@@ -722,3 +722,20 @@ fn first_times_preserve_position() {
         );
     }
 }
+
+#[test]
+fn first_times_when_each_track_has_its_own_fragment() {
+    use huitzil_container::any::AnyDemuxer;
+    let data = std::fs::read(fixture_path("separate_moofs.mp4")).unwrap();
+    let mut d = AnyDemuxer::open(
+        "mp4",
+        InterruptOnceSource::new(Arc::new(data)).0,
+        HeapAllocator,
+        Limits::default(),
+    )
+    .unwrap();
+    // The video comes first in the file, at two of 24 pictures, the sound begins at zero.
+    let times = d.first_times().unwrap();
+    assert_eq!(times.zero_us, Some(0));
+    assert_eq!(times.starts[1], Some(0));
+}

@@ -2,7 +2,7 @@
 use super::*;
 
 impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
-    /// MP4-D46. Use sample zero in each table or the first fragment.
+    /// MP4-D46. Use sample zero in each table or the first fragments.
     /// Times are in track ticks, with audio before the edit removed.
     pub fn first_times(&mut self) -> Result<crate::FirstTimes, Error> {
         if let Some(times) = &self.first_times {
@@ -26,7 +26,11 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                 end,
             });
             r.seek_to(start);
-            while let Some((at, h)) = r.read_box_header()? {
+            // Some files give each track a fragment of its own.
+            let mut last = end;
+            while r.pos < last
+                && let Some((at, h)) = r.read_box_header()?
+            {
                 let Some(size) = h.total_size else { break };
                 if size < h.header_size || size > end.saturating_sub(at) {
                     break;
@@ -36,14 +40,15 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                         && let Ok(m) = parse_moof(&bytes, &self.limits)
                     {
                         for (t, v) in self.tracks.iter().zip(&mut starts) {
-                            *v = self.moof_primary_first_pts(
-                                &m,
-                                t.id,
-                                self.track_states[&t.id].edit_offset,
-                            );
+                            let edit = self.track_states[&t.id].edit_offset;
+                            *v = v.or_else(|| Self::moof_primary_first_pts(&m, t.id, edit));
                         }
                     }
-                    break;
+                    let played = |t: &Track| matches!(t.kind, TrackKind::Audio | TrackKind::Video);
+                    if !(self.tracks.iter().zip(&starts)).any(|(t, v)| played(t) && v.is_none()) {
+                        break;
+                    }
+                    last = last.min(at.saturating_add(1 << 20));
                 }
                 r.seek_to(at + size);
             }

@@ -8,6 +8,8 @@ use std::sync::{
 
 const MKV: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_h264_aac.mkv");
 const MP4: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/tiny_h264_aac.mp4");
+const FRAGMENTS: &[u8] =
+    include_bytes!("../../huitzil-container/tests/fixtures/separate_moofs.mp4");
 const MULTI: &[u8] =
     include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_hevc_ac3_flac_vorbis.mkv");
 const SUB: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_subs_attach.mkv");
@@ -126,7 +128,16 @@ impl Session {
 }
 #[test]
 fn interrupt_each_read() {
-    for (data, forward) in [(MKV, false), (MP4, false), (MKV, true)] {
+    for (data, forward) in [
+        (MKV, false),
+        (MULTI, false),
+        (MP4, false),
+        (FRAGMENTS, false),
+        (MKV, true),
+        (MULTI, true),
+        (MP4, true),
+        (FRAGMENTS, true),
+    ] {
         let s = Session::input(data, 0, 0, 0, forward);
         s.open().unwrap();
         let first = s.1.calls.load(SeqCst) + 1;
@@ -142,7 +153,7 @@ fn interrupt_each_read() {
 }
 #[test]
 fn cancel_each_read() {
-    for data in [MKV, MP4] {
+    for data in [MKV, MP4, FRAGMENTS] {
         let s = Session::new(data, 0, 0, 0);
         s.open().unwrap();
         s.drain();
