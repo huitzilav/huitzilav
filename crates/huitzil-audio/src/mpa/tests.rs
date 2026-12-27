@@ -193,3 +193,17 @@ fn reservoir() {
         assert!(last.is_none_or(|index| index < 5));
     }
 }
+
+// Byte ranges of the compressed packets in the two small container fixtures.
+// tones.ts carries exactly the same bytes as tones.mp2, tested above.
+#[test]
+fn damaged_container_audio() {
+    let mp4 = include_bytes!("../../tests/fixtures/mpa/tones.mp4");
+    recovery(&mp4[44..44 + 12 * 576]);
+    let mkv = include_bytes!("../../tests/fixtures/mpa/tones.mkv");
+    let mut data = vec![];
+    for start in (550..7198).step_by(391).chain([7591]) {
+        data.extend_from_slice(&mkv[start..start + 384]);
+    }
+    recovery(&data);
+}
