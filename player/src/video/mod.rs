@@ -20,6 +20,7 @@ use cros_codecs::{
 };
 use huitzil_core::{CodecId, Packet, SideDataKind, Track};
 use std::{
+    cell::Cell,
     fs::File,
     io::{BufWriter, Write},
     rc::Rc,
@@ -147,7 +148,12 @@ pub fn run(session: &Session, o: &Options) {
         if s.done.is_some() {
             return;
         }
-        eprintln!("picture unavailable: VA-API decoding or picture output failed");
+        let codec = &s.report.video.codec;
+        match error {
+            Unsupported(Some(_)) => eprintln!("picture unavailable: no decoder for {codec}"),
+            Open => eprintln!("picture unavailable: cannot create picture output for {codec}"),
+            _ => eprintln!("picture unavailable: {codec} decoding failed"),
+        }
         s.video.track = None;
         s.video.seek();
         if s.track.is_none() || o.pictures.is_some() {
@@ -171,6 +177,12 @@ fn worker(session: &Session, o: &Options) -> Result<()> {
         return Ok(());
     };
     drop(s);
+    if !matches!(
+        track.codec.codec,
+        CodecId::H264 | CodecId::Hevc | CodecId::Vp8 | CodecId::Vp9
+    ) {
+        return Err(Unsupported(Some(track.codec.codec)));
+    }
     let mut out = o
         .pictures
         .as_ref()
@@ -178,7 +190,9 @@ fn worker(session: &Session, o: &Options) -> Result<()> {
         .transpose()
         .map_err(|_| Open)?
         .map(BufWriter::new);
-    let mut decoder = Decoder::new(track.clone())?;
+    let mut decoder = Some(Decoder::new(track.clone())?);
+    let mut failures = 0;
+    let mut produced = false;
     let mut generation = 0;
     loop {
         let mut s = session.state.lock().unwrap();
@@ -188,7 +202,9 @@ fn worker(session: &Session, o: &Options) -> Result<()> {
         if generation != s.generation {
             generation = s.generation;
             drop(s);
-            decoder = Decoder::new(track.clone())?;
+            decoder = Some(Decoder::new(track.clone())?);
+            failures = 0;
+            produced = false;
             continue;
         }
         let packet = s.video.queue.pop();
@@ -199,16 +215,56 @@ fn worker(session: &Session, o: &Options) -> Result<()> {
         session.changed.notify_all();
         let origin = s.origin.unwrap_or_default();
         drop(s);
-        decoder.decode(packet.as_ref(), |mut f, d| {
-            f.time -= origin;
-            if let Some(out) = &mut out {
-                let hash = f.picture.checksum(d, &f.size)?;
-                writeln!(out, "{:.6} {hash:016x}", f.time).map_err(|_| Read)?;
+        if decoder.is_none()
+            && let Some(p) = &packet
+        {
+            if !p.keyframe {
+                continue;
             }
-            submit(session, generation, f);
-            Ok(())
-        })?;
+            decoder = Some(Decoder::new(track.clone())?);
+        }
+        if let Some(active) = &mut decoder {
+            let writing = Cell::new(false);
+            let mut emit = |mut f: Frame, d: &Rc<Display>| {
+                failures = 0;
+                produced = true;
+                f.time -= origin;
+                if let Some(out) = &mut out {
+                    writing.set(true);
+                    let hash = f.picture.checksum(d, &f.size)?;
+                    writeln!(out, "{:.6} {hash:016x}", f.time).map_err(|_| Read)?;
+                    writing.set(false);
+                }
+                submit(session, generation, f);
+                Ok(())
+            };
+            let result = guarded(|| active.decode(packet.as_ref(), &mut emit));
+            if result.is_err() && !writing.get() {
+                // The decoder still holds the pictures from before the damage.
+                let _ = guarded(|| active.decode(None, &mut emit));
+            }
+            if writing.get() {
+                return Err(Read);
+            }
+            if result.is_err() {
+                let mut s = session.state.lock().unwrap();
+                if s.generation != generation {
+                    continue;
+                }
+                s.report.video.damaged += 1;
+                s.video.failing = true;
+                failures += 1;
+                drop(s);
+                if failures >= 3 {
+                    return Err(Read);
+                }
+                decoder = None;
+            }
+        }
         if packet.is_none() {
+            if !produced && failures > 0 {
+                return Err(Read);
+            }
             if let Some(out) = &mut out {
                 out.flush().map_err(|_| Read)?
             }
@@ -239,13 +295,14 @@ fn submit(session: &Session, generation: u64, f: Frame) {
     s.report.video.width = f.size.width;
     s.report.video.height = f.size.height;
     s.report.video.bits = if f.picture.ten { 10 } else { 8 };
+    s.video.failing = false;
     s.video.frames.push_back(f);
     session.changed.notify_all();
 }
 
 // A decoder panic must not leave a terminal in raw mode or stop the audio.
 // Leave diagnostics from other threads and from normal player code alone.
-thread_local! {static DECODING:std::cell::Cell<bool>=const { std::cell::Cell::new(false) };}
+thread_local! {static DECODING:Cell<bool>=const { Cell::new(false) };}
 pub fn guarded<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
@@ -256,8 +313,8 @@ pub fn guarded<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
             }
         }));
     });
-    DECODING.set(true);
+    let previous = DECODING.replace(true);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
-    DECODING.set(false);
+    DECODING.set(previous);
     result.unwrap_or(Err(Read))
 }

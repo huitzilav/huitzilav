@@ -168,3 +168,56 @@ fn selected_dolby_track() {
     let json = run("../test-media/open/hevc.mkv", &["--fast", "--track", "2"]);
     assert!(value(&json, "pictures_shown") > 40., "{json}");
 }
+
+#[test]
+fn damaged_picture() {
+    if !available() {
+        return;
+    }
+    let mut data = include_bytes!("fixtures/avc.mkv").to_vec();
+    // The sixth Matroska block has a four-byte SimpleBlock header and
+    // 740 bytes of H.264 payload, immediately before the next key frame.
+    let start = 5748 + 4;
+    assert_eq!(&data[start..start + 4], &736u32.to_be_bytes());
+    data[start..start + 740].fill(0);
+    data[start] = 0xff;
+    let file = std::env::temp_dir().join(format!("damage-{}.mkv", std::process::id()));
+    let hashes = file.with_extension("fnv");
+    fs::write(&file, data).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_huitzil-player"))
+        .args(["--hidden", "--fast", "--report", "--pictures"])
+        .arg(&hashes)
+        .arg(&file)
+        .output()
+        .unwrap();
+    let text = fs::read_to_string(&hashes).unwrap_or_default();
+    let _ = fs::remove_file(file);
+    let _ = fs::remove_file(hashes);
+    assert!(out.status.success(), "{out:?}");
+    let json = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(value(&json, "damaged_pictures"), 1., "{json}");
+    let expected = include_str!("fixtures/avc.fnv");
+    let reference: Vec<_> = expected.lines().filter(|l| !l.starts_with('#')).collect();
+    assert!(
+        text.starts_with(&format!("0.000000 {}", reference[0])),
+        "{text}"
+    );
+    assert!(text.trim_end().ends_with(reference[11]), "{text}");
+    assert_eq!(
+        value(&json, "pictures_shown") as usize,
+        text.lines().count()
+    );
+}
+
+#[test]
+fn unsupported_picture() {
+    let out = Command::new(env!("CARGO_BIN_EXE_huitzil-player"))
+        .args(["--hidden", "--fast", "../test-media/open/mpeg2-tff.mkv"])
+        .output()
+        .unwrap();
+    let message = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        message.contains("Mpeg2Video") && message.contains("no decoder"),
+        "{message}"
+    );
+}

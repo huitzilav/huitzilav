@@ -40,6 +40,8 @@ pub struct Video {
     pub eof: bool,
     pub drained: bool,
     pub shown: bool,
+    /// Decoding failed and no picture has come since.
+    pub failing: bool,
     pub interval: f64,
     pub last_time: Option<f64>,
     pub clock: Option<Instant>,
@@ -52,6 +54,7 @@ impl Video {
         self.eof = false;
         self.drained = false;
         self.shown = false;
+        self.failing = false;
         self.last_time = None;
         self.clock = None;
         self.device = PictureClock::default();

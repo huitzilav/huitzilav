@@ -49,7 +49,11 @@ with modifiers. Use `--no-picture` for audio alone. This needs no working VA
 driver at runtime. If decoding or importing the picture fails, audio continues.
 Some 4K HEVC streams with many entry points per slice trigger
 [cros-codecs issue 108](https://github.com/chromeos/cros-codecs/issues/108).
-The player catches this failure and stops video.
+After a decode error or panic, the player discards dependent pictures and
+starts a new decoder at the next key frame. Three consecutive failures without
+a decoded picture stop video. A stream that ends before producing a picture
+after an error also fails. The diagnostic distinguishes an unsupported codec
+from a decoder failure.
 
 SDL displays the film in a resizable window with the track's pixel aspect ratio.
 The shader handles BT.601, BT.709 and BT.2020, limited or full range. It uses
@@ -100,6 +104,7 @@ On playback failure some fields may still be zero or empty.
 | `skips` | Seeks and track changes. `asked`, `landed` and `picture_time` are target, first audio time (or picture if silent), and first picture time in seconds. `sound_ms` and `picture_ms` measure request to first submission. Missing results are null |
 | `video_codec`, `width`, `height`, `bits` | Selected video codec, visible dimensions in pixels and decoded bit depth |
 | `first_picture_ms` | Milliseconds from session start to the first picture selected for display, or null |
+| `damaged_pictures` | Video decode failures, including caught decoder panics. Packets skipped until the next key frame do not count |
 | `pictures_shown` | Pictures presented, including simulated presentations in hidden mode |
 | `pictures_dropped` | Pictures more than one frame behind the clock skipped because a newer picture was already due |
 | `pictures_late` | Presented pictures more than 1 ms behind the clock |

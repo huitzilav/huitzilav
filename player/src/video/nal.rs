@@ -61,6 +61,9 @@ pub fn prepare(
         }
         while !data.is_empty() {
             let len = number(&mut data, k.into())?;
+            if len == 0 {
+                return Err(Read);
+            }
             nal(out, take(&mut data, len)?, hevc);
         }
     } else if hevc {

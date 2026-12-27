@@ -285,6 +285,7 @@ impl Device {
         if !options.fast
             && !s.video.finished()
             && !s.video.shown
+            && !s.video.failing
             && (s.video.frames.is_empty() || !s.video.ready)
         {
             return Ok(());

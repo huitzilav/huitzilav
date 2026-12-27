@@ -102,6 +102,7 @@ pub struct VideoStats {
     pub bits: u8,
     pub first_ms: Option<f64>,
     pub dropped: u64,
+    pub damaged: u64,
     pub late: u64,
     pub last: Option<Instant>,
     pub longest: f64,
@@ -116,7 +117,7 @@ impl VideoStats {
         format!(
             concat!(
                 r#""video_codec":"{}","width":{},"height":{},"bits":{},"first_picture_ms":{},"#,
-                r#""pictures_shown":{},"pictures_dropped":{},"pictures_late":{},"longest_gap_ms":{:.3},"#,
+                r#""damaged_pictures":{},"pictures_shown":{},"pictures_dropped":{},"pictures_late":{},"longest_gap_ms":{:.3},"#,
                 r#""offset_ms":{{"median":{},"p95":{},"worst":{}}}"#
             ),
             self.codec,
@@ -124,6 +125,7 @@ impl VideoStats {
             self.height,
             self.bits,
             optional(self.first_ms),
+            self.damaged,
             n,
             self.dropped,
             self.late,
