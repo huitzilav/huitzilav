@@ -23,7 +23,7 @@ cargo run --release -- --hidden --fast --report ../test-media/open/tone.flac
 ```
 
 ```text
-huitzil-player [--track ID] [-H 'Name: value']... [--play SCRIPT] [--no-picture] [--hidden [--fast [--pictures FILE]]] [--report] INPUT
+huitzil-player [--track ID] [--subtitle ID] [-H 'Name: value']... [--play SCRIPT] [--no-picture] [--hidden [--fast [--pictures FILE]]] [--report] INPUT
 ```
 
 Give a filename or HTTP(S) URL. HuitzilAV detects the container, including HLS.
@@ -72,11 +72,25 @@ the decoder at a key frame and shows the first picture at or after the target,
 even while paused. H.264 and HEVC pictures before the target that no other picture
 refers to are not decoded.
 
+## Text subtitles
+
+Subtitles start off. Use `--subtitle ID` with the track ID from `huitzil-probe`.
+For example, try `huitzil-player --subtitle 2 ../test-media/open/lines.mkv`.
+The player shows embedded SubRip, ASS and WebVTT as plain text. It ignores
+styles, positions, drawings and embedded fonts. Install fontconfig (`fc-match`)
+and a sans-serif font. Without a usable font the film plays without text.
+Right-to-left scripts and ligatures may look wrong.
+
+Lines with no duration stay up for three seconds. The reader skips lines that
+do not fit in a separate 1 MiB queue. After a skip or track change, lines
+that began before the key frame where reading resumes may be missing.
+
 ## Controls
 
 In the window or a terminal, press space to pause or resume, left or right
 to skip 10 seconds, and down or up to skip 60 seconds. Press `a` for the next
-decodable track, `i` to print the current numbers to standard error and `q` to quit.
+decodable audio track, `s` to cycle through text tracks and back to off,
+`i` to print the current numbers to standard error and `q` to quit.
 Press `f` for full screen. Closing the window or pressing Ctrl-C stops playback.
 Terminal keys are disabled for scripts and nonterminal input.
 
@@ -84,8 +98,9 @@ Terminal keys are disabled for scripts and nonterminal input.
 Separate commands with a semicolon. Times are in seconds and may have decimals.
 `wait 5` lets playback run for five seconds of wall time. `pause 1` pauses for
 one second. `skip -10` goes back ten seconds and `go 60` goes to minute one.
-`track 3` switches tracks at the current position. Consecutive seeks without a
-wait resolve to one target. `quit` ends the script.
+`track 3` switches audio tracks at the current position. `subtitle 3` selects
+text track 3 and seeks to the current position. `subtitle off` clears the text.
+Consecutive seeks without a wait resolve to one target. `quit` ends the script.
 
 `--hidden` uses SDL's dummy video and audio drivers. If its timer falls behind, the player
 also reads overdue frames from SDL's converter and discards them. `--hidden --fast`
@@ -115,6 +130,9 @@ On playback failure some fields may still be zero or empty.
 | `pictures_late` | Presented pictures more than half a frame behind the clock |
 | `longest_gap_ms` | Longest wall-time gap between presentations within one seek generation, including pauses |
 | `offset_ms` | Picture timestamp minus clock at presentation, in milliseconds. `median`, `p95` and `worst` rank by absolute offset and retain the sign. Fast mode has zero offset |
+| `subtitle_codec` | Selected text codec or null when off |
+| `subtitles_shown` | Cues presented, including simulated presentations in hidden mode. A seek can show a cue again |
+| `subtitle_late_ms` | Worst delay in milliseconds from cue start to presentation, excluding cues already due at a seek target |
 | `queue_bytes`, `queue_seconds` | High-water marks for queued packet bytes (including 256 bytes per packet for overhead) and buffered seconds on the fuller track |
 | `cpu_seconds` | Process user and system CPU time combined |
 | `peak_kib` | Peak resident memory in KiB |
@@ -137,8 +155,8 @@ use the actual frames taken by SDL.
 
 Exit codes are 0 for success, 1 for invalid arguments, 2 for an input or audio
 device that cannot open, 3 for a playback or read error and 4 for no playable
-track or a requested audio track ID that does not exist. Selecting a track with
-an unsupported codec still lets the picture play silently.
+track, a missing audio track ID or a subtitle ID that does not name a text track.
+Selecting a track with an unsupported codec still lets the picture play silently.
 
 ## Checks
 
