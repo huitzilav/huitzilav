@@ -77,6 +77,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D17 | Use the packet allocator directly. Bound opening by the retained payload and its padding. Keep tokens alive across release. | file_tracks_and_lifetime |
 | PKS-D18 | Return connection errors separately from EOF. Allow another read after damage up to 100 consecutive errors. | source_failures, cut_and_damaged, failed_allocation |
 | PKS-D19 | State the depth of lossless sound only: from the setup of FLAC and ALAC, 24 for TrueHD and for DTS that the container calls lossless. Ignore what files claim for other codecs, because an app that believes it would throw precision away. | depth_of_lossless_sound_only |
+| PKS-D20 | List sound that can't be described as another kind of track and don't read it, so the order stays that of the file. The app may have selected a different one. Refuse the film only if no sound is left. | unknown_sound_is_left_out |
 
 ## HLS queue details
 
@@ -91,8 +92,10 @@ the host error code. End without a deliverable packet is empty, including a comp
 On Windows link the static library with only `huitzil_packet_source_get_api` exported.
 
 Video requires decoder configuration. AAC with no configuration carries ADTS headers in the packets and must exceed 24 kHz.
-For other AAC, inspect the AudioSpecificConfig for rate and explicit SBR. With explicit SBR report its output rate, because the sample
-entry may hold the core rate (explicit_sbr_rate). A reserved output rate is refused. AC-3 and E-AC-3 may omit configuration.
+For other AAC, the AudioSpecificConfig has to settle the rate of the decoded sound, because the sample entry may hold the core rate.
+SBR can be named first (explicit_sbr_rate) or after the settings of AAC-LC, where older decoders skip it: 11 bits `0x2b7`, 5 bits for the
+type 5, one bit for whether SBR is there, then its rate (sbr_named_after_the_plain_part, aac_rate_from_the_setup). If that bit is zero, it is plain AAC-LC
+at the rate in front. AAC-LC at up to 24 kHz that says nothing about SBR is refused (refused_tracks). With SBR first, a reserved output rate is refused as well. AC-3 and E-AC-3 may omit configuration.
 The packet source preserves the configuration bytes when supplied.
 
 An interrupted preparation is discarded. Only an actual request can report an unexpected interruption as a network failure.

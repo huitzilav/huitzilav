@@ -60,7 +60,7 @@ The code and the [rule tables](rules/) cite them by section. Their text isn't co
 | HLS | RFC 8216 and its successor draft |
 | AVI, WAV, Ogg, FLAC | Microsoft's RIFF pages, OpenDML, EBU documents on RF64 and BWF, RFC 2361, RFC 3533, RFC 9639, Vorbis I |
 | Video headers | ITU-T H.262, H.264, H.265 and H.273, SMPTE ST 2084, 2086 and 2094-40, ITU-T T.35 |
-| Audio headers | ETSI TS 102 366 and ATSC A/52 (AC-3), TS 103 420 (Atmos in E-AC-3), TS 102 114 and TS 103 491 (DTS), Dolby's TrueHD bitstream description, RFC 6716 and 7845 (Opus) |
+| Audio headers | ETSI TS 102 366 and ATSC A/52 (AC-3), TS 103 420 (Atmos in E-AC-3), TS 102 114 and TS 103 491 (DTS), Dolby's TrueHD bitstream description, RFC 6716 and 7845 (Opus), for the settings of AAC the [media notes of ntrrgc](https://github.com/ntrrgc/media-notes/wiki/AAC-and-MPEG-4-Audio-introduction) |
 | Sound decoders | RFC 9639 (FLAC), Vorbis I in the edition of 4 July 2020, RFC 6716 and 7845 (Opus) |
 | Subtitles | W3C WebVTT, the Matroska pages on subtitles, for PGS see [below](#sup-files). SRT has no specification |
 | Network | RFC 9110 to 9114 and the RFCs on TLS, TCP, QUIC and congestion control that the rules name |

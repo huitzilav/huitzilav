@@ -2070,7 +2070,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             huitzil_core::CodecId::Aac => track.codec.extradata.as_slice(),
             _ => &[],
         };
-        let rate = crate::aac::explicit_sbr_rate(config)
+        let rate = crate::aac::output_rate(config)
             .or_else(|| crate::aac::lc_rate(config))
             .unwrap_or(audio.sample_rate);
         let ticks = pts.saturating_neg().min(p.duration).max(0);

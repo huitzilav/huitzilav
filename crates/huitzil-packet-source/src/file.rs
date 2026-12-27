@@ -250,15 +250,8 @@ impl<S: ByteSource> File<S> {
         } else {
             zero
         };
-        let mut tracks = p
-            .demux
-            .tracks()
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                file_tracks::describe(t, i as _, times.starts[i], cfg.subtitle_track, mp4)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut tracks =
+            file_tracks::describe_all(p.demux.tracks(), &times.starts, cfg.subtitle_track, mp4)?;
         if tracks.iter().filter(|m| m.fields.kind == 1).count() != 1 {
             return Err(UNSUPPORTED);
         }

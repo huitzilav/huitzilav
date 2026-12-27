@@ -8,7 +8,7 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 ## Packet source for files
 
 - The first Matroska timestamps come from up to 1 MiB of clusters. Later tracks can have an unknown start. A forward-only source can only supply buffered timestamps at open and cannot seek.
-- Only H.264 and HEVC with decoder configuration and dimensions are accepted. The packet interface refuses multiple video tracks, encryption and unsupported audio. Attachments and cover art outside the track list are omitted.
+- Only H.264 and HEVC with decoder configuration and dimensions are accepted. The packet interface refuses multiple video tracks and encrypted video. It leaves out sound it can't describe and refuses films with no other sound. That includes AAC at up to 24 kHz whose settings don't say whether the sound has twice that rate (HE-AAC). Attachments and cover art outside the track list are omitted.
 - A forward-only Matroska reader stages BlockGroups, encoded blocks and laces so an interruption can resume without reading backwards. Ordinary SimpleBlocks go directly into the packet allocation.
 - A forward-only MP4 can still load bytes of tracks the caller ignores because the demuxer may need to reorder samples.
 

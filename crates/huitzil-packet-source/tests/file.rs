@@ -197,6 +197,35 @@ fn file_tracks_and_lifetime() {
         }
     }
 }
+/// Nobody may have selected the odd track, so the film still plays. The order of the tracks stays.
+#[test]
+fn unknown_sound_is_left_out() {
+    let mut film = MULTI.to_vec();
+    let mut left = 3;
+    for (name, unknown, track) in [
+        (&b"A_VORBIS"[..], &b"A_VORBIX"[..], 3),
+        (b"A_AC3", b"A_AC9", 1),
+        (b"A_FLAC", b"A_FLAX", 2),
+    ] {
+        let at = film.windows(name.len()).position(|w| w == name).unwrap();
+        film[at..at + name.len()].copy_from_slice(unknown);
+        left -= 1;
+        let s = Session::new(&film, 0, 0, 0);
+        let info = s.open();
+        if left == 0 {
+            assert_eq!(info.err(), Some(UNSUPPORTED));
+            break;
+        }
+        assert_eq!(info.unwrap().track_count, 4);
+        let mut t = Track::new();
+        // SAFETY: the session and the descriptor live through the call.
+        assert_eq!(unsafe { ((*api()).track)(s.0, track, &mut t) }, OK);
+        assert_eq!((t.kind, t.codec, t.flags, t.valid), (4, 0, 1, 0));
+        let packets = s.drain();
+        assert!(packets.iter().all(|p| p.0 != track));
+        assert!(packets.iter().any(|p| p.0 == 2));
+    }
+}
 #[test]
 fn middle_and_failed_seek() {
     for data in [MKV, MP4] {

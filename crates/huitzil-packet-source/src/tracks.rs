@@ -5,7 +5,8 @@ use crate::types::Track;
 use crate::{engine::Engine, memory::Payload, queue::Entry, types::*};
 #[cfg(feature = "hls")]
 use huitzil::ffi::*;
-pub(crate) use huitzil_container::aac::{explicit_sbr_rate, lc_rate};
+#[cfg(feature = "hls")]
+use huitzil_container::aac::output_rate;
 
 pub struct Media {
     #[cfg(feature = "hls")]
@@ -38,9 +39,6 @@ impl Media {
         v.clamp(i64::MIN.into(), i64::MAX.into()) as _
     }
 }
-pub(crate) fn aac(bytes: &[u8]) -> bool {
-    explicit_sbr_rate(bytes).is_some() || lc_rate(bytes).is_some_and(|rate| rate > 24000)
-}
 #[cfg(feature = "hls")]
 pub fn discover(e: &Engine) -> Result<Vec<Media>, i32> {
     let mut tracks = Vec::<Media>::new();
@@ -70,7 +68,7 @@ pub fn discover(e: &Engine) -> Result<Vec<Media>, i32> {
             {
                 match c {
                     HUITZIL_CODEC_AAC if extra.is_empty() && t.sample_rate > 24000 => (16, ADTS),
-                    HUITZIL_CODEC_AAC if aac(&extra) => (16, 0),
+                    HUITZIL_CODEC_AAC if output_rate(&extra).is_some() => (16, 0),
                     HUITZIL_CODEC_AC3 => (17, 0),
                     HUITZIL_CODEC_EAC3 => (18, 0),
                     _ => return Err(UNSUPPORTED),
@@ -106,7 +104,7 @@ pub fn discover(e: &Engine) -> Result<Vec<Media>, i32> {
             max_fall: t.max_fall,
             dolby_vision_size: dv.len() as _,
             sample_rate: if codec == 16 {
-                explicit_sbr_rate(&extra).unwrap_or(t.sample_rate)
+                output_rate(&extra).unwrap_or(t.sample_rate)
             } else {
                 t.sample_rate
             },

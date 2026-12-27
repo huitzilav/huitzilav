@@ -378,17 +378,20 @@ fn sound_before_the_start_is_to_be_cut() {
 /// HE-AAC with 24 kHz in the sample entry and 48 kHz for the listener. The cut counts samples of what is heard.
 #[test]
 fn sound_to_be_cut_counts_at_the_decoded_rate() {
-    let mut data = load_tiny_fixture().to_vec();
-    let entry = data.windows(4).position(|w| w == b"mp4a").unwrap();
-    assert_eq!(data[entry + 28..entry + 30], [0xbb, 0x80]);
-    data[entry + 28..entry + 30].copy_from_slice(&24000u16.to_be_bytes());
-    let config = [0x11, 0x88, 0x56, 0xe5, 0];
-    let config = data.windows(5).position(|w| w == config).unwrap();
-    data[config..config + 5].copy_from_slice(&[0x2b, 0x09, 0x88, 0, 0]);
-    let list = data.windows(4).rposition(|w| w == b"elst").unwrap();
-    data[list + 16..list + 20].copy_from_slice(&i32::to_be_bytes(1500));
-    let found = cuts_of_sound(SeekableMemSource { data: &data });
-    assert_eq!(found[..3], [1024, 476, 0]);
+    // SBR at 48 kHz over 24 kHz, named first or after the plain part
+    for setup in [[0x2b, 0x09, 0x88, 0, 0], [0x13, 0x08, 0x56, 0xe5, 0x98]] {
+        let mut data = load_tiny_fixture().to_vec();
+        let entry = data.windows(4).position(|w| w == b"mp4a").unwrap();
+        assert_eq!(data[entry + 28..entry + 30], [0xbb, 0x80]);
+        data[entry + 28..entry + 30].copy_from_slice(&24000u16.to_be_bytes());
+        let config = [0x11, 0x88, 0x56, 0xe5, 0];
+        let config = data.windows(5).position(|w| w == config).unwrap();
+        data[config..config + 5].copy_from_slice(&setup);
+        let list = data.windows(4).rposition(|w| w == b"elst").unwrap();
+        data[list + 16..list + 20].copy_from_slice(&i32::to_be_bytes(1500));
+        let found = cuts_of_sound(SeekableMemSource { data: &data });
+        assert_eq!(found[..3], [1024, 476, 0]);
+    }
 }
 
 #[test]

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::{
-    tracks::{Media, aac, explicit_sbr_rate, lc_rate},
-    types::*,
-};
+use crate::{tracks::Media, types::*};
+use huitzil_container::aac::output_rate;
 use huitzil_core::{
     AudioProfile, CodecId as C, FieldOrder, NalFormat, TrackKind as K, VideoParams,
 };
@@ -42,6 +40,39 @@ fn depth(codec: C, profile: Option<AudioProfile>, setup: &[u8]) -> u32 {
         C::Dts if matches!(profile, Some(AudioProfile::DtsHdMa | AudioProfile::DtsX)) => 24,
         _ => 0,
     }
+}
+
+/// PKS-D20. Sound the host can't use keeps its place but isn't read. Only a film without any other sound is refused.
+pub fn describe_all(
+    tracks: &[huitzil_core::Track],
+    starts: &[Option<i64>],
+    selected: Option<u32>,
+    mp4: bool,
+) -> Result<Vec<Media>, i32> {
+    let mut unknown = false;
+    let found = tracks
+        .iter()
+        .zip(starts)
+        .enumerate()
+        .map(|(i, (t, &start))| {
+            let index = i as u32;
+            describe(t, index, start, selected, mp4).or_else(|e| {
+                if t.kind != K::Audio {
+                    return Err(e);
+                }
+                unknown = true;
+                let mut other = t.clone();
+                other.kind = K::Other;
+                other.codec.codec = C::Unknown([0; 4]);
+                other.codec.extradata.clear();
+                describe(&other, index, start, selected, mp4)
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if unknown && found.iter().all(|m| m.fields.kind != 2) {
+        return Err(UNSUPPORTED);
+    }
+    Ok(found)
 }
 
 pub fn describe(
@@ -96,15 +127,9 @@ pub fn describe(
             o.sample_rate = a.sample_rate;
             o.bits_per_sample = depth(c.codec, a.profile, &extra);
             o.codec = match c.codec {
-                C::Aac if aac(&extra) => {
-                    if let Some(rate) = explicit_sbr_rate(&extra) {
-                        o.sample_rate = rate;
-                    } else if a.sample_rate <= 24000 {
-                        return Err(UNSUPPORTED);
-                    } else if let Some(rate) = lc_rate(&extra) {
-                        // The sample entry has no room for 96 kHz.
-                        o.sample_rate = rate;
-                    }
+                C::Aac => {
+                    // The container may hold the core rate, and MP4 has no room for 96 kHz.
+                    o.sample_rate = output_rate(&extra).ok_or(UNSUPPORTED)?;
                     16
                 }
                 C::Ac3 => 17,

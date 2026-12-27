@@ -57,9 +57,20 @@ fn refused_tracks() {
     let mut t = a.clone();
     t.codec.audio.as_mut().unwrap().channels = 0;
     check(&t);
-    for rate in [0, 16000, 24000] {
+    let mut t = a.clone();
+    t.codec.audio.as_mut().unwrap().sample_rate = 0;
+    check(&t);
+    // Plain AAC-LC at 16 and 24 kHz, which may hold SBR without saying so
+    for setup in [
+        &[0x14, 0x10][..],
+        &[0x13, 0x10],
+        // Cut off before it says whether there is SBR, then a reserved rate, then an unread list of speakers
+        &[0x13, 0x10, 0x56, 0xe5],
+        &[0x13, 0x10, 0x56, 0xe5, 0xf0],
+        &[0x13, 0x00, 0x56, 0xe5, 0x98],
+    ] {
         let mut t = a.clone();
-        t.codec.audio.as_mut().unwrap().sample_rate = rate;
+        t.codec.extradata = setup.to_vec();
         check(&t);
     }
 }
@@ -92,6 +103,18 @@ fn aac_rate_from_the_setup() {
         (&[0x11, 0x90], 48_000),
         // Index 15, then 24 bits
         (&[0x17, 0x80, 0xbb, 0x80, 0x10], 96_000),
+        // An extension after AAC-LC at 24 kHz: SBR at 48 kHz, then without SBR
+        (&[0x13, 0x10, 0x56, 0xe5, 0x98], 48_000),
+        (&[0x13, 0x10, 0x56, 0xe5, 0], 24_000),
+        // The same with 24 bits for the rate, with a delay in front, then with everything at its longest
+        (&[0x13, 0x10, 0x56, 0xe5, 0xf8, 0x05, 0xdc, 0], 48_000),
+        (&[0x13, 0x12, 0x26, 0x91, 0x5b, 0x96, 0x60], 48_000),
+        (
+            &[
+                0x17, 0x80, 0x2e, 0xe0, 0x12, 0x26, 0x91, 0x5b, 0x97, 0xe0, 0x17, 0x70, 0,
+            ],
+            48_000,
+        ),
     ] {
         t.codec.extradata = setup.to_vec();
         assert_eq!(

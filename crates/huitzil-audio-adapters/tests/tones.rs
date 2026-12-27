@@ -106,8 +106,13 @@ fn parametric_stereo() {
     for (name, data, ..) in files! { "he2-2.mkv" 2 0 0, "he2-2.ts" 2 0 0, } {
         let (mut track, packets) = read(data);
         let said = track.codec.extradata.clone();
-        // As a file says it that knows nothing of the second channel, or of HE-AAC at all.
-        for settings in [said.clone(), vec![0x2b, 0x09, 0x88, 0], vec![0x13, 0x08]] {
+        // As a file says it that knows nothing of the second channel, first or last, or of HE-AAC at all.
+        for settings in [
+            said.clone(),
+            vec![0x2b, 0x09, 0x88, 0],
+            vec![0x13, 0x08, 0x56, 0xe5, 0x98],
+            vec![0x13, 0x08],
+        ] {
             if !said.is_empty() {
                 track.codec.extradata = settings;
             }

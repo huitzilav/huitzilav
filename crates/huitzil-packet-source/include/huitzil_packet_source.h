@@ -122,7 +122,7 @@ typedef struct huitzil_pks_track {
     uint32_t max_cll, max_fall; /* cd/m2 */
     const uint8_t *dolby_vision; /* raw container record */
     uint64_t dolby_vision_size;
-    uint32_t sample_rate, channels; /* for explicit HE-AAC the output rate */
+    uint32_t sample_rate, channels; /* for HE-AAC the output rate */
     uint32_t bits_per_sample, pcm, flags, reserved32; /* bits: lossless sound only, 0 = lossy or not known */
     uint64_t reserved[2];
 } huitzil_pks_track;
@@ -143,6 +143,9 @@ typedef struct huitzil_pks_packet {
  *
  * Rust file_source returns one reference. wait_open does the work on the
  * calling thread. File order includes NOT_READ tracks (codec zero if unknown).
+ * Sound the library can't describe becomes an OTHER track that isn't read, so
+ * check the kind of the sound track you want. If no sound is left, opening
+ * returns HUITZIL_PKS_E_UNSUPPORTED.
  * zero_us is the first picture or audible sample, unknown for HLS.
  * list_position_us is landed_us minus zero_us for files. File seeks ignore
  * tolerance and go back to a video keyframe. Interrupt also stops a file seek.

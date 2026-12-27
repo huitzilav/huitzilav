@@ -139,8 +139,9 @@ fn changed_setup() {
 fn low_rate() {
     let mut script = Script::vod("fmp4");
     let init = script.files.get_mut("init.mp4").unwrap();
-    assert_eq!(init[0x43e], 0x12);
-    init[0x43e] = 0x13;
+    // The rest of the setup would say that there is no SBR.
+    assert_eq!(init[0x43e..0x443], [0x12, 0x08, 0x56, 0xe5, 0]);
+    init[0x43e..0x443].copy_from_slice(&[0x13, 0x08, 0, 0, 0]);
     let s = Session::new(script, quick(0));
     assert_eq!(s.info().err(), Some(UNSUPPORTED));
     assert_eq!(s.state().queued_bytes, 0)
@@ -156,6 +157,17 @@ fn explicit_sbr_rate() {
         init[0x43e..0x443].copy_from_slice(&[0x2b, rates, 0x88, 0, 0]);
         let s = Session::new(script, quick(0));
         assert_eq!(s.info().map(|_| s.track(1).sample_rate), expected);
+    }
+}
+/// The same setup, but with SBR named after the plain part.
+#[test]
+fn sbr_named_after_the_plain_part() {
+    for (last, expected) in [(0x98, 48_000), (0, 24_000)] {
+        let mut script = Script::vod("fmp4");
+        let init = script.files.get_mut("init.mp4").unwrap();
+        init[0x43e..0x443].copy_from_slice(&[0x13, 0x08, 0x56, 0xe5, last]);
+        let s = Session::new(script, quick(0));
+        assert_eq!(s.info().map(|_| s.track(1).sample_rate), Ok(expected));
     }
 }
 #[test]
