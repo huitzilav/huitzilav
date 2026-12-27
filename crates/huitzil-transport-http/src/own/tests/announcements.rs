@@ -127,6 +127,30 @@ fn the_film_follows_a_landing_while_the_index_is_read() {
     }
 }
 
+/// An app that sets up its decoder reads nothing for a while.
+#[test]
+fn a_landing_brings_all_of_its_length() {
+    let t = Instant::now();
+    for (hint, wanted) in [(200, FIRST), (3 << 20, 3 << 20), (3 << 40, 8 << 20)] {
+        let mut s = ready(t);
+        s.ahead = 8 << 20;
+        let at = 40 << 20;
+        s.hint(Landing {
+            offset: at,
+            len: hint,
+        });
+        // Every answer is there at once.
+        while let Some(a) = s.next(t) {
+            s.queue(a.line, a.request());
+            s.store(a.start, &vec![0; (a.end - a.start) as usize]);
+            s.lines[a.line].asked.clear();
+            s.lines[a.line].flying = 0;
+        }
+        let end = s.missing(at, u64::MAX, u64::MAX).unwrap().0;
+        assert_eq!(end - at, wanted, "{hint}");
+    }
+}
+
 #[test]
 fn keep_only_with_stock() {
     let t = Instant::now();

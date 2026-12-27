@@ -2,7 +2,7 @@
 //! HTTP-D68. Index pages have no cursor and can begin anywhere in a cell.
 use super::*;
 use huitzil_core::{HintPriority, TransportHint};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 
 const PAGES: u64 = 4 << 20;
 const KEEP: u64 = 32 << 20;
@@ -40,8 +40,8 @@ pub(super) struct Announced {
     skips: bool,
     /// There were announcements.
     pub(super) guided: bool,
-    /// Where the reader goes on in the film.
-    lands: Option<u64>,
+    /// Where the reader goes on in the film, and up to where it surely reads.
+    lands: Option<Range<u64>>,
     /// Cells with parts of the index that a reader needs at once. A request for the film brings
     /// them.
     shared: BTreeSet<u64>,
@@ -339,7 +339,7 @@ impl State {
                     self.target = None;
                 }
                 self.announced.skips = len == 0;
-                self.announced.lands = (len > 0).then_some(offset);
+                self.announced.lands = (len > 0).then(|| offset..offset.saturating_add(len));
                 if len > 0 && offset < self.size && self.demand.is_none() {
                     if matches!(hint, SeekTarget { .. }) {
                         // The index has been read, so nothing more of it.
@@ -504,8 +504,13 @@ impl State {
     /// Whether more may come at the place of cursor `i` now.
     pub(super) fn follows(&self, i: usize, now: Instant) -> bool {
         let at = self.runs[i].pos;
-        let near = |place| at >= place && at - place <= self.ahead;
-        self.announced.lands.is_some_and(near) || !self.announced.busy(now).0
+        let near = |l: &Range<u64>| at >= l.start && at - l.start <= self.ahead;
+        self.announced.lands.as_ref().is_some_and(near) || !self.announced.busy(now).0
+    }
+    /// How much a landing said that the reader at `at` still needs.
+    pub(super) fn promised(&self, at: u64) -> u64 {
+        let here = self.announced.lands.as_ref().filter(|l| l.contains(&at));
+        here.map_or(0, |l| l.end - at)
     }
 
     pub(super) fn background(&mut self, line: usize, now: Instant) -> Option<Ask> {

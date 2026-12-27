@@ -860,7 +860,9 @@ impl State {
         for limited in [true, false] {
             for &i in &order {
                 let consumed = self.runs[i].consumed;
-                let full = portion.min(FIRST.max(window).max(2 * reach) + 6 * consumed);
+                let promised = self.promised(self.runs[i].pos);
+                let full = FIRST.max(window).max(2 * reach) + 6 * consumed;
+                let full = portion.min(full.max(promised));
                 let goal = if limited { full.min(FIRST) } else { full };
                 let r = &mut self.runs[i];
                 let (have, held) = (r.have(), r.held());

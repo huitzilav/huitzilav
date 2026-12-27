@@ -84,7 +84,8 @@ pub enum TransportHint {
     IndexAt { offset: u64, len: u64 },
     /// The exact range a seek just chose: reads start here.
     SeekTarget { offset: u64, len: u64 },
-    /// Reading resumes here once the announced index bytes arrive. Cancels nothing.
+    /// Reading resumes here once the announced index bytes arrive, and surely takes `len` bytes.
+    /// Cancels nothing.
     Landing { offset: u64, len: u64 },
     /// No more random access is expected; the host may prefetch ahead aggressively.
     Sequential,
