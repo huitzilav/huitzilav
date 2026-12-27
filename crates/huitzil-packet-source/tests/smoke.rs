@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", feature = "hls"))]
 use std::{fs, path::PathBuf, process::Command};
 
 fn library() -> PathBuf {

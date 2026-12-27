@@ -166,6 +166,7 @@ pub struct MkvDemuxer<S, A> {
     segment_end: Option<u64>,
     first_cluster_offset: u64,
     first_times: Option<crate::FirstTimes>,
+    pub(crate) ignored: Vec<u32>,
     tracks: Vec<Track>,
     pending_keyframes: crate::video_stream::PendingKeyframes,
     track_states: HashMap<u32, TrackState>,
@@ -180,6 +181,7 @@ pub struct MkvDemuxer<S, A> {
     eof: bool,
     needs_resync: bool,
     post_seek_min_pts: Option<i64>,
+    file_primary: Option<u32>,
     timeline_offset_ticks: i64,
 }
 
@@ -202,10 +204,14 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         opening.walk()?;
         opening.follow_seek_heads()?;
         opening.finish()?;
-        Self::from_opening(opening, allocator)
+        Self::from_opening(opening, allocator, options.preserve_file_packets)
     }
 
-    fn from_opening(o: opening::Opening<S>, allocator: A) -> Result<Self, Error> {
+    fn from_opening(
+        o: opening::Opening<S>,
+        allocator: A,
+        preserve_file_packets: bool,
+    ) -> Result<Self, Error> {
         let opening::Opening {
             mut reader,
             limits,
@@ -240,6 +246,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             duration_ticks,
             tracks_off,
             &limits,
+            preserve_file_packets,
             &mut diagnostics,
         )
         .map_err(|e| match e {
@@ -296,6 +303,12 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             segment_end,
             first_cluster_offset: first_cluster_pos,
             first_times: None,
+            ignored: Vec::new(),
+            file_primary: if preserve_file_packets {
+                primary_track(tracks.iter())
+            } else {
+                None
+            },
             pending_keyframes: crate::video_stream::PendingKeyframes::new(&tracks),
             tracks,
             track_states,
@@ -310,6 +323,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             eof: false,
             needs_resync: false,
             post_seek_min_pts: None,
+
             timeline_offset_ticks: 0,
         };
 
@@ -391,13 +405,22 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
 
     /// Reads the next demuxed packet, or `Ok(None)` at EOF.
     pub fn read_packet(&mut self) -> Result<Option<Packet>, Error> {
+        self.read_bounded(usize::MAX)
+    }
+
+    pub(crate) fn read_bounded(&mut self, budget: usize) -> Result<Option<Packet>, Error> {
         loop {
             if let Some(q) = self.pending_packets.pop_front() {
                 if let Some(min_pts) = self.post_seek_min_pts
                     && let Some(p) = q.pts
+                    && Some(q.track_id) != self.file_primary
                     && p < min_pts
                 {
                     continue;
+                }
+                if q.data.as_ref().is_ok_and(|b| b.len() > budget) {
+                    self.pending_packets.push_front(q);
+                    return Ok(None);
                 }
                 let packet = self.materialize_packet(q)?;
                 self.pending_keyframes.observe(&mut self.tracks, &packet);
@@ -406,7 +429,15 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             if self.eof {
                 return Ok(None);
             }
-            if !self.pump_one_element()? {
+            // The next read retries this element, including its header (PKS-D16).
+            let checkpoint = (self.reader.pos(), self.current_cluster, self.needs_resync);
+            let result = self.pump_one_element();
+            if matches!(result, Err(Error::Io(IoError::Interrupted))) && self.reader.seekable() {
+                self.reader.seek_to(checkpoint.0);
+                self.current_cluster = checkpoint.1;
+                self.needs_resync = checkpoint.2;
+            }
+            if !result? {
                 self.eof = true;
                 return Ok(None);
             }
@@ -649,6 +680,23 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                     continue;
                 }
 
+                // A forward-only reader cannot go back for half a block. Stage the
+                // element before consuming its header so a short read can resume.
+                if self.file_primary.is_some() && !self.reader.seekable() {
+                    self.reader.prepare_element(
+                        self.limits
+                            .max_packet_size
+                            .saturating_mul(2)
+                            .saturating_add(BLOCK_GROUP_OVERHEAD),
+                        |id| {
+                            !self.ignored.contains(&id)
+                                && self
+                                    .track_states
+                                    .get(&id)
+                                    .is_some_and(|st| st.encodings.is_empty())
+                        },
+                    )?;
+                }
                 let elem_start = self.reader.pos();
                 let Some(hdr_res) = self.reader.read_element_header()? else {
                     self.current_cluster = None;
@@ -726,7 +774,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                             })
                         })?;
                         let valid = if hdr.id == ID_SIMPLE_BLOCK {
-                            match self.read_block(size)? {
+                            match self.read_block(size, Some(hdr.header_offset))? {
                                 Some(block) => self
                                     .parse_block_into_queue(
                                         block,
@@ -842,7 +890,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         self.reader.consume(1);
     }
 
-    fn read_block(&mut self, size: usize) -> Result<Option<Block>, Error> {
+    fn read_block(&mut self, size: usize, start: Option<u64>) -> Result<Option<Block>, Error> {
         // At most eight bytes of TrackNumber followed by timestamp and flags.
         let head = self.reader.peek(size.min(11))?;
         let mut block = Block {
@@ -866,6 +914,11 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         block.flags = head[n + 2];
         self.reader.consume(n + 3);
         let len = size - n - 3;
+        if self.ignored.contains(&track) {
+            block.payload = BlockPayload::Skip;
+            self.reader.skip(len as u64)?;
+            return Ok(Some(block));
+        }
         // MKV-B18: undeclared tracks never allocate packet memory.
         let Some(st) = self.track_states.get(&track) else {
             block.payload = BlockPayload::Skip;
@@ -875,7 +928,9 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         if len > 0 && block.flags & 6 == 0 && st.encodings.is_empty() {
             match self.allocator.alloc(len) {
                 Ok(mut buf) => {
-                    if !self.reader.read_packet_bytes(buf.as_mut_slice())? {
+                    let retry =
+                        start.filter(|_| self.file_primary.is_some() && !self.reader.seekable());
+                    if !self.reader.read_payload(buf.as_mut_slice(), retry)? {
                         return Ok(None);
                     }
                     block.payload = BlockPayload::Direct(buf);
@@ -1034,7 +1089,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                         .map_err(Into::into);
                 }
                 let pos = self.reader.pos();
-                let Some(value) = self.read_block(len)? else {
+                let Some(value) = self.read_block(len, None)? else {
                     return Ok(false);
                 };
                 block = Some((value, pos));

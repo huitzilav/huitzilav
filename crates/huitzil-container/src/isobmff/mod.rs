@@ -383,7 +383,11 @@ impl<S: ByteSource> StreamReader<S> {
     // The resync scanner already retains the entire candidate (MP4-D10).
     #[cold]
     fn replay(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.is_empty() || self.resync_remaining.is_some() || self.seekable() {
+        if bytes.is_empty() || self.resync_remaining.is_some() {
+            return Ok(());
+        }
+        if self.seekable() {
+            self.seek_to(self.pos - bytes.len() as u64);
             return Ok(());
         }
         self.buf.drain(..self.buf_pos);
@@ -1094,6 +1098,7 @@ pub struct Mp4Demuxer<S, A> {
     /// `moov` is at the start, or 0 if `moov` was at the end).
     first_fragment_offset: u64,
     first_times: Option<crate::FirstTimes>,
+    pub(crate) ignored: Vec<u32>,
     /// Cached `sidx` box if found.
     sidx_checked: bool,
     sidx: Option<SidxBox>,
@@ -1204,6 +1209,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             stbl_done: !any_stbl_samples,
             first_fragment_offset,
             first_times: None,
+            ignored: Vec::new(),
             sidx_checked: false,
             sidx: None,
             mfra_checked: false,
@@ -1380,6 +1386,8 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         if !self.reader.seekable() {
             return Ok(SeekOutcome::NeedsReopen { time_us: target_us });
         }
+        self.reader.retry_sample = None;
+        self.reader.retry_box = None;
         let Some(primary_id) = self.primary_track_id() else {
             return Ok(SeekOutcome::Done { landed_us: 0 });
         };
@@ -2043,14 +2051,17 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
     /// Reads the next packet. Within each track, packets are always emitted in decode order.
     /// Returns `Ok(None)` at end of stream.
     pub fn read_packet(&mut self) -> Result<Option<Packet>, Error> {
-        let packet = self.next_packet()?;
+        self.read_bounded(usize::MAX)
+    }
+    pub(crate) fn read_bounded(&mut self, budget: usize) -> Result<Option<Packet>, Error> {
+        let packet = self.next_packet(budget)?;
         if let Some(p) = &packet {
             self.pending_keyframes.observe(&mut self.tracks, p);
         }
         Ok(packet)
     }
 
-    fn next_packet(&mut self) -> Result<Option<Packet>, Error> {
+    fn next_packet(&mut self, budget: usize) -> Result<Option<Packet>, Error> {
         self.expected_seek = None;
         self.playback_index()?;
         loop {
@@ -2064,6 +2075,11 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             };
 
             if let Some(sample) = next_sample {
+                if self.reader.seekable() && self.ignored.contains(&sample.track_id) {
+                    self.advance_stbl(sample.track_id);
+                    self.reader.check_aborted()?;
+                    continue;
+                }
                 if let Some((primary_id, floor_us)) = self.seek_floor
                     && sample.track_id != primary_id
                 {
@@ -2114,11 +2130,16 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                     continue;
                 }
 
+                if sample.size > budget {
+                    self.reader.retry_sample = Some(sample);
+                    return Ok(None);
+                }
                 if self.reader.seekable() {
                     let mut buf = self.allocator.alloc(sample.size)?;
                     if !self
                         .reader
-                        .read_exact_at_seekable(sample.pos, buf.as_mut_slice())?
+                        .read_exact_at_seekable(sample.pos, buf.as_mut_slice())
+                        .inspect_err(|_| self.reader.retry_sample = Some(sample))?
                     {
                         self.diagnostics.push(Diagnostic {
                             rule: "MP4-D05",
@@ -2391,7 +2412,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                 match self
                     .try_load_moof(box_offset, header, true)
                     .inspect_err(|err| {
-                        if matches!(err, Error::Io(_)) && !self.reader.seekable() {
+                        if matches!(err, Error::Io(_)) {
                             self.reader.retry_box = Some((box_offset, header));
                         }
                     })? {

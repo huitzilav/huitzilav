@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PKS-D14. Only the caller of wait_open, read or seek locks playback.
+use crate::{
+    api::{Backend, Source},
+    file_tracks,
+    memory::{self, Aligned},
+    tracks::Media,
+    types::*,
+};
+use huitzil_container::{
+    SeekOutcome,
+    any::{AnyDemuxer, Error, OpenOptions},
+};
+use huitzil_core::{ByteSource, IoError, Limits, Packet as Sample, SideDataKind, TrackKind};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FileFormat {
+    Mkv,
+    Mp4,
+}
+#[derive(Clone, Copy)]
+pub struct FileConfig {
+    pub format: FileFormat,
+    /// Microseconds from the film's zero.
+    pub start_us: i64,
+    /// Zero-based track index in the file.
+    pub subtitle_track: Option<u32>,
+}
+
+/// Return one reference for use with [crate::api], without reading.
+/// The callback must return immediately on every thread. True interrupts pending
+/// and future source reads with IoError::Interrupted until false rearms them.
+pub fn file_source<S: ByteSource + Send + 'static>(
+    source: S,
+    interrupt: impl Fn(bool) + Send + Sync + 'static,
+    config: FileConfig,
+) -> Result<Ptr, i32> {
+    if config.start_us < 0 {
+        return Err(ARG);
+    }
+    let file = File {
+        config,
+        interrupt: Box::new(interrupt),
+        control: Mutex::default(),
+        opened: OnceLock::new(),
+        input: Mutex::new(Some(source)),
+        play: Mutex::new(None),
+        tracks: Mutex::default(),
+    };
+    Ok(Arc::into_raw(Arc::new(Source(Arc::new(file))))
+        .cast_mut()
+        .cast())
+}
+
+struct File<S> {
+    config: FileConfig,
+    interrupt: Box<dyn Fn(bool) + Send + Sync>,
+    control: Mutex<Control>,
+    opened: OnceLock<Result<Info, i32>>,
+    input: Mutex<Option<S>>,
+    play: Mutex<Option<Playback<S>>>,
+    tracks: Mutex<Vec<Media>>,
+}
+#[derive(Default)]
+struct Control {
+    status: i32,
+    interrupted: bool,
+    active: bool,
+    signalled: bool,
+}
+struct Playback<S> {
+    demux: AnyDemuxer<S, Aligned>,
+    prefix: VecDeque<Sample>,
+    side: Vec<u8>,
+    floor: Option<i64>,
+    delivered: bool,
+    damage: u8,
+    failed: Option<i32>,
+}
+pub(crate) fn error(e: Error) -> i32 {
+    match e {
+        Error::Io(IoError::Interrupted) => INTERRUPTED,
+        Error::Io(IoError::Aborted) => CANCELLED,
+        Error::Io(IoError::UnexpectedEof) => DATA,
+        Error::Io(_) => NETWORK,
+        Error::Alloc(_) => NOMEM,
+        Error::Limit(_) | Error::Unsupported(_) => UNSUPPORTED,
+        _ => DATA,
+    }
+}
+
+impl<S: ByteSource + Send> Backend for File<S> {
+    fn cancel(&self) {
+        let mut c = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        if c.status != CANCELLED {
+            c.status = CANCELLED;
+            (self.interrupt)(true);
+        }
+    }
+    fn interrupt_read(&self, on: bool) {
+        let mut c = self.control.lock().unwrap();
+        c.interrupted = on;
+        // Defer a racing clear until the blocked call has seen the interrupt.
+        if c.status != CANCELLED && c.active && on && !c.signalled {
+            c.signalled = true;
+            (self.interrupt)(true);
+        }
+    }
+    fn state(&self) -> State {
+        let status = self.control.lock().unwrap().status;
+        State {
+            status,
+            phase: if status == OK { WORKING } else { FINISHED },
+            ..State::new()
+        }
+    }
+    fn wait_open(&self) -> Result<Info, i32> {
+        self.live()?;
+        let result = *self.opened.get_or_init(|| {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open()))
+                .unwrap_or(Err(INTERNAL));
+            if let Err(code) = r {
+                self.status(code)?;
+            }
+            r
+        });
+        self.live()?;
+        result
+    }
+    fn track(&self, i: u32) -> Result<Track, i32> {
+        self.ready()?;
+        Ok(self
+            .tracks
+            .lock()
+            .unwrap()
+            .get(i as usize)
+            .ok_or(ARG)?
+            .descriptor())
+    }
+    fn seek(&self, t: i64, _: u64) -> Result<i64, i32> {
+        self.ready()?;
+        let mut guard = self.play.lock().unwrap();
+        let p = guard.as_mut().ok_or(ARG)?;
+        let result = self.begin().and_then(|_| p.seek(t));
+        p.failed = result.err();
+        self.status(p.failed.unwrap_or(OK))?;
+        result
+    }
+    fn read(&self) -> Result<Packet, i32> {
+        self.ready()?;
+        let mut guard = self.play.lock().unwrap();
+        let p = guard.as_mut().ok_or(ARG)?;
+        if let Some(e) = p.failed {
+            return Err(e);
+        }
+        self.begin()?;
+        let result = p.next(&self.tracks);
+        match &result {
+            Ok(_) => p.damage = 0,
+            Err(INTERRUPTED) => {}
+            Err(DATA) if p.damage < 99 => p.damage += 1,
+            Err(e) => p.failed = Some(*e),
+        }
+        self.status(p.failed.unwrap_or(OK))?;
+        let (index, sample) = result?;
+        p.deliver(index, sample)
+    }
+}
+
+impl<S: ByteSource> File<S> {
+    fn live(&self) -> Result<(), i32> {
+        if self.control.lock().unwrap().status == CANCELLED {
+            Err(CANCELLED)
+        } else {
+            Ok(())
+        }
+    }
+    fn ready(&self) -> Result<(), i32> {
+        self.live()?;
+        self.opened
+            .get()
+            .filter(|r| r.is_ok())
+            .map(|_| ())
+            .ok_or(ARG)
+    }
+    fn begin(&self) -> Result<(), i32> {
+        let mut c = self.control.lock().unwrap();
+        if c.status == CANCELLED {
+            return Err(CANCELLED);
+        }
+        if c.interrupted {
+            return Err(INTERRUPTED);
+        }
+        c.active = true;
+        Ok(())
+    }
+    fn status(&self, status: i32) -> Result<(), i32> {
+        let mut c = self.control.lock().unwrap();
+        if c.status == CANCELLED {
+            return Err(CANCELLED);
+        }
+        c.active = false;
+        if std::mem::take(&mut c.signalled) {
+            (self.interrupt)(false);
+        }
+        c.status = status;
+        Ok(())
+    }
+    fn open(&self) -> Result<Info, i32> {
+        let cfg = self.config;
+        let mp4 = cfg.format == FileFormat::Mp4;
+        let mut options = OpenOptions::default();
+        options.start_time_us = Some(cfg.start_us);
+        options.preserve_file_packets = true;
+        let source = self.input.lock().unwrap().take().ok_or(INTERNAL)?;
+        let mut d = AnyDemuxer::open_with(
+            if mp4 { "mp4" } else { "mkv" },
+            source,
+            Aligned,
+            Limits::default(),
+            &options,
+        )
+        .map_err(error)?;
+        self.live()?;
+        if d.take_diagnostics().iter().any(|x| {
+            matches!(
+                x.rule,
+                "MKV-D10" | "MKV-D11" | "MKV-D14" | "MKV-D17" | "MKV-D37"
+            )
+        }) {
+            return Err(UNSUPPORTED);
+        }
+        let times = d.first_times().map_err(error)?;
+        let zero = times.zero_us.unwrap_or(0);
+        let mut p = Playback {
+            demux: d,
+            prefix: VecDeque::new(),
+            side: Vec::new(),
+            floor: None,
+            delivered: false,
+            damage: 0,
+            failed: None,
+        };
+        let landed = if cfg.start_us > 0 {
+            p.seek(zero.saturating_add(cfg.start_us))?
+        } else {
+            zero
+        };
+        let mut tracks = p
+            .demux
+            .tracks()
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                file_tracks::describe(t, i as _, times.starts[i], cfg.subtitle_track, mp4)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if tracks.iter().filter(|m| m.fields.kind == 1).count() != 1 {
+            return Err(UNSUPPORTED);
+        }
+        let duration_us = p
+            .demux
+            .tracks()
+            .iter()
+            .zip(&tracks)
+            .filter_map(|(t, m)| t.duration.map(|d| m.us(d)))
+            .max()
+            .unwrap_or(i64::MIN);
+        p.demux.ignore_payloads(
+            p.demux
+                .tracks()
+                .iter()
+                .zip(&tracks)
+                .filter(|(_, m)| m.fields.flags != 0)
+                .map(|(t, _)| t.id)
+                .collect(),
+        );
+        p.prime(&mut tracks)?;
+        let info = Info {
+            track_count: tracks.len() as _,
+            container: if mp4 { 3 } else { 2 },
+            zero_us: zero,
+            landed_us: landed,
+            list_position_us: landed.saturating_sub(zero),
+            duration_us,
+            ..Info::new()
+        };
+        *self.tracks.lock().unwrap() = tracks;
+        *self.play.lock().unwrap() = Some(p);
+        Ok(info)
+    }
+}
+impl<S: ByteSource> Playback<S> {
+    fn seek(&mut self, t: i64) -> Result<i64, i32> {
+        self.prefix.clear();
+        self.side.clear();
+        self.damage = 0;
+        self.delivered = false;
+        match self.demux.seek(t).map_err(error)? {
+            SeekOutcome::Done { landed_us } => {
+                self.floor = Some(landed_us);
+                Ok(landed_us)
+            }
+            _ => Err(UNSUPPORTED),
+        }
+    }
+    fn index(&self, s: &Sample) -> Result<usize, i32> {
+        self.demux
+            .tracks()
+            .iter()
+            .position(|t| t.id == s.track_id)
+            .ok_or(DATA)
+    }
+    fn prime(&mut self, tracks: &mut [Media]) -> Result<(), i32> {
+        let mut bytes = 0;
+        while bytes + 128 <= 32 << 20 {
+            let Some(s) = self
+                .demux
+                .read_bounded((32 << 20) - bytes - 128)
+                .map_err(error)?
+            else {
+                break;
+            };
+            let i = self.index(&s)?;
+            if tracks[i].fields.flags != 0 {
+                continue;
+            }
+            let key = s.keyframe && self.demux.tracks()[i].kind == TrackKind::Video;
+            bytes += s.data.len() + 128;
+            self.prefix.push_back(s);
+            if key {
+                if let Some(v) = &self.demux.tracks()[i].codec.video {
+                    file_tracks::video(&mut tracks[i].fields, v);
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
+    fn next(&mut self, tracks: &Mutex<Vec<Media>>) -> Result<(usize, Sample), i32> {
+        loop {
+            let s = match self.prefix.pop_front() {
+                Some(s) => s,
+                None => self
+                    .demux
+                    .read_packet()
+                    .map_err(error)?
+                    .ok_or(if self.delivered { END } else { EMPTY })?,
+            };
+            let i = self.index(&s)?;
+            let tracks = tracks.lock().unwrap();
+            let m = &tracks[i];
+            if m.fields.flags != 0 {
+                continue;
+            }
+            if m.fields.kind == 2
+                && let (Some(floor), Some(pts)) = (self.floor, s.pts)
+                && s.duration > 0
+                && m.us(pts.saturating_add(s.duration)) <= floor
+            {
+                continue;
+            }
+            let mut s = s;
+            // MP4 edit lists can put all or part of an audio sample before zero.
+            if matches!(self.demux, AnyDemuxer::Mp4(_))
+                && m.fields.kind == 2
+                && let Some(pts) = s.pts
+                && pts < 0
+                && s.duration > 0
+            {
+                let ticks = pts.saturating_neg().min(s.duration);
+                let samples = i128::from(ticks)
+                    * i128::from(m.fields.tb_num)
+                    * i128::from(m.fields.sample_rate)
+                    / i128::from(m.fields.tb_den);
+                s.trim_start_samples = s
+                    .trim_start_samples
+                    .max(u32::try_from(samples).unwrap_or(u32::MAX));
+            }
+            return Ok((i, s));
+        }
+    }
+    fn deliver(&mut self, i: usize, s: Sample) -> Result<Packet, i32> {
+        self.side = s
+            .side_data
+            .into_iter()
+            .find(|d| d.kind == SideDataKind::NewExtradata)
+            .map(|d| d.data)
+            .unwrap_or_default();
+        self.delivered = true;
+        Ok(Packet {
+            track: i as _,
+            flags: s.keyframe.into(),
+            pts: s.pts.unwrap_or(i64::MIN),
+            dts: s.dts.unwrap_or(i64::MIN),
+            duration: s.duration,
+            trim_start: s.trim_start_samples,
+            trim_end: s.trim_end_samples,
+            new_extradata: if self.side.is_empty() {
+                std::ptr::null()
+            } else {
+                self.side.as_ptr()
+            },
+            new_extradata_size: self.side.len() as _,
+            ..memory::transfer(s.data)?
+        })
+    }
+}

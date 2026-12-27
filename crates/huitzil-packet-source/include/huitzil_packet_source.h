@@ -64,8 +64,8 @@ typedef struct huitzil_pks_config {
 } huitzil_pks_config;
 
 typedef struct huitzil_pks_info {
-    uint32_t struct_size, track_count;
-    int64_t  landed_us, list_position_us, duration_us;  /* packet clock, position in the list, INT64_MIN = unknown */
+    uint32_t struct_size, track_count, container, reserved32;
+    int64_t  landed_us, list_position_us, duration_us, zero_us;  /* packet clock, position in the list, INT64_MIN = unknown */
     uint64_t reserved[2];
 } huitzil_pks_info;
 
@@ -77,7 +77,16 @@ typedef struct huitzil_pks_state {                              /* short lock on
 
 enum {
     HUITZIL_PKS_VIDEO=1, HUITZIL_PKS_AUDIO=2, HUITZIL_PKS_H264=1, HUITZIL_PKS_HEVC=2, HUITZIL_PKS_AAC=16,
-    HUITZIL_PKS_AC3=17, HUITZIL_PKS_EAC3=18
+    HUITZIL_PKS_AC3=17, HUITZIL_PKS_EAC3=18, HUITZIL_PKS_DTS=19, HUITZIL_PKS_TRUEHD=20, HUITZIL_PKS_FLAC=21,
+    HUITZIL_PKS_OPUS=22, HUITZIL_PKS_VORBIS=23, HUITZIL_PKS_MP3=24, HUITZIL_PKS_MP2=25, HUITZIL_PKS_ALAC=26,
+    HUITZIL_PKS_PCM=27, HUITZIL_PKS_DVD_SUB=48, HUITZIL_PKS_DVB_SUB=49, HUITZIL_PKS_PGS=50,
+    HUITZIL_PKS_SRT=51, HUITZIL_PKS_ASS=52, HUITZIL_PKS_WEBVTT=53
+};
+enum { HUITZIL_PKS_SUBTITLE=3, HUITZIL_PKS_OTHER=4 };
+enum { HUITZIL_PKS_NOT_READ=1 };
+enum { HUITZIL_PKS_HLS=1, HUITZIL_PKS_MKV=2, HUITZIL_PKS_MP4=3 };
+enum {
+    HUITZIL_PKS_INT_LE=1, HUITZIL_PKS_INT_BE=2, HUITZIL_PKS_FLOAT_LE=3, HUITZIL_PKS_FLOAT_BE=4, HUITZIL_PKS_UNSIGNED=5
 };
 enum {
     HUITZIL_PKS_NONE=0, HUITZIL_PKS_LENGTH_1=1, HUITZIL_PKS_LENGTH_2=2, HUITZIL_PKS_LENGTH_4=4,
@@ -88,18 +97,22 @@ enum { HUITZIL_PKS_PROGRESSIVE=1, HUITZIL_PKS_TOP_FIRST, HUITZIL_PKS_BOTTOM_FIRS
 enum {
     HUITZIL_PKS_WIDTH=1, HUITZIL_PKS_HEIGHT=2, HUITZIL_PKS_FPS=4, HUITZIL_PKS_SAR=8, HUITZIL_PKS_FIELD_ORDER=16,
     HUITZIL_PKS_ROTATION=32, HUITZIL_PKS_COLOR=64, HUITZIL_PKS_FULL_RANGE=128, HUITZIL_PKS_MASTERING=256,
-    HUITZIL_PKS_LIGHT=512, HUITZIL_PKS_SAMPLE_RATE=1024, HUITZIL_PKS_CHANNELS=2048
+    HUITZIL_PKS_LIGHT=512, HUITZIL_PKS_SAMPLE_RATE=1024, HUITZIL_PKS_CHANNELS=2048, HUITZIL_PKS_BITS=4096
 };
 
 /* Video uses a 1, 2 or 4 byte length prefix or Annex B (8).
  * HUITZIL_PKS_ADTS means every AAC packet includes its ADTS header.
  * For ADTS, extradata is NULL and extradata_size is zero. Other audio uses HUITZIL_PKS_NONE.
+ * File extradata is STREAMINFO (34 bytes) for FLAC, a complete alac box for ALAC,
+ * OpusHead for Opus, Xiph-laced headers for Vorbis, VobSub index text for DVD,
+ * page ids for DVB, script header for ASS and header bytes if present for WebVTT.
+ * DTS, TrueHD, MP3, MP2, PCM, PGS and SRT need no setup.
  * Zero-based tracks. Borrowed bytes survive until last release. Check valid bits.
  * Width and height in pixels, sample rate in Hz, fps and SAR as ratios.
  * Times in ticks of tb_num/tb_den seconds, INT64_MIN if unknown. */
 typedef struct huitzil_pks_track {
     uint32_t struct_size, kind, codec, packaging, tb_num, tb_den;
-    int64_t start; /* first queued packet */
+    int64_t start; /* first audible sample or picture in file, first queued packet for HLS */
     const uint8_t *extradata;
     uint64_t extradata_size;
     uint32_t valid, width, height, fps_num, fps_den, sar_num, sar_den, field_order, rotation; /* clockwise degrees for display */
@@ -110,6 +123,7 @@ typedef struct huitzil_pks_track {
     const uint8_t *dolby_vision; /* raw container record */
     uint64_t dolby_vision_size;
     uint32_t sample_rate, channels; /* for explicit HE-AAC the output rate */
+    uint32_t bits_per_sample, pcm, flags, reserved32;
     uint64_t reserved[2];
 } huitzil_pks_track;
 
@@ -121,10 +135,20 @@ typedef struct huitzil_pks_packet {
     void *token; /* empty packets have NULL data and token */
     const uint8_t *new_extradata; /* apply before decoding, borrowed until next read, seek or last release */
     uint64_t new_extradata_size;
+    uint32_t trim_start, trim_end; /* samples to discard */
     uint64_t reserved[2];
 } huitzil_pks_packet;
 
-/* Threads
+/* Files
+ *
+ * Rust file_source returns one reference. wait_open does the work on the
+ * calling thread. File order includes NOT_READ tracks (codec zero if unknown).
+ * zero_us is the first picture or audible sample, unknown for HLS.
+ * list_position_us is landed_us minus zero_us for files. File seeks ignore
+ * tolerance and go back to a video keyframe. Interrupt also stops a file seek.
+ * Files have no worker or queue. create is HLS only, unsupported without hls.
+ *
+ * Threads
  *
  * Hold a reference throughout each call. Serialize read and seek with each other.
  * Other calls may run concurrently. Only wait_open, read and seek may block.
@@ -181,7 +205,7 @@ typedef struct huitzil_pks_api {
     uint64_t reserved[2];
 } huitzil_pks_api;
 
-/* Static table, NULL unless version is 1. */
+/* Static table, NULL unless version is 2. */
 const huitzil_pks_api *huitzil_packet_source_get_api(uint32_t version);
 #ifdef __cplusplus
 }

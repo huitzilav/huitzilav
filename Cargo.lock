@@ -298,6 +298,8 @@ name = "huitzil-packet-source"
 version = "0.1.0"
 dependencies = [
  "huitzil-capi",
+ "huitzil-container",
+ "huitzil-core",
 ]
 
 [[package]]

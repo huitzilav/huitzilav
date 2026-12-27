@@ -136,6 +136,8 @@ impl Playback<'_> {
         }
         let landed_us = self.landing.unwrap();
         g.open = Some(Ok(Info {
+            container: 1,
+            zero_us: i64::MIN,
             track_count: g.tracks.len() as _,
             landed_us,
             list_position_us: landed_us.saturating_sub(i.start_us),

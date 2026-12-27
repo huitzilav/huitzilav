@@ -88,7 +88,7 @@ supplies the bytes through a callback, so it keeps its own files and network cod
 | `crates/huitzil-hls` | HLS playlists and segments |
 | `crates/huitzil-transport-http` | The network readers |
 | `crates/huitzil-capi` | The C library |
-| `crates/huitzil-packet-source` | HLS for apps whose player is built on FFmpeg |
+| `crates/huitzil-packet-source` | HLS, MKV and MP4 for apps whose player is built on FFmpeg |
 | `crates/huitzil-probe`, `crates/huitzil-bench` | Tools |
 | `fuzz`, `testing`, `compare` | Fuzz targets, tests against real web servers, comparisons with other players |
 

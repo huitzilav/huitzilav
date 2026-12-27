@@ -9,8 +9,8 @@ use std::{
 };
 
 pub fn api() -> &'static Api {
-    // SAFETY: static version one table.
-    unsafe { &*huitzil_packet_source_get_api(1) }
+    // SAFETY: static version two table.
+    unsafe { &*huitzil_packet_source_get_api(2) }
 }
 #[derive(Default)]
 pub struct Script {

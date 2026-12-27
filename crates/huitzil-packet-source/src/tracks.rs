@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PKS-D06. Keep a dense snapshot of the accepted tracks.
 use crate::types::Track;
+#[cfg(feature = "hls")]
 use crate::{engine::Engine, memory::Payload, queue::Entry, types::*};
+#[cfg(feature = "hls")]
 use huitzil::ffi::*;
 
 pub struct Media {
-    index: u32,
-    fields: Track,
-    extra: Vec<u8>,
-    dv: Vec<u8>,
+    #[cfg(feature = "hls")]
+    pub(crate) index: u32,
+    pub(crate) fields: Track,
+    pub(crate) extra: Vec<u8>,
+    pub(crate) dv: Vec<u8>,
 }
 impl Media {
     pub fn descriptor(&self) -> Track {
@@ -21,10 +24,11 @@ impl Media {
         }
         t
     }
+    #[cfg(feature = "hls")]
     pub fn set_start(&mut self, start: i64) {
         self.fields.start = start
     }
-    fn us(&self, t: i64) -> i64 {
+    pub(crate) fn us(&self, t: i64) -> i64 {
         if t == i64::MIN {
             return t;
         }
@@ -34,7 +38,7 @@ impl Media {
     }
 }
 // Output rate of a configuration that starts with SBR or PS. The sample entry may hold the core rate instead.
-fn explicit_sbr_rate(bytes: &[u8]) -> Option<u32> {
+pub(crate) fn explicit_sbr_rate(bytes: &[u8]) -> Option<u32> {
     const RATES: [u32; 13] = [
         96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
     ];
@@ -60,7 +64,7 @@ fn explicit_sbr_rate(bytes: &[u8]) -> Option<u32> {
         index => RATES.get(index as usize).copied(),
     }
 }
-fn aac(bytes: &[u8]) -> bool {
+pub(crate) fn aac(bytes: &[u8]) -> bool {
     let [a, b, ..] = *bytes else { return false };
     match a >> 3 {
         5 | 29 => explicit_sbr_rate(bytes).is_some(),
@@ -74,6 +78,7 @@ fn aac(bytes: &[u8]) -> bool {
         _ => false,
     }
 }
+#[cfg(feature = "hls")]
 pub fn discover(e: &Engine) -> Result<Vec<Media>, i32> {
     let mut tracks = Vec::<Media>::new();
     for index in 0..e.count()? {
@@ -118,7 +123,7 @@ pub fn discover(e: &Engine) -> Result<Vec<Media>, i32> {
             tb_den: t.tb_den,
             start: i64::MIN,
             extradata_size: extra.len() as _,
-            valid: t.valid & 4095,
+            valid: t.valid & 8191,
             width: t.width,
             height: t.height,
             fps_num: t.fps_num,
@@ -143,6 +148,7 @@ pub fn discover(e: &Engine) -> Result<Vec<Media>, i32> {
                 t.sample_rate
             },
             channels: t.channels,
+            bits_per_sample: t.bits_per_sample,
             ..Track::new()
         };
         tracks.push(Media {
@@ -157,6 +163,7 @@ pub fn discover(e: &Engine) -> Result<Vec<Media>, i32> {
     }
     Ok(tracks)
 }
+#[cfg(feature = "hls")]
 pub fn entry(tracks: &[Media], mut payload: Payload) -> Result<Entry, i32> {
     let p = &mut payload.packet;
     let (id, m) = tracks

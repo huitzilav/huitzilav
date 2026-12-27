@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: MPL-2.0
+use huitzil_core::{ByteSource, IoError};
+use huitzil_packet_source::{FileConfig, FileFormat, api, file_source, types::*};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::SeqCst},
+};
+
+const MKV: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_h264_aac.mkv");
+const MP4: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/tiny_h264_aac.mp4");
+const MULTI: &[u8] =
+    include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_hevc_ac3_flac_vorbis.mkv");
+const SUB: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_subs_attach.mkv");
+
+#[derive(Default)]
+struct Control {
+    calls: AtomicUsize,
+    fail: AtomicUsize,
+    stop: AtomicBool,
+    source: AtomicPtr<std::ffi::c_void>,
+}
+struct Input(Vec<u8>, Arc<Control>, i32, Option<u64>);
+impl ByteSource for Input {
+    fn read_at(&mut self, at: u64, out: &mut [u8]) -> Result<usize, IoError> {
+        let c = &self.1;
+        if c.calls.fetch_add(1, SeqCst) + 1 == c.fail.load(SeqCst) {
+            let p = c.source.load(SeqCst);
+            // SAFETY: the fixture holds its reference until all calls return.
+            unsafe {
+                match self.2 {
+                    CANCELLED => ((*api()).cancel)(p),
+                    INTERRUPTED => {
+                        ((*api()).interrupt_read)(p, 1);
+                        ((*api()).interrupt_read)(p, 0);
+                    }
+                    NETWORK => return Err(IoError::Other("lost".into())),
+                    INTERNAL => panic!("source"),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        if c.stop.load(SeqCst) {
+            return Err(IoError::Interrupted);
+        }
+        if let Some(next) = self.3 {
+            assert_eq!(at, next);
+        }
+        let bytes = self.0.get(at as usize..).unwrap_or_default();
+        let n = bytes.len().min(out.len()).min(2048);
+        out[..n].copy_from_slice(&bytes[..n]);
+        if let Some(next) = &mut self.3 {
+            *next += n as u64;
+        }
+        Ok(n)
+    }
+    fn size(&self) -> Option<u64> {
+        Some(self.0.len() as _)
+    }
+    fn seekable(&self) -> bool {
+        self.3.is_none()
+    }
+}
+struct Session(Ptr, Arc<Control>);
+impl Drop for Session {
+    fn drop(&mut self) {
+        // SAFETY: owns one live reference.
+        unsafe { ((*api()).release)(self.0) }
+    }
+}
+impl Session {
+    fn new(data: &[u8], start_us: i64, fail: usize, code: i32) -> Self {
+        Self::input(data, start_us, fail, code, false)
+    }
+    fn input(data: &[u8], start_us: i64, fail: usize, code: i32, forward: bool) -> Self {
+        let c = Arc::new(Control::default());
+        c.fail.store(fail, SeqCst);
+        let signal = c.clone();
+        let format = if data.starts_with(&[0x1a]) {
+            FileFormat::Mkv
+        } else {
+            FileFormat::Mp4
+        };
+        let p = file_source(
+            Input(data.to_vec(), c.clone(), code, forward.then_some(0)),
+            move |b| signal.stop.store(b, SeqCst),
+            FileConfig {
+                format,
+                start_us,
+                subtitle_track: Some(2),
+            },
+        )
+        .unwrap();
+        c.source.store(p, SeqCst);
+        assert_eq!(c.calls.load(SeqCst), 0);
+        Self(p, c)
+    }
+    fn open(&self) -> Result<Info, i32> {
+        let mut i = Info::new();
+        // SAFETY: one reference, initialized writable output.
+        let code = unsafe { ((*api()).wait_open)(self.0, &mut i) };
+        if code == OK { Ok(i) } else { Err(code) }
+    }
+    fn read(&self) -> Result<(u32, i64, u64), i32> {
+        let mut p = Packet::new();
+        // SAFETY: one reference, initialized output, each successful token returned once.
+        unsafe {
+            let code = ((*api()).read)(self.0, &mut p);
+            if code != OK {
+                return Err(code);
+            }
+            ((*api()).free_packet)(p.token);
+        }
+        Ok((p.track, p.pts, p.size))
+    }
+    fn drain(&self) -> Vec<(u32, i64, u64)> {
+        let mut out = Vec::new();
+        loop {
+            match self.read() {
+                Ok(t) => out.push(t),
+                Err(END) => return out,
+                Err(INTERRUPTED) => {}
+                e => panic!("{e:?}"),
+            }
+        }
+    }
+}
+#[test]
+fn interrupt_each_read() {
+    for (data, forward) in [(MKV, false), (MP4, false), (MKV, true)] {
+        let s = Session::input(data, 0, 0, 0, forward);
+        s.open().unwrap();
+        let first = s.1.calls.load(SeqCst) + 1;
+        let packets = s.drain();
+        for call in first..=s.1.calls.load(SeqCst) {
+            let s = Session::input(data, 0, call, INTERRUPTED, forward);
+            s.open().unwrap();
+            let actual = s.drain();
+            assert_eq!(actual.len(), packets.len(), "call {call}");
+            assert_eq!(actual, packets);
+        }
+    }
+}
+#[test]
+fn cancel_each_read() {
+    for data in [MKV, MP4] {
+        let s = Session::new(data, 0, 0, 0);
+        s.open().unwrap();
+        s.drain();
+        for call in 1..=s.1.calls.load(SeqCst) {
+            let s = Session::new(data, 0, call, CANCELLED);
+            if s.open().is_ok() {
+                while s.read().is_ok() {}
+            }
+            assert_eq!(s.open().err(), Some(CANCELLED));
+            assert_eq!(s.read(), Err(CANCELLED));
+        }
+    }
+}
+#[test]
+fn file_tracks_and_lifetime() {
+    for (data, codecs) in [(MULTI, &[2, 17, 21, 23][..]), (SUB, &[1, 51, 52][..])] {
+        let s = Session::new(data, 0, 0, 0);
+        let info = s.open().unwrap();
+        assert_eq!(info.track_count as usize, codecs.len());
+        // SAFETY: descriptors live through calls, token owned until free.
+        unsafe {
+            let api = &*api();
+            for (i, &codec) in codecs.iter().enumerate() {
+                let mut t = Track::new();
+                assert_eq!((api.track)(s.0, i as _, &mut t), OK);
+                assert_eq!((t.codec, t.flags), (codec, u32::from(codec == 51)));
+            }
+            let mut p = Packet::new();
+            assert_eq!((api.read)(s.0, &mut p), OK);
+            let packets = s.drain();
+            for (i, &codec) in codecs.iter().enumerate() {
+                assert_eq!(packets.iter().any(|t| t.0 == i as u32), codec != 51);
+            }
+            drop(s);
+            assert_eq!(p.data.addr() % 64, 0);
+            assert_eq!(
+                std::slice::from_raw_parts(p.data.add(p.size as _), 64),
+                [0; 64]
+            );
+            (api.free_packet)(p.token);
+        }
+    }
+}
+#[test]
+fn middle_and_failed_seek() {
+    for data in [MKV, MP4] {
+        let s = Session::new(data, 500_000, 0, 0);
+        let info = s.open().unwrap();
+        assert!(info.landed_us <= 500_000 + info.zero_us);
+        assert_eq!(info.list_position_us, info.landed_us - info.zero_us);
+        // SAFETY: the session owns a reference across these calls.
+        unsafe {
+            let a = &*api();
+            (a.interrupt_read)(s.0, 1);
+            assert_eq!((a.seek)(s.0, 0, 0, &mut 0), INTERRUPTED);
+            (a.interrupt_read)(s.0, 0);
+            assert_eq!(s.read(), Err(INTERRUPTED));
+            assert_eq!((a.seek)(s.0, 0, 0, &mut 0), OK);
+            assert!(s.read().is_ok());
+        }
+    }
+}
+#[test]
+fn source_failures() {
+    for code in [NETWORK, INTERNAL] {
+        assert_eq!(Session::new(MKV, 0, 1, code).open().err(), Some(code));
+    }
+    let s = Session::new(MKV, 0, 0, NETWORK);
+    s.open().unwrap();
+    s.1.fail.store(s.1.calls.load(SeqCst) + 1, SeqCst);
+    while s.read().is_ok() {}
+    assert_eq!(s.read(), Err(NETWORK));
+}
+
+#[cfg(not(feature = "hls"))]
+#[test]
+fn no_hls() {
+    // SAFETY: create with HLS disabled does not inspect the arguments.
+    unsafe {
+        assert_eq!(
+            ((*api()).create)(
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut()
+            ),
+            UNSUPPORTED
+        );
+    }
+}
+
+#[test]
+fn file_race_200() {
+    for i in 0..200 {
+        let s = Session::new(MKV, 0, 0, 0);
+        s.open().unwrap();
+        let control = s.1.clone();
+        let t = std::thread::spawn(move || {
+            let p = control.source.load(SeqCst);
+            // SAFETY: the main thread keeps the original reference until join.
+            unsafe {
+                let a = &*api();
+                (a.retain)(p);
+                if i % 2 == 0 {
+                    (a.interrupt_read)(p, 1);
+                    (a.interrupt_read)(p, 0);
+                } else {
+                    (a.cancel)(p);
+                }
+                (a.state)(p, &mut State::new());
+                (a.release)(p);
+            }
+        });
+        let r = s.read();
+        t.join().unwrap();
+        if i % 2 == 0 {
+            assert!(r.is_ok() || r == Err(INTERRUPTED));
+            assert!(s.read().is_ok());
+        } else {
+            assert!(r.is_ok() || r == Err(CANCELLED));
+            assert_eq!(s.read(), Err(CANCELLED));
+        }
+    }
+}
+
+#[test]
+fn seek_faults() {
+    for data in [MKV, MP4] {
+        let seek = |s: &Session| {
+            // SAFETY: live reference and exclusive landing output.
+            unsafe { ((*api()).seek)(s.0, 500_000, 0, &mut 0) }
+        };
+        let s = Session::new(data, 0, 0, 0);
+        s.open().unwrap();
+        let first = s.1.calls.load(SeqCst) + 1;
+        assert_eq!(seek(&s), OK);
+        for call in first..=s.1.calls.load(SeqCst) {
+            for code in [CANCELLED, INTERRUPTED] {
+                let s = Session::new(data, 0, call, code);
+                s.open().unwrap();
+                assert_eq!(seek(&s), code, "call {call}");
+                assert_eq!(s.read(), Err(code));
+                if code == INTERRUPTED {
+                    assert_eq!(seek(&s), OK);
+                    assert!(s.read().is_ok());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cut_and_damaged() {
+    let damaged = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_damaged.mkv");
+    for data in [
+        &MKV[..MKV.len() / 2],
+        &MP4[..MP4.len() / 2],
+        damaged.as_slice(),
+    ] {
+        let s = Session::new(data, 0, 0, 0);
+        s.open().unwrap();
+        let count = s.drain().len();
+        assert!(count > 0 && count <= 145);
+    }
+}
+
+fn element(id: u32, payload: &[u8]) -> Vec<u8> {
+    let n = (id.leading_zeros() / 8) as usize;
+    [
+        &id.to_be_bytes()[n..],
+        &(0x4000 | payload.len() as u16).to_be_bytes(),
+        payload,
+    ]
+    .concat()
+}
+fn synthetic(video_count: u8, encrypted: bool) -> Vec<u8> {
+    let mut setup = [0; 23];
+    setup[0] = 1;
+    setup[21] = 3;
+    let mut tracks = Vec::new();
+    for id in 1..=video_count {
+        let mut entry = [
+            element(0xd7, &[id]),
+            element(0x83, &[1]),
+            element(0x86, b"V_MPEGH/ISO/HEVC"),
+            element(0x63a2, &setup),
+            element(0xe0, &[0xb0, 0x81, 64, 0xba, 0x81, 64]),
+        ]
+        .concat();
+        if encrypted {
+            entry.extend(element(0x6d80, &element(0x6240, &element(0x5033, &[1]))));
+        }
+        tracks.extend(element(0xae, &entry));
+    }
+    tracks.extend(element(
+        0xae,
+        &[
+            element(0xd7, &[3]),
+            element(0x83, &[2]),
+            element(0x86, b"A_AC3"),
+        ]
+        .concat(),
+    ));
+    let key = [0x81, 0, 0, 128, 0, 0, 0, 8, 78, 1, 144, 4, 3, 232, 1, 144];
+    let body = [
+        element(0x1549_a966, &[]),
+        element(0x1654_ae6b, &tracks),
+        element(
+            0x1f43_b675,
+            &[element(0xe7, &[0]), element(0xa3, &key)].concat(),
+        ),
+    ]
+    .concat();
+    [
+        element(0x1a45_dfa3, &element(0x4282, b"matroska")),
+        element(0x1853_8067, &body),
+    ]
+    .concat()
+}
+#[test]
+fn keyframe_only_hdr_and_refusals() {
+    for (count, encrypted) in [(0, false), (2, false), (1, true)] {
+        let s = Session::new(&synthetic(count, encrypted), 0, 0, 0);
+        assert_eq!(s.open().err(), Some(UNSUPPORTED));
+    }
+    let s = Session::new(&synthetic(1, false), 0, 0, 0);
+    s.open().unwrap();
+    let mut t = Track::new();
+    // SAFETY: session owns the reference and t is initialized.
+    assert_eq!(unsafe { ((*api()).track)(s.0, 0, &mut t) }, OK);
+    assert_eq!((t.max_cll, t.max_fall), (1000, 400));
+    assert_eq!(s.read().unwrap().0, 0);
+}
+
+#[cfg(all(target_os = "linux", not(miri)))]
+#[test]
+fn c_file_contract() {
+    use std::{
+        ffi::{CString, c_char, c_void},
+        os::unix::ffi::OsStrExt,
+        process::Command,
+    };
+    #[link(name = "dl")]
+    // SAFETY: these signatures match the system dynamic loader.
+    unsafe extern "C" {
+        fn dlopen(path: *const c_char, flags: i32) -> Ptr;
+        fn dlsym(handle: Ptr, name: *const c_char) -> *mut c_void;
+        fn dlclose(handle: Ptr) -> i32;
+    }
+    let path = std::env::temp_dir().join(format!("file-contract-{}.so", std::process::id()));
+    assert!(
+        Command::new("cc")
+            .args([
+                "-std=c11",
+                "-Wall",
+                "-Werror",
+                "-shared",
+                "-fPIC",
+                "-Iinclude",
+                "tests/file.c",
+                "-o"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let s = Session::new(MULTI, 0, 0, 0);
+    // SAFETY: the freshly compiled C function has this signature. The loaded
+    // library and the source reference stay alive until the call returns.
+    unsafe {
+        let handle = dlopen(name.as_ptr(), 2);
+        assert!(!handle.is_null());
+        let func = dlsym(handle, c"file_contract".as_ptr());
+        assert!(!func.is_null());
+        let run: unsafe extern "C" fn(*const Api, Ptr) = std::mem::transmute(func);
+        run(api(), s.0);
+        assert_eq!(dlclose(handle), 0);
+    }
+    std::fs::remove_file(path).unwrap();
+}

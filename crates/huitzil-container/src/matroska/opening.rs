@@ -319,6 +319,7 @@ impl<S: ByteSource> Opening<S> {
             None,
             *at,
             &self.limits,
+            false,
             &mut Vec::new(),
         );
         Some(Goal {

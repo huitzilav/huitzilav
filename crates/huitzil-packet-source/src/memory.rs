@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PKS-D02. One allocation, including its own deallocation layout.
 use crate::types::{Packet, Ptr};
+#[cfg(feature = "hls")]
 use huitzil::ffi;
 use std::{
     alloc::{Layout, alloc, dealloc},
@@ -36,6 +37,7 @@ extern "C" fn release(_: Ptr, token: Ptr) {
         unsafe { dealloc(token.cast(), token.cast::<Layout>().read()) }
     }
 }
+#[cfg(feature = "hls")]
 pub fn allocator() -> ffi::Allocator {
     ffi::Allocator {
         struct_size: size_of::<ffi::Allocator>() as _,
@@ -48,18 +50,23 @@ pub unsafe extern "C" fn free_packet(token: Ptr) {
     release(ptr::null_mut(), token)
 }
 
+#[cfg(feature = "hls")]
 pub struct Payload {
     pub packet: Packet,
     pub extra: Vec<u8>,
     pub bytes: u64,
 }
 // SAFETY: exclusive allocation travels with the queue entry until transfer.
+#[cfg(feature = "hls")]
 unsafe impl Send for Payload {}
+#[cfg(feature = "hls")]
 impl Payload {
     pub unsafe fn adopt(p: ffi::Packet) -> Self {
         let mut packet = Packet {
             track: p.track,
             flags: p.flags & 3,
+            trim_start: p.trim_start,
+            trim_end: p.trim_end,
             pts: p.pts,
             dts: p.dts,
             duration: p.duration,
@@ -90,8 +97,57 @@ impl Payload {
         std::mem::take(&mut self.packet)
     }
 }
+#[cfg(feature = "hls")]
 impl Drop for Payload {
     fn drop(&mut self) {
         release(ptr::null_mut(), self.packet.token)
     }
+}
+
+use huitzil_core::{AllocError, Allocator, HostBuffer, PacketBuf};
+
+pub struct Aligned;
+struct Storage(Packet);
+// SAFETY: owns the allocation exclusively and has no borrowed side data.
+unsafe impl Send for Storage {}
+impl Drop for Storage {
+    fn drop(&mut self) {
+        release(ptr::null_mut(), self.0.token)
+    }
+}
+impl HostBuffer for Storage {
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: allocate returned initialized, live storage owned by self.
+        unsafe { std::slice::from_raw_parts(self.0.data, self.0.size as usize) }
+    }
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: the exclusive borrow covers the whole writable payload.
+        unsafe { std::slice::from_raw_parts_mut(self.0.data, self.0.size as usize) }
+    }
+}
+impl Allocator for Aligned {
+    fn alloc(&mut self, size: usize) -> Result<PacketBuf, AllocError> {
+        let mut p = Packet::new();
+        p.size = size as _;
+        p.data = allocate(ptr::null_mut(), p.size, 64, &mut p.token).cast();
+        if p.data.is_null() {
+            return Err(AllocError::OutOfMemory { requested: size });
+        }
+        // SAFETY: allocate reserves size + 64 bytes beyond the header.
+        unsafe { p.data.write_bytes(0, size + 64) }
+        Ok(PacketBuf::Host(Box::new(Storage(p))))
+    }
+}
+pub fn transfer(data: PacketBuf) -> Result<Packet, i32> {
+    if data.is_empty() {
+        return Ok(Packet::new());
+    }
+    let PacketBuf::Host(b) = data else {
+        return Err(crate::types::INTERNAL);
+    };
+    let b: Box<dyn std::any::Any> = b;
+    let mut storage = b
+        .downcast::<Storage>()
+        .map_err(|_| crate::types::INTERNAL)?;
+    Ok(std::mem::take(&mut storage.0))
 }

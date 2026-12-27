@@ -1,12 +1,15 @@
 # Packet source
 
-`huitzil-packet-source` is a C interface through which a host that already uses FFmpeg can take packets from this engine. It plays HLS only.
+`huitzil-packet-source` is a C interface through which a host that already uses FFmpeg can take packets from this engine. It reads HLS, MKV and MP4.
 [Its header](../../crates/huitzil-packet-source/include/huitzil_packet_source.h) has its own names and numbers, and the host translates them into
 FFmpeg's types. The header is the full reference. This is the part of the contract that the rules build on.
 
 ## Contract
 
-- **One export.** `huitzil_packet_source_get_api(1)` returns a table of functions. Any other version returns NULL.
+- **One export.** `huitzil_packet_source_get_api(2)` returns a table of functions. Any other version returns NULL.
+
+## HLS
+
 - **One worker thread per stream** runs the engine and keeps packets ready in a queue. `create` returns at once. `wait_open` waits for the result.
 - **The host supplies the network** as callbacks: `open`, `read`, `final_uri`, `close`, `interrupt` and `released`. The worker calls all of
   them except `interrupt`, which comes from the thread that seeks or cancels and must return at once.
@@ -32,6 +35,23 @@ reported as an end. `HUITZIL_PKS_E_DATA` stands for one damaged place, and `read
 closes its streams and calls `released` exactly once, as the last callback. Only after that may the host free its network object.
 A packet stays valid after its source is gone and can be freed from any thread, so the library has to stay loaded until the worker has ended and every packet is freed.
 
+## Files
+
+Call Rust `file_source(source, interrupt, config)` and use the returned reference with `api()`. No worker starts. The source must
+make a blocked read return `IoError::Interrupted` when the callback receives true, and keep doing so until false. The callback
+can run on any thread and must return at once. Hold a reference throughout each call. Serialize reads and seeks.
+Cancellation wins over interruption. Clearing an interrupt while a read is still waking takes effect when that operation ends.
+A failed seek leaves its error on subsequent reads until a successful seek.
+
+`wait_open` opens once on the caller's thread. It reports every track in file order, including unread tracks. Use the zero-based
+index for `subtitle_track`. The source reads one H.264 or HEVC track, all accepted audio tracks and the selected supported subtitle.
+It refuses a file if it cannot describe the video or any audio safely. See the header for codecs and configuration bytes.
+Opening retains up to 32 MiB of packets to find colour and HDR from the first keyframe. State reports no queued data.
+
+`start_us` counts from the earliest known video or audible audio time. A seek uses the packet clock and takes the last video keyframe
+at or before its target, or the first if none precedes it. Tolerance is ignored. Packet timestamps stay on their original clock.
+Track starts are in track ticks. An unknown start is INT64_MIN. See MKV-D51 and MP4-D46 for the bounded probe.
+
 ## Rules
 
 Contract tests call the public table with shorter internal timers. The C smoke test uses the normal shared library.
@@ -51,8 +71,13 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D11 | Keep the queue for an unlisted seek or read interrupt. Other failed seeks clear it. | unlisted_keeps_queue, interrupt_read |
 | PKS-D12 | Publish final status while draining. A successful seek restarts delivery. | empty_tail, failures, failed_seek_recovers |
 | PKS-D13 | Report a configured engine limit as unsupported. Reserve out-of-memory for allocation failure. | playlist_line_limit |
+| PKS-D14 | Version 2 has a shared table. HLS is optional. File creation does no I/O and repeated opens share one result. | c_host, c_file_contract, no_hls, middle_and_failed_seek |
+| PKS-D15 | Preserve file indices, read every sound track, leave other subtitles out. Normalize setup and put red first. | file_tracks_and_lifetime, refused_tracks, normalized_setup, rgb_order, keyframe_only_hdr_and_refusals |
+| PKS-D16 | Retry interrupted reads at the same element or sample. Keep cancellation permanent. A failed seek blocks reads until a successful seek. | interrupt_each_read, cancel_each_read, seek_faults, file_race_200 |
+| PKS-D17 | Use the packet allocator directly. Bound opening by the retained payload and its padding. Keep tokens alive across release. | file_tracks_and_lifetime |
+| PKS-D18 | Return connection errors separately from EOF. Allow another read after damage up to 100 consecutive errors. | source_failures, cut_and_damaged, failed_allocation |
 
-## Details
+## HLS queue details
 
 The default queue holds 16 MiB plus at most one crossing packet. Opening waits for all first packets, a full queue or termination.
 Once the landing is known, two seconds on one track also suffice. Missing start times use INT64_MIN.

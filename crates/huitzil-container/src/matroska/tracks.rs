@@ -166,6 +166,7 @@ pub(crate) enum TracksParseError {
 }
 
 /// Parses a `Tracks` master element payload into ordered `TrackState`s (MKV-B10..B17).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_tracks(
     data: &[u8],
     timestamp_scale: u64,
@@ -173,6 +174,7 @@ pub(crate) fn parse_tracks(
     duration_ticks: Option<i64>,
     tracks_offset: u64,
     limits: &Limits,
+    keep_unknown: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<TrackState>, TracksParseError> {
     let mut cur = EbmlCursor::new(data);
@@ -191,6 +193,7 @@ pub(crate) fn parse_tracks(
                     duration_ticks,
                     tracks_offset,
                     limits,
+                    keep_unknown,
                     &mut seen_numbers,
                     diagnostics,
                 )? {
@@ -220,6 +223,7 @@ fn parse_track_entry(
     duration_ticks: Option<i64>,
     tracks_offset: u64,
     limits: &Limits,
+    keep_unknown: bool,
     seen_numbers: &mut HashSet<u32>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Option<TrackState>, TracksParseError> {
@@ -361,7 +365,7 @@ fn parse_track_entry(
     };
 
     // Decision 8 / MKV-B11: V_PRORES and D_WEBVTT* -> skip track with diagnostic.
-    if codec_str == "V_PRORES" || codec_str.starts_with("D_WEBVTT") {
+    if !keep_unknown && (codec_str == "V_PRORES" || codec_str.starts_with("D_WEBVTT")) {
         diagnostics.push(Diagnostic {
             rule: "MKV-D11",
             offset: tracks_offset,
@@ -382,6 +386,9 @@ fn parse_track_entry(
                 TrackKind::Other
             }
         }
+        1 if keep_unknown => TrackKind::Video,
+        2 if keep_unknown => TrackKind::Audio,
+        _ if keep_unknown => TrackKind::Other,
         _ => return Ok(None),
     };
 
@@ -496,7 +503,9 @@ fn parse_track_entry(
     }
 
     // MKV-B11: CodecID mapping.
-    let Some(codec_id) = map_codec_id(codec_str, &codec_private, bit_depth) else {
+    let Some(codec_id) = map_codec_id(codec_str, &codec_private, bit_depth)
+        .or_else(|| keep_unknown.then_some(CodecId::Unknown([0; 4])))
+    else {
         diagnostics.push(Diagnostic {
             rule: "MKV-D11",
             offset: tracks_offset,

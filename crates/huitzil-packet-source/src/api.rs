@@ -1,18 +1,32 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PKS-D01. Validate prefixes before borrowing full descriptors.
-use crate::{
-    memory,
-    net::Host,
-    source::{Shared, Source},
-    types::*,
-};
+use crate::{memory, types::*};
 use std::{
-    ffi::{CStr, c_char},
+    ffi::c_char,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::Arc,
 };
 
+pub(crate) trait Backend: Send + Sync {
+    fn cancel(&self);
+    fn interrupt_read(&self, on: bool);
+    fn state(&self) -> State;
+    fn wait_open(&self) -> Result<Info, i32>;
+    fn track(&self, i: u32) -> Result<Track, i32>;
+    fn read(&self) -> Result<Packet, i32>;
+    fn seek(&self, t: i64, tol: u64) -> Result<i64, i32>;
+}
+pub(crate) struct Source(pub Arc<dyn Backend>);
+impl Drop for Source {
+    fn drop(&mut self) {
+        self.0.cancel()
+    }
+}
+/// Static version 2 function table.
+pub fn api() -> *const Api {
+    &API
+}
 fn guard(f: impl FnOnce() -> Result<(), i32>) -> i32 {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => OK,
@@ -28,6 +42,11 @@ unsafe fn check<T>(p: *const T) -> Result<(), i32> {
         Ok(())
     }
 }
+#[cfg(not(feature = "hls"))]
+unsafe extern "C" fn create(_: *const c_char, _: *const Net, _: *const Config, _: *mut Ptr) -> i32 {
+    UNSUPPORTED
+}
+#[cfg(feature = "hls")]
 unsafe extern "C" fn create(
     uri: *const c_char,
     n: *const Net,
@@ -42,7 +61,11 @@ unsafe extern "C" fn create(
         let (uri, host, config) = unsafe {
             check(n)?;
             check(c)?;
-            (CStr::from_ptr(uri), Host::new(*n)?, *c)
+            (
+                std::ffi::CStr::from_ptr(uri),
+                crate::net::Host::new(*n)?,
+                *c,
+            )
         };
         if uri.is_empty() || uri.to_str().is_err() || config.start_us < 0 {
             return Err(ARG);
@@ -53,14 +76,14 @@ unsafe extern "C" fn create(
         Ok(())
     })
 }
-fn with(p: Ptr, f: impl FnOnce(&Shared) -> Result<(), i32>) -> i32 {
+fn with(p: Ptr, f: impl FnOnce(&dyn Backend) -> Result<(), i32>) -> i32 {
     guard(|| {
         // SAFETY: private helper called with a reference held across the call.
         let source = unsafe { p.cast::<Source>().as_ref() }.ok_or(ARG)?;
-        f(&source.0)
+        f(source.0.as_ref())
     })
 }
-fn output<T>(p: Ptr, out: *mut T, f: impl FnOnce(&Shared) -> Result<T, i32>) -> i32 {
+fn output<T>(p: Ptr, out: *mut T, f: impl FnOnce(&dyn Backend) -> Result<T, i32>) -> i32 {
     with(p, |s| {
         // SAFETY: caller owns writable output with initialized prefix.
         unsafe {
@@ -71,13 +94,13 @@ fn output<T>(p: Ptr, out: *mut T, f: impl FnOnce(&Shared) -> Result<T, i32>) -> 
     })
 }
 unsafe extern "C" fn wait_open(p: Ptr, out: *mut Info) -> i32 {
-    output(p, out, Shared::wait_open)
+    output(p, out, |s| s.wait_open())
 }
 unsafe extern "C" fn track(p: Ptr, i: u32, out: *mut Track) -> i32 {
     output(p, out, |s| s.track(i))
 }
 unsafe extern "C" fn read(p: Ptr, out: *mut Packet) -> i32 {
-    output(p, out, Shared::read)
+    output(p, out, |s| s.read())
 }
 unsafe extern "C" fn state(p: Ptr, out: *mut State) {
     output(p, out, |s| Ok(s.state()));
@@ -121,7 +144,7 @@ unsafe extern "C" fn release(p: Ptr) {
 }
 static API: Api = Api {
     struct_size: size_of::<Api>() as _,
-    version: 1,
+    version: 2,
     create,
     wait_open,
     track,
@@ -138,5 +161,5 @@ static API: Api = Api {
 // SAFETY: unique exported table lookup, immutable for library lifetime.
 #[unsafe(no_mangle)]
 pub extern "C" fn huitzil_packet_source_get_api(version: u32) -> *const Api {
-    if version == 1 { &API } else { ptr::null() }
+    if version == 2 { &API } else { ptr::null() }
 }

@@ -5,6 +5,13 @@ What doesn't work, is slower than it should be, or was never tested. The design 
 
 There are two network readers: the default one (`HttpSource`) and the fast one (`SharedReader` with `own_connections`). See the [host guide](host-guide.md#the-shortest-way).
 
+## Packet source for files
+
+- The first Matroska timestamps come from up to 1 MiB of clusters. Later tracks can have an unknown start. A forward-only source can only supply buffered timestamps at open and cannot seek.
+- Only H.264 and HEVC with decoder configuration and dimensions are accepted. The packet interface refuses multiple video tracks, encryption and unsupported audio. Attachments and cover art outside the track list are omitted.
+- A forward-only Matroska reader stages BlockGroups, encoded blocks and laces so an interruption can resume without reading backwards. Ordinary SimpleBlocks go directly into the packet allocation.
+- A forward-only MP4 can still load bytes of tracks the caller ignores because the demuxer may need to reorder samples.
+
 ## Missing
 
 - **Encrypted streams.** HLS refuses them with "unsupported". Matroska leaves out encrypted tracks. In MP4 there is no check yet: an encrypted track appears with an unknown codec.

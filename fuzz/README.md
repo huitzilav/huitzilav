@@ -7,6 +7,7 @@ workspace: normal builds never see it.
 | Target | What it runs |
 |---|---|
 | `capi` | C exports, automatic detection, short reads, interrupt, seek and resume |
+| `file_source` | Open, read, skip and release MKV and MP4 through the packet table |
 | `mp4` | `Mp4Demuxer`, progressive and fragmented |
 | `ts` | `TsDemuxer`, 188 and 192 byte packets |
 | `mkv` | `MkvDemuxer`, Matroska and WebM |

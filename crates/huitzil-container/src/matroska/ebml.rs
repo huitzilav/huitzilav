@@ -655,6 +655,62 @@ impl<S: ByteSource> StreamReader<S> {
         Ok(())
     }
 
+    // A SimpleBlock header fits in 23 bytes. Only copy the payload on interruption.
+    pub(super) fn read_payload(
+        &mut self,
+        out: &mut [u8],
+        retry: Option<u64>,
+    ) -> Result<bool, IoError> {
+        let Some(start) = retry else {
+            return self.read_packet_bytes(out);
+        };
+        let payload = self.pos;
+        let n = (payload - start) as usize;
+        let mut header = [0; 23];
+        header[..n].copy_from_slice(&self.buf[self.buf_pos - n..self.buf_pos]);
+        let result = self.read_packet_bytes(out);
+        if matches!(result, Err(IoError::Interrupted)) {
+            let read = (self.pos - payload) as usize;
+            self.buf.clear();
+            self.buf.extend_from_slice(&header[..n]);
+            self.buf.extend_from_slice(&out[..read]);
+            self.buf_offset = start;
+            self.pos = start;
+            self.buf_pos = 0;
+            self.buf_len = self.buf.len();
+        }
+        result
+    }
+
+    pub(super) fn prepare_element(
+        &mut self,
+        limit: u64,
+        direct: impl FnOnce(u32) -> bool,
+    ) -> Result<(), IoError> {
+        let header = self.peek(23)?;
+        if let Ok((id, n)) = read_element_id(header)
+            && matches!(id, ID_SIMPLE_BLOCK | ID_BLOCK_GROUP | ID_CLUSTER_TIMESTAMP)
+            && let Ok((Some(size), m)) = read_vint_size(&header[n..])
+            && size <= limit
+            && let Ok(len) = usize::try_from(size.saturating_add((n + m) as u64))
+        {
+            // Keep the header contiguous for direct reads. Groups, laces and
+            // encoded blocks need the complete element to replay their metadata.
+            if id == ID_SIMPLE_BLOCK
+                && let Ok((id, k)) = read_vint_uint(&header[n + m..])
+                && let Ok(track) = u32::try_from(id)
+                && direct(track)
+                && header
+                    .get(n + m + k + 2)
+                    .is_some_and(|flags| flags & 6 == 0)
+            {
+                return Ok(());
+            }
+            self.fill_buf(len)?;
+        }
+        Ok(())
+    }
+
     /// Reads an EBML element header (ID + size) at the current position.
     /// Returns `Ok(None)` on clean EOF at the element boundary, `Ok(Some(Ok(hdr)))` on success,
     /// or `Ok(Some(Err(())))` on malformed/truncated header.

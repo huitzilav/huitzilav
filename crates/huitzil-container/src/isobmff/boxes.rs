@@ -687,6 +687,18 @@ fn parse_sample_entry(fourcc: FourCc, data: &[u8]) -> Option<CodecConfig> {
         b"ec-3" => CodecId::Eac3,
         b"Opus" => CodecId::Opus,
         b"fLaC" => CodecId::Flac,
+        b"alac" => CodecId::Alac,
+        b"sowt" | b"twos" | b"in24" | b"in32" | b"fl32" | b"fl64" | b"raw " => CodecId::Pcm {
+            bits: match &fourcc {
+                b"in24" => 24,
+                b"in32" | b"fl32" => 32,
+                b"fl64" => 64,
+                b"raw " => 8,
+                _ => u8::try_from(u16::from_be_bytes(data.get(18..20)?.try_into().ok()?)).ok()?,
+            },
+            float: matches!(&fourcc, b"fl32" | b"fl64"),
+            big_endian: &fourcc != b"sowt",
+        },
         _ => CodecId::Unknown(fourcc),
     };
 
@@ -700,6 +712,8 @@ fn parse_sample_entry(fourcc: FourCc, data: &[u8]) -> Option<CodecConfig> {
         | CodecId::Ac3
         | CodecId::Eac3
         | CodecId::Opus
+        | CodecId::Alac
+        | CodecId::Pcm { .. }
         | CodecId::Flac => parse_audio_sample_entry(codec, fourcc, data),
         _ => Some(CodecConfig {
             codec,
@@ -888,6 +902,11 @@ fn parse_audio_sample_entry(
                     };
                 }
                 extradata = bd.to_vec();
+            }
+            b"alac" if codec == CodecId::Alac => {
+                extradata.extend_from_slice(&u32::try_from(bd.len() + 8).ok()?.to_be_bytes());
+                extradata.extend_from_slice(b"alac");
+                extradata.extend_from_slice(bd);
             }
             b"dOps" => {
                 extradata = bd.to_vec();

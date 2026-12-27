@@ -9,5 +9,11 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["hls"]
+hls = ["dep:huitzil-capi"]
+
 [dependencies]
-huitzil-capi = { path = "../huitzil-capi", default-features = false, features = ["hls"] }
+huitzil-core = { path = "../huitzil-core" }
+huitzil-container = { path = "../huitzil-container", default-features = false, features = ["matroska", "isobmff"] }
+huitzil-capi = { optional = true, path = "../huitzil-capi", default-features = false, features = ["hls"] }

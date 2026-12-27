@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-pub struct Source(pub Arc<Shared>);
+use crate::api::{Backend, Source};
 pub struct Shared {
     pub host: Host,
     pub config: Config,
@@ -46,11 +46,6 @@ impl Inner {
     pub fn finish(&mut self, status: i32) {
         self.status = status;
         self.phase = FINISHED;
-    }
-}
-impl Drop for Source {
-    fn drop(&mut self) {
-        self.0.cancel()
     }
 }
 impl Source {
@@ -99,7 +94,9 @@ impl Shared {
         drop(g);
         self.host.released()
     }
-    pub fn cancel(&self) {
+}
+impl Backend for Shared {
+    fn cancel(&self) {
         let mut g = self.lock();
         if !g.cancelled {
             g.cancelled = true;
@@ -113,11 +110,11 @@ impl Shared {
             drop(old)
         }
     }
-    pub fn interrupt_read(&self, on: bool) {
+    fn interrupt_read(&self, on: bool) {
         self.lock().interrupted = on;
         self.changed.notify_all()
     }
-    pub fn state(&self) -> State {
+    fn state(&self) -> State {
         let g = self.lock();
         State {
             phase: g.phase,
@@ -128,7 +125,7 @@ impl Shared {
             ..State::new()
         }
     }
-    pub fn wait_open(&self) -> Result<Info, i32> {
+    fn wait_open(&self) -> Result<Info, i32> {
         let mut g = self.lock();
         loop {
             g.active()?;
@@ -138,12 +135,12 @@ impl Shared {
             g = self.wait(g)
         }
     }
-    pub fn track(&self, index: u32) -> Result<Track, i32> {
+    fn track(&self, index: u32) -> Result<Track, i32> {
         let g = self.lock();
         g.ready()?;
         Ok(g.tracks.get(index as usize).ok_or(ARG)?.descriptor())
     }
-    pub fn read(&self) -> Result<Packet, i32> {
+    fn read(&self) -> Result<Packet, i32> {
         let mut guard = self.lock();
         loop {
             let g = &mut *guard;
@@ -163,7 +160,7 @@ impl Shared {
             guard = self.wait(guard)
         }
     }
-    pub fn seek(&self, target: i64, tolerance: u64) -> Result<i64, i32> {
+    fn seek(&self, target: i64, tolerance: u64) -> Result<i64, i32> {
         let mut g = self.lock();
         g.ready()?;
         if g.stopped {

@@ -60,6 +60,9 @@ pub struct OpenOptions {
     /// Expected initial playback time in microseconds. Nonpositive means read
     /// from the beginning. Positive values predict an explicit seek, never perform it.
     pub start_time_us: Option<i64>,
+    /// Keep unknown Matroska tracks in file order and include leading pictures
+    /// decoded after the seek keyframe, even when presented before it.
+    pub preserve_file_packets: bool,
 }
 
 macro_rules! open_format {
@@ -151,6 +154,30 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
             #[cfg(feature = "isobmff")]
             Self::Mp4(d) => Ok(d.first_times()?),
             _ => Err(Error::Unsupported("first times".into())),
+        }
+    }
+    /// For MKV and MP4 only. Return None at EOF or if the next payload
+    /// exceeds the remaining budget. An oversized packet stays available.
+    pub fn read_bounded(&mut self, _budget: usize) -> Result<Option<Packet>, Error> {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => Ok(d.read_bounded(_budget)?),
+            #[cfg(feature = "isobmff")]
+            Self::Mp4(d) => Ok(d.read_bounded(_budget)?),
+            _ => Err(Error::Unsupported("bounded reads".into())),
+        }
+    }
+    /// Allow MKV and seekable MP4 to skip payloads of these track IDs.
+    /// The caller still filters packets already buffered before this hint.
+    pub fn ignore_payloads(&mut self, _ids: Vec<u32>) {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => d.ignored = _ids,
+            #[cfg(feature = "isobmff")]
+            Self::Mp4(d) => d.ignored = _ids,
+            _ => {}
         }
     }
     /// Embedded files in source order, without loading their decoded payloads.

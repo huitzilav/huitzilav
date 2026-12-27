@@ -12,6 +12,7 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+huitzil-packet-source = { path = "../crates/huitzil-packet-source", default-features = false }
 huitzil = { package = "huitzil-capi", path = "../crates/huitzil-capi", features = ["fuzzing"] }
 libfuzzer-sys = "0.4"
 huitzil-core = { path = "../crates/huitzil-core" }
@@ -156,6 +157,13 @@ bench = false
 [[bin]]
 name = "http3_answer"
 path = "fuzz_targets/http3_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_source"
+path = "fuzz_targets/file_source.rs"
 test = false
 doc = false
 bench = false
