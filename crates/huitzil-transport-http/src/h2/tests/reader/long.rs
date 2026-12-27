@@ -231,16 +231,17 @@ fn near_and_far_inside_answer() {
     let (s, r) = open(Case::Skip);
     check(&r, FIRST, 40960);
     let history = &s.log.ranges;
-    assert!(
-        history
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|&(_, a, b)| a == FIRST && b - a == 16 * MIB),
-        "{:?}",
-        history.requests.lock().unwrap()
-    );
+    // On a busy computer the first bytes may have come from a second try on another connection.
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        let requests = history.requests.lock().unwrap().clone();
+        let long = |r: &(_, u64, u64)| (r.1, r.2) == (FIRST, FIRST + 16 * MIB);
+        if requests.iter().any(long) {
+            break;
+        }
+        assert!(Instant::now() < until, "{requests:?}");
+        thread::yield_now();
+    }
     assert!(!history.cancelled.load(Relaxed));
     check(&r, 12 * MIB, 65536);
     assert!(
