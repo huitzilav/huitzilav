@@ -1,6 +1,6 @@
 # Architecture
 
-HuitzilAV is a media engine for streaming players, written in Rust. It reads media files and streams and hands out packets. It can also decode PCM and FLAC audio.
+HuitzilAV is a media engine for streaming players, written in Rust. It reads media files and streams and hands out packets. It can also decode PCM, FLAC and Vorbis sound.
 This page describes what is in the repository today and why it is built that way.
 
 ## Scope
@@ -9,7 +9,7 @@ This page describes what is in the repository today and why it is built that way
 |---|---|---|
 | Format detection | Recognises a format from its first bytes and reads track details from the headers. Never decodes to learn them | Opening costs few requests |
 | Demuxers | MP4 (fragmented and regular), Matroska and WebM, MPEG-TS and M2TS, FLAC, Ogg, WAV, AVI, raw audio | Forward-only sources work, damaged data is skipped |
-| Audio | Decodes PCM and FLAC packets into interleaved floating-point samples | Reuses buffers and applies cuts at the output rate |
+| Audio | Decodes PCM, FLAC and Vorbis packets into interleaved floating-point samples | Reuses buffers and applies cuts at the output rate |
 | HLS | Reads playlists, chains TS and fMP4 segments, seeks | One stream across segments, growing lists |
 | HTTP | Ranged reads with a cache, read-ahead, retries, progressive streams | Few requests and short waits |
 | Text subtitles | SRT, WebVTT, ASS and SSA files. Also splits PGS (`.sup`) files into display sets without decoding them | One subtitle path for files and embedded tracks |
@@ -40,7 +40,7 @@ behind the same interface.
 | `huitzil-transport-http` | `HttpSource` and `SharedReader` over HTTP/1.1, optionally HTTP/2 and HTTP/3 | core |
 | `huitzil-capi` | The C interface with its header `huitzil.h`. See [capi.md](capi.md) | core, container, HLS |
 | `huitzil-packet-source` | An HLS worker thread with a packet queue behind a small C table. See [its rules](rules/packet-source.md) | `huitzil-capi` |
-| `huitzil-audio` | `AudioDecoder`, the `Codec` and `Decoder` traits and the default features `pcm` and `flac` | core |
+| `huitzil-audio` | `AudioDecoder`, the `Codec` and `Decoder` traits and the default features `pcm`, `flac` and `vorbis` | core |
 | `huitzil-probe` | Command line tool that shows tracks and packets and exports sound to WAV | core, audio, container, HLS, HTTP |
 | `huitzil-bench` | Benchmarks against FFmpeg's programs over a local test server | core, container, HLS, HTTP, C interface as an option |
 

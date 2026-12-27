@@ -16,7 +16,7 @@
 //! # Ok(()) }
 //! ```
 //!
-//! PCM and FLAC are built in, each behind a feature of the same name. For anything else, or to use the decoder
+//! PCM, FLAC and Vorbis are built in, each behind a feature of the same name. For anything else, or to use the decoder
 //! of the platform, implement [`Codec`] and [`Decoder`] and hand it to [`Codecs`].
 //!
 //! Samples are 32-bit floats with full scale 1, interleaved in the channel order of WAVE files. That is exact for

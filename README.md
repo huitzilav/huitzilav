@@ -17,7 +17,7 @@ extra request is a wait. It hands out compressed packets with exact times, and y
 
 - **Reads** MP4 (also fragmented), Matroska and WebM, MPEG-TS, HLS, AVI, WAV, Ogg, FLAC and raw audio streams.
 - **Subtitles:** SRT, WebVTT, ASS and SSA, and PGS (`.sup`), as separate files or inside a film.
-- **Sound:** turns PCM and FLAC into samples, bit for bit the same as FFmpeg. ALAC, Vorbis, MP2, MP3 and Opus are being worked on. You can plug in a decoder of your own for the rest.
+- **Sound:** turns PCM, FLAC and Vorbis into samples, with the same result as FFmpeg. ALAC, MP2, MP3 and Opus are being worked on. You can plug in a decoder of your own for the rest.
 - **Network:** HTTP/1.1, with reading ahead, retries and logins that expire. The fast reader adapts to the line and the server and can also use HTTP/2 and, as a build option, HTTP/3. All three
   are off by default.
 - **Damaged files:** it leaves out what is broken, reports it and goes on.
@@ -45,7 +45,7 @@ cd huitzilav
 cargo run --release -p huitzil-probe -- film.mkv
 # 20 packets, starting at ten minutes
 cargo run --release -p huitzil-probe -- --seek 600 --packets 20 film.mkv
-# The first minute of a PCM or FLAC track as a WAV file
+# The first minute of a sound track as a WAV file (PCM, FLAC or Vorbis)
 cargo run --release -p huitzil-probe -- --duration 60 --decode sound.wav film.mkv
 # From a server, with the number of requests
 cargo run --release -p huitzil-probe -- --stats https://example.org/index.m3u8
