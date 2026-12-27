@@ -105,14 +105,18 @@ On playback failure some fields may still be zero or empty.
 | `pictures_late` | Presented pictures more than 1 ms behind the clock |
 | `longest_gap_ms` | Longest wall-time gap between presentations within one seek generation, including pauses |
 | `offset_ms` | Picture timestamp minus clock at presentation, in milliseconds. `median`, `p95` and `worst` rank by absolute offset and retain the sign. Fast mode has zero offset |
-| `queue_bytes`, `queue_seconds` | Independent high-water marks for compressed packet payloads and buffered time. The reader limits these to 64 MiB and 10 seconds |
+| `queue_bytes`, `queue_seconds` | High-water marks for queued packet bytes (including 256 bytes per packet for overhead) and buffered seconds on the fuller track |
 | `cpu_seconds` | Process user and system CPU time combined |
 | `peak_kib` | Peak resident memory in KiB |
 
-One reader thread alternates between independent demuxer cursors for the two
-tracks. Each gets 32 MiB when both are active, so a long run of packets on
-one track cannot fill the other track's queue. This can read the input twice,
-including over HTTP. At most four finished pictures wait for presentation.
+One reader serves both tracks from one input until both have ten seconds
+buffered or the queues reach 64 MiB together. Uneven interleaving can take
+one track past ten seconds. Only if the next packet cannot fit and a decoder
+is waiting on an empty queue does the reader split. The waiting track continues
+at the current cursor. The second cursor replays the backed-up track from the
+last seek, skipping packets already consumed. This frees room for both tracks
+and can cost extra HTTP traffic. The next seek returns to one cursor.
+At most four finished pictures wait for presentation.
 The main thread feeds SDL in chunks of at most
 50 ms while its queue contains at most 200 ms. The clock counts frames SDL takes
 from the stream, before any extra latency in the hardware.

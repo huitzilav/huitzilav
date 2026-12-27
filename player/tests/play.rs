@@ -293,3 +293,24 @@ fn check_wall(json: &str, start: f64) {
         "{json}"
     );
 }
+
+#[test]
+fn reads_both_tracks_once() {
+    if cros_codecs::libva::Display::open().is_none() {
+        eprintln!("Skipping picture test because VA-API is unavailable");
+        return;
+    }
+    let data = include_bytes!("fixtures/sync.mkv");
+    let (out, sent) = support::serve_bytes(data, false, |url| {
+        Command::new(env!("CARGO_BIN_EXE_huitzil-player"))
+            .args(["--hidden", "--fast", "--report", "-H", "X-Test: yes", &url])
+            .output()
+            .unwrap()
+    });
+    assert!(out.status.success(), "{out:?}");
+    let json = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(number(&json, "pictures_shown"), 126.);
+    assert!(number(&json, "played_seconds") > 5.);
+    eprintln!("{sent} bytes sent for {} bytes of media", data.len());
+    assert!(sent >= data.len() && sent * 5 < data.len() * 6);
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,13 @@ pub fn wave(rate: u32, channels: u16, seconds: u32) -> Vec<u8> {
     data
 }
 
-fn answer(mut socket: TcpStream, data: &[u8], until: Instant, fail: bool) -> io::Result<()> {
+fn answer(
+    mut socket: TcpStream,
+    data: &[u8],
+    until: Instant,
+    fail: bool,
+    sent: &AtomicUsize,
+) -> io::Result<()> {
     let size = data.len();
     let (mut from, mut end) = (0, size);
     let mut header = false;
@@ -64,22 +70,28 @@ fn answer(mut socket: TcpStream, data: &[u8], until: Instant, fail: bool) -> io:
     )?;
     if from < BARRIER {
         socket.write_all(&data[from..end.min(BARRIER)])?;
+        sent.fetch_add(end.min(BARRIER) - from, Ordering::Relaxed);
         from = BARRIER;
     }
     if from < end && !fail {
         thread::sleep(until.saturating_duration_since(Instant::now()));
         socket.write_all(&data[from..end])?;
+        sent.fetch_add(end - from, Ordering::Relaxed);
     }
     Ok(())
 }
 
 pub fn serve<T>(fail: bool, run: impl FnOnce(String) -> T) -> T {
-    let data = wave(96000, 4, 4);
+    serve_bytes(&wave(96000, 4, 4), fail, run).0
+}
+
+pub fn serve_bytes<T>(data: &[u8], fail: bool, run: impl FnOnce(String) -> T) -> (T, usize) {
+    let sent = AtomicUsize::new(0);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let stop = AtomicBool::new(false);
     let until = Instant::now() + Duration::from_secs(3);
-    thread::scope(|scope| {
+    let result = thread::scope(|scope| {
         scope.spawn(|| {
             for socket in listener.incoming() {
                 let socket = socket.unwrap();
@@ -87,7 +99,7 @@ pub fn serve<T>(fail: bool, run: impl FnOnce(String) -> T) -> T {
                     break;
                 }
                 scope.spawn(|| {
-                    let _ = answer(socket, &data, until, fail);
+                    let _ = answer(socket, data, until, fail, &sent);
                 });
             }
         });
@@ -95,5 +107,6 @@ pub fn serve<T>(fail: bool, run: impl FnOnce(String) -> T) -> T {
         stop.store(true, Ordering::Release);
         TcpStream::connect(addr).unwrap();
         result
-    })
+    });
+    (result, sent.into_inner())
 }

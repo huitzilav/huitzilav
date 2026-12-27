@@ -34,6 +34,8 @@ type Result<T> = std::result::Result<T, Failure>;
 
 #[derive(Default)]
 struct Options {
+    #[cfg(test)]
+    queue_limit: Option<usize>,
     input: String,
     headers: Vec<(String, String)>,
     track: Option<u32>,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::{Failure, Options, Result, Session, input, playback::PREROLL};
+use crate::{Failure, Options, Result, Session, State, input, playback::PREROLL};
 use huitzil_audio::Codecs;
 use huitzil_audio_adapters::Ruaac;
 use huitzil_core::{Packet, Track, TrackKind};
@@ -23,11 +23,16 @@ pub struct Queue {
     bytes: usize,
     duration: f64,
     span: f64,
+    waiting: bool,
+    consumed: usize,
 }
 
 impl Queue {
     pub fn pop(&mut self) -> Option<Packet> {
+        self.waiting = self.packets.is_empty();
         let (packet, size, time) = self.packets.pop_front()?;
+        self.consumed += 1;
+        self.span = 0.;
         self.bytes -= size;
         self.duration = if self.packets.is_empty() {
             0.
@@ -51,81 +56,165 @@ pub fn select(tracks: &[Track], requested: Option<u32>) -> Result<Track> {
         .ok_or(Failure::Unsupported(first))
 }
 
-// Each track has its own cursor. Interleaving can put minutes of video before
-// the next sound packet. A blocked cursor must never block the other queue.
+const PACKET_COST: usize = 256;
+fn cost(p: &Packet) -> usize {
+    PACKET_COST + p.data.len() + p.side_data.iter().map(|d| d.data.len()).sum::<usize>()
+}
+
+impl Queue {
+    fn buffered(&self) -> bool {
+        self.duration.max(self.span) >= 10.
+    }
+    fn push(&mut self, packet: Packet, track: &Track) {
+        let size = cost(&packet);
+        let time = seconds(track, packet.duration).max(0.);
+        self.span = self
+            .packets
+            .front()
+            .and_then(|(p, _, _)| p.pts)
+            .zip(packet.pts)
+            .map_or(0., |(first, last)| {
+                seconds(track, last.saturating_sub(first)) + time
+            });
+        self.waiting = false;
+        self.packets.push_back((packet, size, time));
+        self.bytes += size;
+        self.duration += time;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    Both,
+    Sound,
+    Picture,
+}
+impl Lane {
+    fn other(self) -> Self {
+        match self {
+            Self::Sound => Self::Picture,
+            Self::Picture => Self::Sound,
+            Self::Both => Self::Both,
+        }
+    }
+    fn queue(self, s: &State) -> &Queue {
+        match self {
+            Self::Sound => &s.queue,
+            Self::Picture => &s.video.queue,
+            Self::Both => unreachable!(),
+        }
+    }
+}
 struct Cursor<'a> {
     input: Box<dyn input::Input + 'a>,
-    track: Track,
-    video: bool,
+    lane: Lane,
     pending: Option<Packet>,
+    skip: usize,
     ended: bool,
 }
 
+enum Step {
+    Progress,
+    Blocked,
+    Split(Lane),
+}
+
 impl<'a> Cursor<'a> {
-    fn new(input: Box<dyn input::Input + 'a>, track: Track) -> Self {
-        let video = track.kind == TrackKind::Video;
+    fn new(input: Box<dyn input::Input + 'a>) -> Self {
         Self {
             input,
-            track,
-            video,
+            lane: Lane::Both,
             pending: None,
+            skip: 0,
             ended: false,
         }
     }
-
     fn seek(&mut self, session: &Session, o: &'a Options, time: i64) -> Result<()> {
-        self.pending = None;
-        self.ended = false;
         if !self.input.seek_to(time)? {
             self.input = input::open(o, session.interrupt.clone()).map_err(|_| Failure::Read)?;
         }
+        self.ended = false;
+        self.lane = Lane::Both;
+        self.pending = None;
+        self.skip = 0;
         Ok(())
     }
 
-    fn step(&mut self, session: &Session, generation: u64, limit: usize) -> Result<bool> {
-        if self.ended {
-            return Ok(false);
+    fn step(&mut self, session: &Session, generation: u64, limit: usize) -> Result<Step> {
+        let s = session.state.lock().unwrap();
+        let audio = self.lane != Lane::Picture && s.track.is_some();
+        let video = self.lane != Lane::Sound && s.video.track.is_some();
+        if self.ended || (!audio || s.queue.buffered()) && (!video || s.video.queue.buffered()) {
+            return Ok(Step::Blocked);
         }
-        let next = if self.pending.is_some() {
-            self.pending.take()
-        } else {
-            self.input.packet()?
+        drop(s);
+        let next = match self.pending.take() {
+            Some(p) => Some(p),
+            None => self.input.packet()?,
         };
         let mut s = session.state.lock().unwrap();
-        if s.generation != generation || s.done.is_some() {
-            return Ok(false);
+        if generation != s.generation || s.done.is_some() {
+            return Ok(Step::Blocked);
         }
-        if self.video && s.video.track.is_none() {
+        let Some(p) = next else {
             self.ended = true;
-            return Ok(false);
-        }
-        let Some(packet) = next else {
-            self.ended = true;
-            if self.video {
-                s.video.eof = true
-            } else {
+            if audio {
                 s.eof = true
             }
+            if video {
+                s.video.eof = true
+            }
             session.changed.notify_all();
-            return Ok(true);
+            return Ok(Step::Progress);
         };
         if s.origin.is_none() {
-            let from = self.input.tracks().iter().find(|t| t.id == packet.track_id);
-            s.origin = from
+            s.origin = self
+                .input
+                .tracks()
+                .iter()
+                .find(|t| t.id == p.track_id)
                 .filter(|t| matches!(t.kind, TrackKind::Audio | TrackKind::Video))
-                .and_then(|t| Some(seconds(t, packet.pts?).max(0.)));
+                .and_then(|t| Some(seconds(t, p.pts?).max(0.)));
         }
-        if packet.track_id != self.track.id {
-            return Ok(true);
-        }
-        let q = if self.video {
-            &mut s.video.queue
+        let lane = if audio && s.track.as_ref().is_some_and(|t| t.id == p.track_id) {
+            Lane::Sound
+        } else if video && s.video.track.as_ref().is_some_and(|t| t.id == p.track_id) {
+            Lane::Picture
         } else {
-            &mut s.queue
+            return Ok(Step::Progress);
         };
-        if let Err(packet) = q.push(packet, &self.track, limit) {
-            self.pending = Some(packet);
-            return Ok(false);
+        if self.skip > 0 {
+            self.skip -= 1;
+            return Ok(Step::Progress);
+        }
+        let bytes = cost(&p);
+        if bytes > limit {
+            return Err(Failure::Read);
+        }
+        if s.queue.bytes + s.video.queue.bytes + bytes > limit {
+            self.pending = Some(p);
+            if audio && video {
+                for hungry in [Lane::Sound, Lane::Picture] {
+                    if hungry.queue(&s).waiting {
+                        return Ok(Step::Split(hungry));
+                    }
+                }
+            }
+            return Ok(Step::Blocked);
+        }
+        // Once split, reserve space for the other decoder even when it is stalled.
+        if self.lane != Lane::Both
+            && lane.queue(&s).bytes + bytes > limit / 2
+            && lane.queue(&s).bytes > 0
+        {
+            self.pending = Some(p);
+            return Ok(Step::Blocked);
+        }
+        let s = &mut *s;
+        if lane == Lane::Sound {
+            s.queue.push(p, s.track.as_ref().unwrap())
+        } else {
+            s.video.queue.push(p, s.video.track.as_ref().unwrap())
         }
         s.report.queue_bytes = s
             .report
@@ -134,51 +223,54 @@ impl<'a> Cursor<'a> {
         s.report.queue_seconds = s
             .report
             .queue_seconds
-            .max(q_time(&s.queue))
-            .max(q_time(&s.video.queue));
+            .max(s.queue.duration.max(s.queue.span))
+            .max(s.video.queue.duration.max(s.video.queue.span));
         session.changed.notify_all();
-        Ok(true)
+        Ok(Step::Progress)
     }
 }
 
-fn q_time(queue: &Queue) -> f64 {
-    queue.duration.max(queue.span)
-}
-
-impl Queue {
-    fn push(
-        &mut self,
-        packet: Packet,
-        track: &Track,
-        limit: usize,
-    ) -> std::result::Result<(), Packet> {
-        let size = packet.data.len() + packet.side_data.iter().map(|s| s.data.len()).sum::<usize>();
-        let time = seconds(track, packet.duration).clamp(0., 10.);
-        let span = self
-            .packets
-            .front()
-            .and_then(|(p, _, _)| p.pts)
-            .zip(packet.pts)
-            .map_or(0., |(first, last)| {
-                seconds(track, last.saturating_sub(first)) + time
-            });
-        if !self.packets.is_empty()
-            && (self.bytes + size > limit
-                || self.duration + time > 10.
-                || span > 10.
-                || self.packets.len() >= 8192)
-        {
-            return Err(packet);
-        }
-        self.packets.push_back((packet, size, time));
-        self.span = span;
-        self.bytes += size;
-        self.duration += time;
-        Ok(())
+// The waiting track has consumed everything up to the current cursor, so
+// it can continue here. Reopen the backed-up track instead. This frees space
+// immediately, even if its decoder cannot advance until the other catches up.
+// Replay by packet count because timestamps can repeat or arrive out of order.
+fn split<'a>(
+    session: &Session,
+    o: &'a Options,
+    first: &mut Cursor<'a>,
+    hungry: Lane,
+    time: Option<i64>,
+) -> Result<Cursor<'a>> {
+    let mut s = session.state.lock().unwrap();
+    let backlog = if hungry == Lane::Sound {
+        &mut s.video.queue
+    } else {
+        &mut s.queue
+    };
+    let consumed = backlog.consumed;
+    *backlog = Queue {
+        consumed,
+        ..Default::default()
+    };
+    drop(s);
+    first.lane = hungry;
+    let mut replay = Cursor::new(input::open(o, session.interrupt.clone())?);
+    if let Some(t) = time {
+        replay.seek(session, o, t)?;
     }
+    replay.lane = hungry.other();
+    replay.skip = consumed;
+    Ok(replay)
 }
 
 pub fn run(session: &Session, o: &Options) -> Result<()> {
+    #[cfg(test)]
+    if let Some(limit) = o.queue_limit {
+        return read(session, o, limit);
+    }
+    read(session, o, 64 << 20)
+}
+fn read(session: &Session, o: &Options, limit: usize) -> Result<()> {
     let mut input = input::open(o, session.interrupt.clone())?;
     let video = input
         .tracks()
@@ -229,53 +321,47 @@ pub fn run(session: &Session, o: &Options) -> Result<()> {
     s.opened = true;
     session.changed.notify_all();
     drop(s);
-    let mut cursors = match (audio, video) {
-        (Some(a), Some(v)) => vec![
-            Cursor::new(input, a),
-            Cursor::new(input::open(o, session.interrupt.clone())?, v),
-        ],
-        (Some(t), None) | (None, Some(t)) => vec![Cursor::new(input, t)],
-        _ => return Err(Failure::Unsupported(None)),
-    };
+
+    let mut first = Cursor::new(input);
+    let mut second = None;
     let mut generation = 0;
-    let limit = (64 << 20) / cursors.len();
+    let mut time = None;
     loop {
-        let mut s = session.state.lock().unwrap();
+        let s = session.state.lock().unwrap();
         if s.done.is_some() {
             return Ok(());
         }
         if generation != s.generation {
             generation = s.generation;
-            let time =
+            let t =
                 ((s.target + s.origin.unwrap_or_default() - PREROLL).max(0.) * 1e6).round() as i64;
-            if let Some(track) = s.track.as_ref() {
-                cursors[0].track = track.clone()
-            }
             session.interrupt.rearm();
             drop(s);
-            for cursor in &mut cursors {
-                let result = cursor.seek(session, o, time);
-                if session.state.lock().unwrap().generation != generation {
-                    break;
-                }
+            second = None;
+            time = Some(t);
+            let result = first.seek(session, o, t);
+            if session.state.lock().unwrap().generation == generation {
                 result?;
             }
             continue;
         }
         drop(s);
-        let mut progress = false;
-        for cursor in &mut cursors {
-            let result = cursor.step(session, generation, limit);
-            s = session.state.lock().unwrap();
-            if s.generation != generation || s.done.is_some() {
-                progress = true;
-                break;
+        let result = (|| -> Result<bool> {
+            let mut progress = match first.step(session, generation, limit)? {
+                Step::Progress => true,
+                Step::Blocked => false,
+                Step::Split(lane) => {
+                    second = Some(split(session, o, &mut first, lane, time)?);
+                    true
+                }
+            };
+            if let Some(cursor) = &mut second {
+                progress |= matches!(cursor.step(session, generation, limit)?, Step::Progress)
             }
-            drop(s);
-            progress |= result?;
-        }
-        if !progress {
-            let s = session.state.lock().unwrap();
+            Ok(progress)
+        })();
+        let s = session.state.lock().unwrap();
+        if s.generation == generation && s.done.is_none() && !result? {
             drop(
                 session
                     .changed
@@ -285,3 +371,7 @@ pub fn run(session: &Session, o: &Options) -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/pressure.rs"]
+mod pressure;
