@@ -16,7 +16,7 @@
 //! # Ok(()) }
 //! ```
 //!
-//! PCM, FLAC, ALAC and Vorbis are built in, each behind a feature of the same name. For anything else, or to use the decoder
+//! PCM, FLAC, ALAC, MP1 to MP3 and Vorbis are built in, each behind a feature: `pcm`, `flac`, `alac`, `mp3`, `vorbis`. For anything else, or to use the decoder
 //! of the platform, implement [`Codec`] and [`Decoder`] and hand it to [`Codecs`].
 //!
 //! Samples are 32-bit floats with full scale 1, interleaved in the channel order of WAVE files. That is exact for
@@ -30,6 +30,8 @@ mod alac;
 mod bits;
 #[cfg(feature = "flac")]
 mod flac;
+#[cfg(feature = "mp3")]
+mod mpa;
 #[cfg(feature = "pcm")]
 mod pcm;
 #[cfg(test)]
@@ -131,6 +133,8 @@ impl Codecs {
         let codecs = codecs.fall_back(flac::Flac);
         #[cfg(feature = "alac")]
         let codecs = codecs.fall_back(alac::Alac);
+        #[cfg(feature = "mp3")]
+        let codecs = codecs.fall_back(mpa::Mpeg);
         #[cfg(feature = "vorbis")]
         let codecs = codecs.fall_back(vorbis::Vorbis);
         codecs

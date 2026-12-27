@@ -10,10 +10,11 @@ publish.workspace = true
 huitzil-core = { path = "../huitzil-core" }
 
 [features]
-default = ["pcm", "flac", "alac", "vorbis"]
+default = ["pcm", "flac", "alac", "mp3", "vorbis"]
 pcm = []
 flac = []
 alac = []
+mp3 = []
 vorbis = []
 
 [dev-dependencies]

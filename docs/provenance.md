@@ -35,6 +35,7 @@ The [rules](clean-room.md#ported-decoders) name the decoders that may be transla
 | Files | From | Version | Authors | Licence |
 |---|---|---|---|---|
 | `crates/huitzil-audio/src/alac/{mod,settings,entropy,prediction,mix}.rs` | `github.com/macosforge/alac` (`codec/ALACDecoder.cpp`, `ALACAudioTypes.h`, `ag_dec.c`, `dp_dec.c`, `matrix_dec.c`) | `c38887c` | Apple Inc. | Apache-2.0 ([LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt)) |
+| `crates/huitzil-audio/src/mpa/` | [minimp3.h](https://github.com/lieff/minimp3/blob/43ca0d8/minimp3.h) | 43ca0d8 | minimp3 contributors | [CC0-1.0](../LICENSES/CC0-1.0.txt) |
 
 ## Specifications
 
