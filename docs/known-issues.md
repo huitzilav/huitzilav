@@ -14,11 +14,11 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 
 ## Audio decoding
 
-- Rust has built-in PCM, FLAC, ALAC, MP1, MP2, MP3, Vorbis and Opus decoders. Other codecs need a host decoder. The C interface offers both. Host decoders have to return the samples of a packet right away.
+- Rust has built-in PCM, FLAC, ALAC, MP1, MP2, MP3, Vorbis and Opus decoders. Other codecs need a host decoder. The C interface offers both. Host decoders have to return the samples of a packet right away, which many platform decoders don't.
 - MPEG audio uses the layer in each packet. The decoder ignores the optional checksum. After a seek it returns silence for Layer III frames that need earlier bytes. How many frames that is depends on the bit rate and on how many bytes they borrow. If bytes go missing during playback, the previous sound fades out.
 - MPEG-2 intensity stereo follows minimp3. FFmpeg produces different samples on some streams.
 - MP2 in MP4 can be labelled MP3.
-- The MP4 reader reports how much sound to cut before the start of a film, but not yet the padding at its end.
+- The MP4 reader reports how much sound to cut before the start of a film, but not yet the padding at its end. For HE-AAC whose settings only mention the lower rate, it counts at that rate and cuts half as much as it should.
 - Opus is refused if the channels aren't meant for speakers in their usual places (mapping families other than 0 and 1). The redundant copies that some packets carry for lost ones aren't used.
 - The AAC adapter plays AAC-LC only. HE-AAC is refused if the file announces it. Otherwise the lower half of its frequencies plays.
 - Blu-ray PCM packing, signed 8-bit PCM and non-interleaved QuickTime sound are unsupported. Built-in decoders use the usual speaker masks of their format, ignoring custom channel assignments.

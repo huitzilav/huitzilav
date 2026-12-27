@@ -169,7 +169,22 @@ impl audio::Decoder for HostDecoder {
             struct_size: size_of::<Samples>() as _,
             ..Default::default()
         };
-        host_result(decode(self.context, data.as_ptr(), data.len() as _, &mut s))?;
+        // The rest is there for later versions.
+        let packet = Packet {
+            struct_size: size_of::<Packet>() as _,
+            pts: i64::MIN,
+            dts: i64::MIN,
+            duration: i64::MIN,
+            pos: u64::MAX,
+            data: if data.is_empty() {
+                ptr::null_mut()
+            } else {
+                data.as_ptr().cast_mut().cast()
+            },
+            size: data.len() as _,
+            ..Default::default()
+        };
+        host_result(decode(self.context, &packet, &mut s))?;
         let channels = u16::try_from(s.channels).map_err(|_| audio::Error::Damaged)?;
         let count = usize::try_from(s.frames)
             .ok()
@@ -290,6 +305,12 @@ pub(super) extern "C" fn huitzil_audio_decode(
 ) -> i32 {
     call(h, |h| {
         descriptor(out)?;
+        // CAPI-D29. The samples of the packet before are gone, whatever happens.
+        // SAFETY: the descriptor is checked and the host grants exclusive access.
+        unsafe {
+            ptr::addr_of_mut!((*out).data).write(ptr::null());
+            ptr::addr_of_mut!((*out).frames).write(0);
+        }
         let p = input(p)?;
         let data = bytes(p.data.cast_const().cast(), p.size)?;
         let packet = &mut h.packet;

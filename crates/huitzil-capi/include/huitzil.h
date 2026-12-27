@@ -7,7 +7,7 @@ extern "C" {
 #endif
 /* ABI 1.13. Zero initialize descriptors and set struct_size = sizeof(object)
  * including on outputs. Future trailing bytes are ignored. All pointers must
- * be aligned, live, and non-overlapping. Serialize calls except huitzil_interrupt. Callbacks
+ * be aligned, live, and non-overlapping. Serialize the calls on a handle, except huitzil_interrupt. Callbacks
  * must not throw, reenter (except huitzil_interrupt), or retain borrowed buffers. Keep opaque contexts
  * alive through destroy (or successful I/O replacement), including when moving a handle between threads. */
 typedef struct huitzil_handle huitzil_handle;
@@ -277,7 +277,7 @@ typedef struct huitzil_packet {
     int64_t duration;
     uint64_t pos;
     uint32_t flags;
-    uint32_t trim_start;
+    uint32_t trim_start; /* samples per channel to cut off, at the rate of the decoded sound */
     uint32_t trim_end;
     uint32_t side_data_count;
     void *data;
@@ -303,26 +303,30 @@ typedef struct huitzil_samples {
     uint32_t sample_rate;
     uint32_t channels;
     uint32_t layout;
-    const float *data;   /* frames x channels, interleaved in WAVE order, full scale 1. NULL without frames */
+    const float *data;   /* frames x channels, interleaved in WAVE order, NULL without frames. Full scale is 1,
+                          * and sound from lossy formats can go beyond it */
     uint64_t frames;     /* samples per channel */
     uint64_t cut_start;  /* frames cut off at the front: the first one left is that much later than the packet's pts */
-    uint32_t format_changed; /* rate, channels or layout differ from the packet before */
+    uint32_t format_changed; /* rate, channels or layout differ from the last samples, or for the first
+                              * ones from huitzil_audio_info before them. Always 0 without frames */
     uint64_t reserved[3];
 } huitzil_samples;
 /* A decoder of the host's own, for any format. All callbacks run on the thread that makes the library call.
  * They return HUITZIL_OK, HUITZIL_E_UNSUPPORTED, HUITZIL_E_NOMEM or HUITZIL_E_DATA.
  * open makes a decoder for a track, which lives only for this call and has no language, name or side data.
- * HUITZIL_E_UNSUPPORTED leaves the track to the built-in decoders. It is called again when the settings
- * change in the middle of a film. decode fills in everything in out up to frames except struct_size, and
- * keeps the samples until its next callback. It cuts nothing off. reset is optional and follows a seek.
- * Every decoder from a successful open gets one close. */
+ * Anything but HUITZIL_OK leaves the track to the built-in decoders. While this decoder is in use, open is
+ * called again for new settings in the middle of a film.
+ * decode returns the samples of this packet in the same call: a decoder that hands them out one or more packets
+ * later doesn't fit. Of the packet only data and size are filled in. In out, fill in everything up to frames
+ * except struct_size, rate and channels also without frames. Cut nothing off, and keep the samples until the next callback.
+ * reset is optional and follows a seek. Every decoder from a successful open gets one close. */
 typedef struct huitzil_audio_codec {
     uint32_t struct_size;
     uint32_t flags;      /* HUITZIL_BUILTIN_FIRST: only for what the built-in decoders don't take */
     const char *name;    /* copied */
     void *opaque;
     int32_t (*open)(void *opaque, const huitzil_track *track, void **decoder);
-    int32_t (*decode)(void *decoder, const uint8_t *data, uint64_t size, huitzil_samples *out);
+    int32_t (*decode)(void *decoder, const huitzil_packet *packet, huitzil_samples *out);
     void (*reset)(void *decoder);
     void (*close)(void *decoder);
     uint64_t reserved[3];
@@ -405,15 +409,20 @@ int32_t huitzil_counters(huitzil_handle *, huitzil_stats *);
 /* Returns HUITZIL_OK or HUITZIL_E_INTERNAL for a poisoned handle. */
 int32_t huitzil_state(huitzil_handle *);
 int32_t huitzil_destroy(huitzil_handle *);
-/* A sound decoder belongs to no demuxer handle and can run on another thread. codec may be NULL and is copied.
- * Of the track only codec, fourcc, the time base, sample_rate, channels, the PCM fields and extradata count.
- * HUITZIL_E_UNSUPPORTED: no decoder for this track. */
+/* A sound decoder has its own handle and no link to a demuxer, so it can run on another thread. codec may be NULL
+ * and is copied. Of the track only codec, fourcc, tb_num, tb_den, sample_rate, channels, bits_per_sample, pcm_float,
+ * pcm_big_endian and extradata count. docs/capi.md lists what extradata has to hold.
+ * HUITZIL_E_UNSUPPORTED: no decoder for this track. HUITZIL_E_DATA: its extradata is damaged or missing. */
 int32_t huitzil_audio_open(const huitzil_track *, const huitzil_audio_codec *codec, huitzil_audio **);
 /* The format as the track says it until the first packet, then as it really is. */
 int32_t huitzil_audio_info(huitzil_audio *, huitzil_audio_format *);
-/* Pass on what huitzil_read_packet gave, for this track only: data, size, duration, trim_start, trim_end and
- * HUITZIL_NEW_EXTRADATA side data count. The samples are already cut to size and live until the next call on this
- * decoder. HUITZIL_E_DATA: this packet is damaged. Play silence for its duration and go on with the next one. */
+/* Pass on what huitzil_read_packet gave, for this track only. data, size, duration, trim_start, trim_end and
+ * HUITZIL_NEW_EXTRADATA side data count. If you drop packets, for example on a seek, keep the last
+ * HUITZIL_NEW_EXTRADATA among them and add it to the next packet you decode. On another thread than the demuxer,
+ * copy side data first. huitzil_packet_free is a call on the demuxer handle, so serialize it with the reads.
+ * The samples are already cut to size and live until the next call on this decoder. After an error there are none.
+ * HUITZIL_E_DATA: this packet is damaged. Play silence for its duration less trim_start and go on with the next one.
+ * HUITZIL_E_UNSUPPORTED or HUITZIL_E_NOMEM: no decoder for the new settings. The next packet tries again. */
 int32_t huitzil_audio_decode(huitzil_audio *, const huitzil_packet *, huitzil_samples *);
 /* Call it after every seek. */
 int32_t huitzil_audio_reset(huitzil_audio *);

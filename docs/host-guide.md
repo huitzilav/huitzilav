@@ -351,6 +351,7 @@ Check `huitzil_abi_version() >= 65546`. An ended list with only byte-free unmapp
 Growing lists can still return `HUITZIL_E_NOT_READY`. Use `huitzil_hls_get_info` for the latest target duration in microseconds
 (`target_duration_us`, zero if absent). Before decoding a packet, apply any `HUITZIL_NEW_EXTRADATA` entry to that track.
 It can also restore an earlier configuration after a seek. Copy bytes needed beyond the next read or seek.
+Each change is sent once: if you drop packets without decoding them, keep the last entry among them.
 
 ---
 

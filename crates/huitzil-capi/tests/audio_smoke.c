@@ -52,7 +52,7 @@ static void built_in(void) {
     huitzil_samples s = {.struct_size=sizeof s,.frames=77};
     huitzil_packet p = packet(pcm,sizeof pcm);
     assert(huitzil_audio_decode(a,NULL,&s)==HUITZIL_E_ARG && huitzil_audio_decode(a,&p,NULL)==HUITZIL_E_ARG);
-    assert(s.frames==77);
+    assert(!s.frames && !s.data);
     assert(huitzil_audio_decode(a,&p,&s)==HUITZIL_OK);
     assert(s.frames==2 && s.channels==2 && s.sample_rate==8000 && s.layout==3 && !s.cut_start && !s.format_changed);
     assert(s.data[0]==0.5f && s.data[1]==-1.0f && s.data[2]==0.0f && s.data[3]==0.25f);
@@ -68,27 +68,29 @@ static void built_in(void) {
     p.trim_start = 0; p.trim_end = 1;
     assert(huitzil_audio_decode(a,&p,&s)==HUITZIL_OK && s.frames==1 && !s.cut_start && s.data[0]==0.5f);
     p.data = NULL;
-    assert(huitzil_audio_decode(a,&p,&s)==HUITZIL_E_ARG && s.frames==1);
+    assert(huitzil_audio_decode(a,&p,&s)==HUITZIL_E_ARG && !s.frames && !s.data);
     assert(huitzil_audio_reset(NULL)==HUITZIL_E_ARG && huitzil_audio_info(NULL,&f)==HUITZIL_E_ARG);
     assert(huitzil_audio_destroy(a)==HUITZIL_OK && huitzil_audio_destroy(NULL)==HUITZIL_OK);
 }
 
 /* A decoder of the host's own. Each packet is a command for it. */
-static struct own { int open, closed, resets; uint8_t settings; float out[6]; } own;
+static struct own { int open, closed, resets, short_of_memory; uint8_t settings; float out[6]; } own;
 static int32_t own_open(void *opaque, const huitzil_track *t, void **decoder) {
     struct own *o = opaque;
     assert(o==&own && t->struct_size==sizeof *t && t->sample_rate==8000 && t->tb_den==8000 && !t->language && !t->side_data);
     if (t->codec!=HUITZIL_CODEC_AAC) return HUITZIL_E_UNSUPPORTED;
     assert(t->extradata_size==1);
     o->settings = t->extradata[0];
-    if (o->settings==0xff) return HUITZIL_E_NOMEM;
+    if (o->settings==0xff || o->short_of_memory) { o->short_of_memory = 0; return HUITZIL_E_NOMEM; }
     o->open++;
     *decoder = o;
     return HUITZIL_OK;
 }
-static int32_t own_decode(void *decoder, const uint8_t *data, uint64_t size, huitzil_samples *out) {
+static int32_t own_decode(void *decoder, const huitzil_packet *p, huitzil_samples *out) {
     struct own *o = decoder;
-    assert(size==1 && out->struct_size==sizeof *out);
+    assert(p->struct_size==sizeof *p && p->pts==INT64_MIN && p->duration==INT64_MIN && out->struct_size==sizeof *out);
+    if (!p->size) { assert(!p->data); return HUITZIL_E_DATA; }
+    const uint8_t *data = p->data;
     for (int i=0; i<6; i++) o->out[i] = (float)(i + o->settings);
     out->sample_rate = 48000; out->channels = 3; out->layout = 7; out->data = o->out; out->frames = 2;
     switch (*data) {
@@ -139,16 +141,22 @@ static void host_decoder(void) {
     assert(s.data!=own.out && s.data[0]==13 && s.data[2]==15);
     p.trim_start = 0;
     for (command=1; command<8; command++) {
-        assert(huitzil_audio_decode(a,&p,&s)==(command==7 ? HUITZIL_E_NOMEM : HUITZIL_E_DATA) && s.frames==1);
+        assert(huitzil_audio_decode(a,&p,&s)==(command==7 ? HUITZIL_E_NOMEM : HUITZIL_E_DATA) && !s.frames && !s.data);
     }
     assert(huitzil_audio_decode(a,&p,&s)==HUITZIL_OK && !s.frames && !s.data && !s.format_changed);
+
+    p.size = 0;
+    assert(huitzil_audio_decode(a,&p,&s)==HUITZIL_E_DATA);
+    p.size = 1;
 
     /* New settings in the middle: the old decoder is closed and a new one opened. */
     huitzil_side_data side[2] = {{.struct_size=sizeof *side,.kind=HUITZIL_BLOCK_ADDITIONAL},
                                  {.struct_size=sizeof *side,.kind=HUITZIL_NEW_EXTRADATA,.data=&second,.size=1}};
-    p.side_data = side; p.side_data_count = 2; command = 0;
+    p.side_data = side; p.side_data_count = 2; command = 0; own.short_of_memory = 1;
+    assert(huitzil_audio_decode(a,&p,&s)==HUITZIL_E_NOMEM && own.closed==1);
+    p.side_data = NULL; p.side_data_count = 0; /* the next packet tries again */
     assert(huitzil_audio_decode(a,&p,&s)==HUITZIL_OK && s.frames==2 && s.data[0]==20 && own.open==2 && own.closed==1);
-    p.side_data = NULL;
+    p.side_data_count = 2;
     assert(huitzil_audio_decode(a,&p,&s)==HUITZIL_E_ARG);
     assert(huitzil_audio_reset(a)==HUITZIL_OK && own.resets==1);
     assert(huitzil_audio_destroy(a)==HUITZIL_OK && own.closed==2);

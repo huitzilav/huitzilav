@@ -245,7 +245,7 @@ pub struct AudioCodec {
     pub name: *const c_char,
     pub opaque: Ptr,
     pub open: Option<extern "C" fn(Ptr, *const Track, *mut Ptr) -> i32>,
-    pub decode: Option<extern "C" fn(Ptr, *const u8, u64, *mut Samples) -> i32>,
+    pub decode: Option<extern "C" fn(Ptr, *const Packet, *mut Samples) -> i32>,
     pub reset: Option<extern "C" fn(Ptr)>,
     pub close: Option<extern "C" fn(Ptr)>,
     pub reserved: [u64; 3],

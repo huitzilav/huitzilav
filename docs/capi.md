@@ -73,8 +73,8 @@ The calls for HLS are in [capi-hls.md](capi-hls.md). `huitzil_ass_font_names` is
 | `HUITZIL_E_NO_MEDIA` | An ended HLS list had only runs without a map and without a byte |
 | `HUITZIL_E_INTERNAL` | A caught panic. The handle is now poisoned, and every later call except interrupt and destroy returns this code |
 
-On errors outputs stay unchanged, with two exceptions. `huitzil_read_packet` clears the side data pointer and count, and
-`huitzil_ass_font_names` still reports the size it needs.
+On errors outputs stay unchanged, with three exceptions. `huitzil_read_packet` clears the side data pointer and count, `huitzil_audio_decode` clears
+the samples, and `huitzil_ass_font_names` still reports the size it needs.
 
 ## I/O descriptor
 
@@ -157,7 +157,8 @@ borrowed pointers remain valid until destroy. Use the same single-caller rule as
   unknown), and the byte position `pos` (`UINT64_MAX` if unknown).
 - `flags`: `HUITZIL_KEY` and `HUITZIL_CORRUPT` (resync or continuity gap before this packet). `HUITZIL_DISCARD` is reserved.
 - `data`, `size` and `token`, as described under "Allocator descriptor".
-- `trim_start` and `trim_end` in samples (codec delay, discard padding, Opus pre-skip).
+- `trim_start` and `trim_end` in samples per channel (codec delay, discard padding, Opus pre-skip). They count at the rate of the decoded sound, which can differ from `sample_rate` of the track: for HE-AAC
+  that can be half as high.
 - **Packet side data**: a list of typed entries, valid through packet free until read, seek, resume or destroy: Matroska
   BlockAdditional with its ID and the track's mapping, HDR10+ T.35 payloads, WebVTT settings and identifiers, and
   `HUITZIL_NEW_EXTRADATA` for [HLS decoder updates](capi-hls.md#decoder-configuration).
@@ -234,21 +235,40 @@ The default `audio` feature (since ABI 1.13) adds capability `audio` and decoder
 | `huitzil_audio_reset(a)` | Forgets the packets so far. Call it after every seek |
 | `huitzil_audio_destroy(a)` | Accepts NULL |
 
-- **Independent of the demuxer:** a decoder needs only a `huitzil_track` and its packets, so they can also come from another demuxer. It has no link to a `huitzil_handle`
-  and may run on another thread. Side data of a packet is only valid until the next read on its handle. Copy a `HUITZIL_NEW_EXTRADATA` entry if you decode later.
-- **Samples** are 32-bit floats with full scale 1, interleaved in the channel order of WAVE files. They live until the next call on the decoder.
+- **Independent of the demuxer:** a decoder needs only a `huitzil_track` and its packets, so they can also come from another demuxer.
+- **Samples** are 32-bit floats, interleaved in the channel order of WAVE files. Full scale is 1, and sound from lossy formats can go beyond it: limit it before you convert to integers.
+  They live until the next call on the decoder.
 - **Cuts are done:** `trim_start` and `trim_end` of the packets are already applied. `cut_start` says how many samples per channel are missing at the front, so the first one is that much later than `pts`.
   A packet can have no samples at all.
-- **Damage:** on `HUITZIL_E_DATA` play silence for as long as the packet lasts, and go on with the next one.
-- **Format changes:** `format_changed` is set on the packet that has another sample rate, channel count or speaker mask than the one before.
+- **Damage:** on `HUITZIL_E_DATA` play silence for as long as the packet lasts, less its `trim_start`, and go on with the next one.
+- **Format changes:** `format_changed` comes with the first samples that have another sample rate, channel count or speaker mask than the last ones. For the very first samples the comparison is with
+  what `huitzil_audio_info` said before. If you wait for the first samples before you set up the output, you don't need the flag for that.
+- **New settings:** a `HUITZIL_NEW_EXTRADATA` entry changes the settings from its packet on. The demuxer sends it once. If you drop packets without decoding them, for example what is queued at a
+  seek, keep the last such entry and add it to the next packet you decode. `HUITZIL_E_UNSUPPORTED` and `HUITZIL_E_NOMEM` mean that no decoder could be made for the new settings. The next packet tries again.
+
+**On another thread:** decoding may run on another thread than reading. Then copy side data before you pass the packet on, because it is only valid until the next read. `huitzil_packet_free` is a call
+on the demuxer handle, so it must not run at the same time as a read. With your own allocator there is nothing to give back.
+
+**Settings:** the demuxers of the engine fill in `extradata` as the decoders need it. If your packets come from elsewhere, it has to hold this:
+
+| Format | `extradata` | One packet |
+|---|---|---|
+| Vorbis | The three headers with Xiph lacing, as in Matroska | One audio packet |
+| Opus | `OpusHead` as in Ogg and Matroska, or the content of `dOps` from MP4. Can be missing for one and two channels. The pre-skip in it is not applied: put it into `trim_start` | One packet, also with several streams |
+| FLAC | STREAMINFO, bare, behind the signature or as in `dfLa` | One frame |
+| ALAC | The 24 bytes of `ALACSpecificConfig`, bare or in its atoms | One packet |
+| MP1, MP2, MP3, PCM | Nothing. PCM needs `bits_per_sample`, `pcm_float` and `pcm_big_endian` | One frame, for PCM whole samples for all channels |
 
 ### Your own decoder
 
 `huitzil_audio_codec` connects a decoder of the host, for example the platform's decoder for AAC. The library then does the cuts and the changes of settings for it as well.
 
 - `open` gets the track and returns `HUITZIL_E_UNSUPPORTED` for everything it doesn't want. Those tracks go to the built-in decoders. With `HUITZIL_BUILTIN_FIRST` it is only asked for what they don't take.
-- `decode` gets one packet and points to all its samples. The library copies them. It must return the samples of a packet right away: decoders that hand them out later don't fit yet.
+  For AAC the track has the AudioSpecificConfig in `extradata`. Without it the packets start with ADTS headers.
+- `decode` gets one packet and points to all its samples. The library copies them.
 - `reset`, which is optional, follows a seek. Every successful `open` gets one `close`.
+
+**Not yet:** decoders that hand out the samples of a packet one or more calls later. Many platform decoders do. Their cuts would hit the wrong samples and the end of the film would be missing, so use those directly for now.
 
 ### Licences
 
