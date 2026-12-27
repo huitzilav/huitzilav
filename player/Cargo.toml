@@ -10,7 +10,8 @@ publish = false
 
 [dependencies]
 ab_glyph = "0.2"
-cros-codecs = { version = "0.0.6", features = ["vaapi"] }
+# Release 0.0.6 with one fix, for HEVC slices with more than 32 entry points. See "Picture and sound" in README.md.
+cros-codecs = { git = "https://github.com/huitzilav/cros-codecs", rev = "b1420178a95c925a6e5072a517b1c4359852f334", features = ["vaapi"] }
 glow = "0.17"
 huitzil-audio = { path = "../crates/huitzil-audio" }
 huitzil-audio-adapters = { path = "../crates/huitzil-audio-adapters", features = ["aac"] }

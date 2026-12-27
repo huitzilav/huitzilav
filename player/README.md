@@ -47,10 +47,12 @@ The first video track plays through VA-API on hardware supporting its format
 access to its render node. The window needs OpenGL ES 3 and EGL DMA-BUF import
 with modifiers. Use `--no-picture` for audio alone. This needs no working VA
 driver at runtime. If decoding or importing the picture fails, audio continues.
-Most 4K HEVC films made with x265 have more entry points per slice than the
-published `cros-codecs` 0.0.6 has room for
-([issue 108](https://github.com/chromeos/cros-codecs/issues/108)). They play
-without a picture. After a decode error or panic, the player discards dependent pictures and
+Pictures are decoded with [a copy of `cros-codecs` 0.0.6](https://github.com/huitzilav/cros-codecs)
+that has one fix. The original stops at most 4K HEVC films made with x265, because they
+have more entry points per slice than it has room for
+([issue 108](https://github.com/chromeos/cros-codecs/issues/108)).
+
+After a decode error or panic, the player discards dependent pictures and
 starts a new decoder at the next key frame. Three consecutive failures without
 a decoded picture stop video. A stream that ends before producing a picture
 after an error also fails. The diagnostic distinguishes an unsupported codec
@@ -209,7 +211,9 @@ The short comparison fixtures use FFmpeg's `testsrc2=s=160x96:r=12:d=1`,
 a six-frame GOP and bitexact flags. The encoders are libx264, libx265 (8-bit
 and 10-bit) and libvpx-vp9. To make each reference, decode the stored clip
 with `ffmpeg -i INPUT -pix_fmt nv12 -f rawvideo -` (use `p010le` for Main 10)
-and hash each 23,040-byte or 46,080-byte frame separately. The sync clip
+and hash each 23,040-byte or 46,080-byte frame separately. The rows clip is
+160×576 in HEVC with `-x265-params ctu=16:wpp=1`, which gives each slice 35 entry
+points, and has frames of 138,240 bytes. The sync clip
 uses 5.25 seconds of blue at 1920×1080 and 24 fps with a 48 kHz sine wave,
 encoded as H.264 and FLAC. The gap clip pairs 1.5 seconds of black video at
 160×96 and 12 fps with 48 kHz PCM. The FFmpeg audio filter

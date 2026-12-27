@@ -45,4 +45,7 @@ multiple-versions = "warn"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = [
+    # cros-codecs 0.0.6 with one fix, only for the Linux player. See player/README.md.
+    "https://github.com/huitzilav/cros-codecs",
+]

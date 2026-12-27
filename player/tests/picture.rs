@@ -16,7 +16,7 @@ fn checksums() {
     if !available() {
         return;
     }
-    for name in ["avc", "hevc", "main10", "vp9"] {
+    for name in ["avc", "hevc", "rows", "main10", "vp9"] {
         let file = std::env::temp_dir().join(format!("pictures-{}-{name}", std::process::id()));
         let output = Command::new(env!("CARGO_BIN_EXE_huitzil-player"))
             .args(["--hidden", "--fast", "--pictures"])
