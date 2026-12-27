@@ -6,6 +6,9 @@ use nix::sys::{
 
 #[derive(Default)]
 pub struct Report {
+    pub subtitle_codec: Option<huitzil_core::CodecId>,
+    pub subtitles_shown: u64,
+    pub subtitle_late_ms: f64,
     #[cfg(test)]
     pub submitted: Option<f32>,
     pub skips: Vec<Skip>,
@@ -42,6 +45,7 @@ impl Report {
                 r#"{{"codec":"{}","rate":{},"channels":{},"first_sound_ms":{},"#,
                 r#""wall_seconds":{:.6},"played_seconds":{:.6},"position":{:.6},"underruns":{},"underrun_seconds":{:.6},"#,
                 r#""jumps":{},"damaged_packets":{},"skips":[{}],"queue_bytes":{},"queue_seconds":{:.6},"#,
+                r#""subtitle_codec":{},"subtitles_shown":{},"subtitle_late_ms":{:.3},"#,
                 r#""cpu_seconds":{:.6},"peak_kib":{}, {}}}"#
             ),
             self.codec,
@@ -58,6 +62,10 @@ impl Report {
             skips,
             self.queue_bytes,
             self.queue_seconds,
+            self.subtitle_codec
+                .map_or("null".into(), |codec| format!("\"{codec:?}\"")),
+            self.subtitles_shown,
+            self.subtitle_late_ms,
             cpu,
             memory,
             self.video.json()

@@ -111,6 +111,7 @@ struct Cursor<'a> {
     pending: Option<Packet>,
     skip: usize,
     ended: bool,
+    replay: bool,
 }
 
 enum Step {
@@ -127,6 +128,7 @@ impl<'a> Cursor<'a> {
             pending: None,
             skip: 0,
             ended: false,
+            replay: false,
         }
     }
     fn seek(&mut self, session: &Session, o: &'a Options, time: i64) -> Result<()> {
@@ -181,6 +183,9 @@ impl<'a> Cursor<'a> {
         } else if video && s.video.track.as_ref().is_some_and(|t| t.id == p.track_id) {
             Lane::Picture
         } else {
+            if !self.replay {
+                s.subtitle_packet(&p);
+            }
             return Ok(Step::Progress);
         };
         if self.skip > 0 {
@@ -258,6 +263,7 @@ fn split<'a>(
     if let Some(t) = time {
         replay.seek(session, o, t)?;
     }
+    replay.replay = true;
     replay.lane = hungry.other();
     replay.skip = consumed;
     Ok(replay)
@@ -296,6 +302,8 @@ fn read(session: &Session, o: &Options, limit: usize) -> Result<()> {
     let origin = input.origin();
     let mut s = session.state.lock().unwrap();
     s.origin = origin;
+    s.text_tracks = crate::subtitles::tracks(input.tracks());
+    s.select_subtitle(o.subtitle)?;
     s.tracks = input
         .tracks()
         .iter()

@@ -16,6 +16,8 @@ pub enum Action {
     Skip(f64),
     Track(u32),
     Next,
+    Subtitle(Option<u32>),
+    NextSubtitle,
     Toggle,
     Info,
     Fullscreen,
@@ -29,6 +31,8 @@ pub fn parse(text: &str) -> Result<Vec<Action>> {
         let action = match words.as_slice() {
             [] => continue,
             ["quit"] => Action::Quit,
+            ["subtitle", "off"] => Action::Subtitle(None),
+            ["subtitle", id] => Action::Subtitle(Some(id.parse().map_err(|_| Usage)?)),
             ["track", id] => Action::Track(id.parse().map_err(|_| Usage)?),
             [verb, value] => {
                 let time: f64 = value.parse().map_err(|_| Usage)?;
@@ -110,6 +114,7 @@ impl<'a> Controls<'a> {
             (2, b'D') => Action::Skip(-10.),
             (_, b' ') => Action::Toggle,
             (_, b'f') => Action::Fullscreen,
+            (_, b's') => Action::NextSubtitle,
             (_, b'a') => Action::Next,
             (_, b'i') => Action::Info,
             (_, b'q' | 3) => Action::Quit,
@@ -182,6 +187,7 @@ impl<'a> Controls<'a> {
             });
             s.report.video.last = None;
             s.video.seek();
+            s.cues.clear();
             s.audio_done = false;
             s.decoded = false;
             s.pcm.clear();
@@ -210,6 +216,19 @@ fn apply(s: &mut State, action: Action, target: &mut Option<f64>) -> Result<()> 
         Action::Track(id) => {
             s.track = Some(reader::select(&s.tracks, Some(id))?);
             *target = Some(position);
+        }
+        Action::NextSubtitle | Action::Subtitle(_) => {
+            let id = if let Action::Subtitle(id) = action {
+                id
+            } else {
+                s.text_tracks
+                    .get(s.subtitle.map_or(0, |i| i + 1))
+                    .map(|t| t.id)
+            };
+            s.select_subtitle(id)?;
+            if id.is_some() {
+                *target = Some(position);
+            }
         }
         Action::Next => {
             let Some(current) = s.track.as_ref().map(|t| t.id) else {

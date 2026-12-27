@@ -8,6 +8,7 @@ mod playback;
 mod reader;
 mod render;
 mod report;
+mod subtitles;
 mod timing;
 mod video;
 mod window;
@@ -39,6 +40,7 @@ struct Options {
     input: String,
     headers: Vec<(String, String)>,
     track: Option<u32>,
+    subtitle: Option<u32>,
     hidden: bool,
     fast: bool,
     no_picture: bool,
@@ -61,6 +63,9 @@ fn options() -> Result<Options> {
             "--fast" => o.fast = true,
             "--pictures" => o.pictures = Some(args.next().ok_or(Usage)??),
             "--report" => o.report = true,
+            "--subtitle" => {
+                o.subtitle = Some(args.next().ok_or(Usage)??.parse().map_err(|_| Usage)?)
+            }
             "--track" => o.track = Some(args.next().ok_or(Usage)??.parse().map_err(|_| Usage)?),
             "-H" => {
                 let header = args.next().ok_or(Usage)??;
@@ -91,6 +96,9 @@ struct State {
     decoded: bool,
     pcm: std::collections::VecDeque<(huitzil_audio::AudioFormat, f64, Vec<f32>)>,
     queue: Queue,
+    text_tracks: Vec<huitzil_core::Track>,
+    subtitle: Option<usize>,
+    cues: subtitles::Cues,
     tracks: Vec<huitzil_core::Track>,
     paused: bool,
     generation: u64,
@@ -179,9 +187,9 @@ fn play(o: &Options) -> Result<Report> {
                 Err(e) => session.finish(Err(e)),
                 _ => {}
             }
-            let frame = timing::next(&session, o.fast);
+            let (frame, text) = timing::next(&session, o.fast);
             let wait = frame.is_none();
-            if window.show(frame).is_err() {
+            if window.show(frame, text).is_err() {
                 window.disable(&session)
             }
             if wait {
@@ -211,7 +219,7 @@ fn main() -> ExitCode {
     let (code, message) = match failure {
         Failure::Usage => (
             1,
-            "usage: huitzil-player [--hidden [--fast]] [--no-picture] [--pictures FILE] [--report] [--play SCRIPT] [--track ID] [-H HEADER] INPUT",
+            "usage: huitzil-player [--hidden [--fast]] [--no-picture] [--pictures FILE] [--report] [--play SCRIPT] [--track ID] [--subtitle ID] [-H HEADER] INPUT",
         ),
         Failure::Open => (2, "cannot open input or audio device"),
         Failure::Read => (3, "playback failed"),

@@ -35,6 +35,7 @@ fn action(event: Event) -> Option<Action> {
             _ if repeat => return None,
             Keycode::Space => Toggle,
             Keycode::A => Next,
+            Keycode::S => NextSubtitle,
             Keycode::I => Info,
             Keycode::F => Fullscreen,
             _ => return None,
@@ -99,7 +100,7 @@ impl Window {
             renderer.toggle()
         }
     }
-    pub fn show(&mut self, frame: Option<Frame>) -> Result<()> {
+    pub fn show(&mut self, frame: Option<Frame>, _text: Option<String>) -> Result<()> {
         #[cfg(test)]
         if frame.is_some() {
             tests::after_picture();

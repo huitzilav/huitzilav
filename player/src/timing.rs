@@ -160,7 +160,7 @@ impl State {
     }
 }
 
-pub fn next(session: &Session, fast: bool) -> Option<Frame> {
+pub fn next(session: &Session, fast: bool) -> (Option<Frame>, Option<String>) {
     let mut s = session.state.lock().unwrap();
     let now = Instant::now();
     if !fast {
@@ -174,14 +174,22 @@ pub fn next(session: &Session, fast: bool) -> Option<Frame> {
     } else {
         s.video.device.sample(now, position, played, running)
     };
+    let mut next = None;
     while s.due(clock, fast) {
-        let frame = s.video.frames.pop_front()?;
+        let frame = s.video.frames.pop_front().unwrap();
         session.changed.notify_all();
         if s.record(frame.time, now, session, fast, clock) {
-            return Some(frame);
+            next = Some(frame);
+            break;
         }
     }
-    None
+    let time = if fast || s.paused {
+        s.report.position
+    } else {
+        clock
+    };
+    let text = s.update_subtitles(time);
+    (next, text)
 }
 
 #[cfg(test)]
