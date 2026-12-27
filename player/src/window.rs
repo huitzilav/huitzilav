@@ -100,6 +100,10 @@ impl Window {
         }
     }
     pub fn show(&mut self, frame: Option<Frame>) -> Result<()> {
+        #[cfg(test)]
+        if frame.is_some() {
+            tests::after_picture();
+        }
         if let Some(renderer) = &mut self.renderer
             && (self.redraw || frame.is_some())
         {

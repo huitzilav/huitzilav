@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{Options, controls, play};
-static SDL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static SDL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn first_sample_after_seek() {
