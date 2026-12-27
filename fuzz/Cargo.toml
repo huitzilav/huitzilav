@@ -176,5 +176,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "audio_vorbis"
+path = "fuzz_targets/audio_vorbis.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 overflow-checks = true

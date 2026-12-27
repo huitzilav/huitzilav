@@ -28,6 +28,7 @@ workspace: normal builds never see it.
 | `sup` | PGS subtitle files |
 | `audio` | PCM and FLAC packets, settings changes, cuts and resets |
 | `audio_profile` | `dts_profile`, `truehd_profile`, `eac3_profile` on the input, and `audio_profile` with the codec chosen by the first byte |
+| `audio_vorbis` | The Vorbis decoder of `huitzil-audio`: settings from the input or from a fixture, changed byte by byte, then packets, damaged packets and resets |
 
 A demuxer target opens the input, reads packets, seeks up to four times and reads on, with the
 default `Limits`. It fails on a panic (debug assertions and overflow checks are on), a run over

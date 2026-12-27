@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 container=$repo/crates/huitzil-container/tests/fixtures
 hls=$repo/crates/huitzil-hls/tests/fixtures
 
-for t in audio mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup; do
+for t in audio audio_vorbis mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup; do
     mkdir -p "$FUZZ_DIR/$t/seeds" "$FUZZ_DIR/$t/corpus" "$FUZZ_DIR/$t/artifacts"
 done
 
@@ -261,3 +261,12 @@ printf '\x10\x50\x20\x00\x04\x05\x80\x00\x40\x07\x00\x04\x01\x17\x00\x01\x40\x02
 printf '\x10\x50\x20\x03\xf4\x07\x00\x05\x40\x15\xff\x0b\x00' > "$plan/overlap"
 # The same, where the other request stopped exactly at the end's first byte.
 printf '\x10\x50\x20\x03\xf6\x07\x00\xf6\x00\x00\xd5\x2d\x17\x76\xeb\x07\x0d\x6c\x6c' > "$plan/same_byte"
+
+vorbis=$FUZZ_DIR/audio_vorbis/seeds
+# Each fixture (see fuzz_targets/audio_vorbis.rs): packets as they are, damaged ones, a reset, changed settings.
+for n in 1 2 3 4 5 6 7; do
+    { printf '%b' "\\x0$n"; printf '\x03\x03\x03\x03\x04\x05\x00\x21\x03\x03\x05\x20\x00\x03\x01\x03\x03'; } > "$vorbis/packets$n"
+    { printf '%b' "\\x0$n"; printf '\x03\x03\x00\x80\x00\x01\x03\x03\x03\x00\x80\x00\x01\x00\x20\x01\x10\x03\x03'; } > "$vorbis/settings$n"
+done
+# Settings and a packet from the input.
+printf '\x00\x04\x00\x02\x01\x01\x01\x02\x03\x00\x01\x02' > "$vorbis/own"
