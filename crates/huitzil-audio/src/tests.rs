@@ -68,6 +68,10 @@ impl Decoder for Mock {
         out.extend((0..8).map(|i| i as f32));
         match data[0] {
             0 => Err(Error::Damaged),
+            5 => {
+                out.clear();
+                Ok(AudioFormat::new(8000, 2))
+            }
             1 => Ok(AudioFormat::new(0, 2)),
             2 => Ok(AudioFormat::new(8000, 0)),
             3 => Ok(AudioFormat::new(8000, 3)),
@@ -123,6 +127,19 @@ fn selection_and_cuts() {
     d.decode(&p, &mut out).unwrap();
     d.reset();
     assert_eq!(d.decode(&packet(&[4]), &mut out).unwrap().frames, 4);
+}
+#[test]
+fn a_packet_without_samples_uses_up_its_lead_in() {
+    let mut t = track(CodecId::Aac);
+    t.codec.extradata.push(1);
+    let mut d = Codecs::empty().prefer(Mock("a", 1)).open(&t).unwrap();
+    let mut out = vec![];
+    let mut p = packet(&[5]);
+    p.trim_start_samples = 3;
+    let empty = d.decode(&p, &mut out).unwrap();
+    assert_eq!((empty.frames, empty.cut_start), (0, 0));
+    let next = d.decode(&packet(&[4]), &mut out).unwrap();
+    assert_eq!((next.frames, next.cut_start), (4, 0));
 }
 #[test]
 fn masks() {

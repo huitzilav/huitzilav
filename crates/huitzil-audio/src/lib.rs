@@ -251,6 +251,10 @@ impl AudioDecoder {
         let format_changed = format != self.format;
         self.format = format;
         let count = out.len() / channels;
+        if count == 0 {
+            // VOR-D11. The start that the packet was to lose is what the decoder has left out itself.
+            self.lead = self.lead.saturating_sub(p.trim_start_samples.into());
+        }
         let cut_start = self.lead.min(count as u64) as usize;
         self.lead -= cut_start as u64;
         let frames = (count - cut_start).saturating_sub(p.trim_end_samples as usize);
