@@ -203,6 +203,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                 return Ok(Some((
                     offset,
                     Some(ActiveCluster {
+                        offset: e.cluster_offset,
                         timestamp: e.time_ticks as u64,
                         end_offset: e.end,
                         unknown_run: 0,

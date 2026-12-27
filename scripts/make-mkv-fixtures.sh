@@ -128,6 +128,12 @@ if command -v "$MKVMERGE" >/dev/null 2>&1; then
   "$MKVMERGE" -q -o "$OUT_DIR/mkv_laced_audio.mkv" "$WORK_DIR/tone.ac3" "$WORK_DIR/tone.mp3"
   # Explicit zlib compression on audio track
   "$MKVMERGE" -q -o "$OUT_DIR/mkv_zlib_comp.mkv" --compression 0:zlib "$WORK_DIR/tone.ac3"
+  # HDR10 whose brightness is only in the pictures, not in the header
+  hdr="hdr10=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:max-cll=1000,400"
+  hdr+=":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50)"
+  "$FFMPEG" "${X[@]}" -f lavfi -i testsrc2=size=160x96:rate=12:duration=3 -c:v libx265 -pix_fmt yuv420p10le -crf 38 \
+    -x265-params "log-level=none:info=0:keyint=12:min-keyint=12:$hdr" -f hevc "$WORK_DIR/hdr.hevc"
+  "$MKVMERGE" -q --default-duration 0:12fps -o "$OUT_DIR/hdr_in_picture.mkv" "$WORK_DIR/hdr.hevc"
 fi
 
 # 9. Damaged Matroska: corrupt bytes inside the second Cluster to test resync

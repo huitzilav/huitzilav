@@ -30,6 +30,17 @@ pub(crate) fn fill_config(video: &mut VideoParams, codec: CodecId, record: &[u8]
     }
 }
 
+/// Whether the setup record has the parameters of the stream, not only the packets.
+pub(super) fn has_sps(codec: CodecId, record: &[u8]) -> bool {
+    let mut found = false;
+    if record.first() == Some(&1) {
+        visit(record, codec, |kind, _| {
+            found |= matches!((codec, kind), (CodecId::Hevc, 33) | (CodecId::H264, 7));
+        });
+    }
+    found
+}
+
 pub(super) fn fill_color(video: &mut VideoParams, color: Option<huitzil_core::ColorInfo>) {
     if let Some(src) = color {
         let dst = video.color.get_or_insert(src);

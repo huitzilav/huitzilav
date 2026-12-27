@@ -27,7 +27,8 @@ fuzz_target!(|data: &[u8]| {
     };
     let cfg = FileConfig {
         format,
-        start_us: 0,
+        // Opening in the middle has a path of its own.
+        start_us: 500_000 * i64::from(data.last().is_some_and(|b| b & 1 == 1)),
         subtitle_track: Some(2),
     };
     let p = file_source(Bytes(data.into()), |_| {}, cfg).unwrap();

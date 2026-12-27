@@ -1085,7 +1085,7 @@ pub struct Mp4Demuxer<S, A> {
     allocator: A,
     limits: Limits,
     tracks: Vec<Track>,
-    pending_keyframes: crate::video_stream::PendingKeyframes,
+    pub(crate) pending_keyframes: crate::video_stream::PendingKeyframes,
     track_order: Vec<u32>,
     track_states: HashMap<u32, TrackState>,
     track_queues: Vec<VecDeque<PlannedSample>>,
@@ -1617,6 +1617,13 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         }
 
         Ok(SeekOutcome::Done { landed_us })
+    }
+
+    /// Where the next packet will be read.
+    pub(crate) fn announce_playback(&mut self, len: u64) {
+        let offset = self.min_pending_pos().unwrap_or(self.reader.pos);
+        self.reader
+            .emit_hint(TransportHint::Landing { offset, len });
     }
 
     /// Seeks in a fragmented MP4 using `sidx` (MP4-D21), `mfra` (MP4-D22), or top-level

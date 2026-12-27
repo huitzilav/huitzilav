@@ -354,7 +354,7 @@ impl<S: ByteSource> Opening<S> {
             }
         }
         if let Some(place) = self.cues.landing(goal) {
-            cues::announce_landing(&mut self.reader, place);
+            cues::announce_landing(&mut self.reader, place.range);
             self.cues.keep_rest(&mut self.reader);
         }
         Ok(())

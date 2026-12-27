@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-use huitzil_core::{ByteSource, IoError};
+use huitzil_core::{ByteSource, IoError, TransportHint};
 use huitzil_packet_source::{FileConfig, FileFormat, api, file_source, types::*};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::SeqCst},
+use std::{
+    ops::Range,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::SeqCst},
+    },
 };
 
 const MKV: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_h264_aac.mkv");
@@ -12,6 +15,11 @@ const FRAGMENTS: &[u8] =
     include_bytes!("../../huitzil-container/tests/fixtures/separate_moofs.mp4");
 const MULTI: &[u8] =
     include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_hevc_ac3_flac_vorbis.mkv");
+const TABLE: &[u8] = include_bytes!("../../../test-media/open/avc.mp4");
+const CUES_FRONT: &[u8] =
+    include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_cues_front.mkv");
+const HDR_IN_PICTURE: &[u8] =
+    include_bytes!("../../huitzil-container/tests/fixtures/mkv/hdr_in_picture.mkv");
 const SUB: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_subs_attach.mkv");
 
 #[derive(Default)]
@@ -20,6 +28,10 @@ struct Control {
     fail: AtomicUsize,
     stop: AtomicBool,
     source: AtomicPtr<std::ffi::c_void>,
+    /// The part of the film that hasn't arrived. Reading there fails.
+    missing: Mutex<Range<usize>>,
+    /// Where the demuxer said that it will play.
+    landings: Mutex<Vec<(u64, u64)>>,
 }
 struct Input(Vec<u8>, Arc<Control>, i32, Option<u64>);
 impl ByteSource for Input {
@@ -47,7 +59,16 @@ impl ByteSource for Input {
         if let Some(next) = self.3 {
             assert_eq!(at, next);
         }
-        let bytes = self.0.get(at as usize..).unwrap_or_default();
+        let missing = c.missing.lock().unwrap().clone();
+        if missing.contains(&(at as usize)) {
+            return Err(IoError::Other("has yet to arrive".into()));
+        }
+        let end = if (at as usize) < missing.start {
+            missing.start
+        } else {
+            self.0.len()
+        };
+        let bytes = self.0.get(at as usize..end).unwrap_or_default();
         let n = bytes.len().min(out.len()).min(2048);
         out[..n].copy_from_slice(&bytes[..n]);
         if let Some(next) = &mut self.3 {
@@ -60,6 +81,11 @@ impl ByteSource for Input {
     }
     fn seekable(&self) -> bool {
         self.3.is_none()
+    }
+    fn hint(&mut self, hint: TransportHint) {
+        if let TransportHint::Landing { offset, len } = hint {
+            self.1.landings.lock().unwrap().push((offset, len));
+        }
     }
 }
 struct Session(Ptr, Arc<Control>);
@@ -148,6 +174,20 @@ fn interrupt_each_read() {
             let actual = s.drain();
             assert_eq!(actual.len(), packets.len(), "call {call}");
             assert_eq!(actual, packets);
+        }
+    }
+}
+#[test]
+fn interrupt_each_read_after_opening_in_the_middle() {
+    for data in [MKV, MULTI, TABLE] {
+        let s = Session::new(data, 900_000, 0, 0);
+        s.open().unwrap();
+        let first = s.1.calls.load(SeqCst) + 1;
+        let packets = s.drain();
+        for call in first..=s.1.calls.load(SeqCst) {
+            let s = Session::new(data, 900_000, call, INTERRUPTED);
+            s.open().unwrap();
+            assert_eq!(s.drain(), packets, "call {call}");
         }
     }
 }
@@ -244,6 +284,97 @@ fn middle_and_failed_seek() {
             assert!(s.read().is_ok());
         }
     }
+}
+/// From the second cluster on, except for an index at the end.
+const CLUSTER: [u8; 4] = [0x1f, 0x43, 0xb6, 0x75];
+fn later_clusters(film: &[u8]) -> Range<usize> {
+    let find = |id: [u8; 4], from: usize| {
+        film[from..]
+            .windows(4)
+            .position(|w| w == id)
+            .map(|at| from + at)
+    };
+    let first = find(CLUSTER, 0).unwrap();
+    let second = find(CLUSTER, first + 4).unwrap();
+    second..find([0x1c, 0x53, 0xbb, 0x6b], second).unwrap_or(usize::MAX)
+}
+/// PKS-D21. The app sets up its decoder while the place it resumes at is still on its way.
+#[test]
+fn opening_in_the_middle_reads_nothing_there() {
+    let boxes = TABLE.windows(4).position(|w| w == b"mdat").unwrap();
+    for (film, us, missing) in [
+        (MKV, 1_300_000, later_clusters(MKV)),
+        (CUES_FRONT, 1_300_000, later_clusters(CUES_FRONT)),
+        (MULTI, 900_000, later_clusters(MULTI)),
+        (TABLE, 1_500_000, boxes + 4..usize::MAX),
+    ] {
+        let s = Session::new(film, us, 0, 0);
+        *s.1.missing.lock().unwrap() = missing;
+        let info = s.open().unwrap();
+        *s.1.missing.lock().unwrap() = 0..0;
+        // The same as a skip to this place, which does read there.
+        let skipped = Session::new(film, 0, 0, 0);
+        let zero = skipped.open().unwrap().zero_us;
+        let mut landed = 0;
+        // SAFETY: the session owns a reference, landed is writable.
+        let code = unsafe { ((*api()).seek)(skipped.0, zero + us, 0, &mut landed) };
+        assert_eq!(code, OK);
+        assert_eq!((info.zero_us, info.landed_us), (zero, landed));
+        assert!(landed > zero);
+        assert_eq!(s.drain(), skipped.drain());
+    }
+}
+/// The index says 1.199 s for the keyframe at 0.8 s. All of the sound from there on is delivered.
+#[test]
+fn a_wrong_index_costs_no_sound() {
+    for film in [MKV, MULTI] {
+        let time = film.windows(4).rposition(|w| w == [0xb3, 0x82, 3, 0x20]);
+        let mut film = film.to_vec();
+        film[time.unwrap() + 2..][..2].copy_from_slice(&1199u16.to_be_bytes());
+        let s = Session::new(&film, 1_199_500, 0, 0);
+        let promised = s.open().unwrap().landed_us;
+        let skipped = Session::new(&film, 0, 0, 0);
+        let zero = skipped.open().unwrap().zero_us;
+        let mut landed = 0;
+        // SAFETY: the session owns a reference, landed is writable.
+        let code = unsafe { ((*api()).seek)(skipped.0, zero + 1_199_500, 0, &mut landed) };
+        assert_eq!((code, landed, promised), (OK, 800_000, 1_199_000));
+        assert_eq!(s.drain(), skipped.drain());
+    }
+}
+/// Without this the reader has little to do until the app has set up its decoder.
+#[test]
+fn opening_announces_what_plays_next() {
+    let first = |film: &[u8]| film.windows(4).position(|w| w == CLUSTER).unwrap() as u64;
+    let samples = TABLE.windows(4).position(|w| w == b"mdat").unwrap() as u64 + 4;
+    for (film, us, places) in [
+        (MKV, 0, first(MKV)..first(MKV) + 1),
+        (MULTI, 0, first(MULTI)..first(MULTI) + 1),
+        (MULTI, 900_000, first(MULTI) + 1..u64::MAX),
+        (TABLE, 0, samples..samples + 1),
+        (TABLE, 1_500_000, samples + 1..u64::MAX),
+        (FRAGMENTS, 0, 1..u64::MAX),
+    ] {
+        let s = Session::new(film, us, 0, 0);
+        s.open().unwrap();
+        let landings = s.1.landings.lock().unwrap();
+        let (offset, len) = *landings.last().unwrap();
+        assert!(places.contains(&offset), "{offset}");
+        // Less than the smallest announcement is left.
+        assert_eq!(offset + len, film.len() as u64);
+    }
+}
+/// The brightness is only in the pictures here, as `mkvmerge` leaves it. The first one of the film has it too.
+#[test]
+fn opening_in_the_middle_knows_the_brightness() {
+    let s = Session::new(HDR_IN_PICTURE, 2_100_000, 0, 0);
+    *s.1.missing.lock().unwrap() = later_clusters(HDR_IN_PICTURE);
+    assert_eq!(s.open().unwrap().landed_us, 2_000_000);
+    let mut t = Track::new();
+    // SAFETY: the session and the descriptor live through the call.
+    assert_eq!(unsafe { ((*api()).track)(s.0, 0, &mut t) }, OK);
+    assert_eq!((t.transfer, t.max_cll, t.max_fall), (16, 1000, 400));
+    assert_eq!((t.max_luminance, t.min_luminance), (10_000_000, 50));
 }
 #[test]
 fn source_failures() {

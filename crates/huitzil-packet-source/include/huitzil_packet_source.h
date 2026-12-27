@@ -147,6 +147,10 @@ typedef struct huitzil_pks_packet {
  * check the kind of the sound track you want. If no sound is left, opening
  * returns HUITZIL_PKS_E_UNSUPPORTED.
  * zero_us is the first picture or audible sample, unknown for HLS.
+ * If the index and the header say enough, wait_open doesn't wait for the place
+ * it starts from. landed_us then comes from the index, and connection errors
+ * there come from read. If the index of a file is wrong, the packets begin at
+ * another keyframe close by.
  * list_position_us is landed_us minus zero_us for files. File seeks ignore
  * tolerance and go back to a video keyframe. Interrupt also stops a file seek.
  * Files have no worker or queue. create is HLS only, unsupported without hls.

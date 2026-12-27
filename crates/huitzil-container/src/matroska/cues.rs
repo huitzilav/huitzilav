@@ -46,7 +46,15 @@ pub(super) struct Cues {
 struct Part {
     primary_id: u32,
     times: Range<i64>,
-    place: Range<u64>,
+    place: Place,
+}
+
+/// What a cue says about a landing.
+#[derive(Clone)]
+pub(super) struct Place {
+    /// From where its cluster begins up to where a seek surely reads.
+    pub(super) range: Range<u64>,
+    pub(super) time_ticks: i64,
 }
 
 /// The place in the film that the cues are read for.
@@ -238,8 +246,7 @@ impl Cues {
         }
     }
 
-    /// Where the cluster for the goal begins, and up to where a seek surely reads.
-    pub(super) fn landing(&self, goal: Goal) -> Option<Range<u64>> {
+    pub(super) fn landing(&self, goal: Goal) -> Option<Place> {
         match &self.part {
             Some(part) if !self.loaded => part.has(goal).then(|| part.place.clone()),
             _ => landing(&self.entries, goal),
@@ -254,7 +261,7 @@ impl Part {
 }
 
 /// The last cue at or before the goal, else the first one of the track (MKV-D31).
-fn landing(entries: &[CueEntry], goal: Goal) -> Option<Range<u64>> {
+fn landing(entries: &[CueEntry], goal: Goal) -> Option<Place> {
     let mut best: Option<&CueEntry> = None;
     let mut first: Option<&CueEntry> = None;
     for cue in entries.iter().filter(|c| c.track_number == goal.primary_id) {
@@ -263,11 +270,15 @@ fn landing(entries: &[CueEntry], goal: Goal) -> Option<Range<u64>> {
             best = Some(cue);
         }
     }
-    let start = best.or(first)?.cluster_offset;
+    let cue = best.or(first)?;
+    let start = cue.cluster_offset;
     let most = start.saturating_add(LANDING_WINDOW);
     let next = entries.iter().map(|c| c.cluster_offset);
     let end = next.filter(|&at| at > start).fold(most, u64::min);
-    Some(start..end)
+    Some(Place {
+        range: start..end,
+        time_ticks: cue.time_ticks,
+    })
 }
 
 /// Announces where the film will be read.

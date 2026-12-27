@@ -4,6 +4,7 @@
 #![cfg(feature = "matroska")]
 #![forbid(unsafe_code)]
 
+mod by_index;
 mod film;
 
 use film::*;

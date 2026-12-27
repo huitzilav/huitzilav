@@ -123,6 +123,14 @@ display or content light, check `tracks()` again after reading each AVC or HEVC 
 In C, call `huitzil_track_info` again for that index and check its validity bits. A seek before the first read
 still allows this update. Later keyframes do not trigger another search (MP4-D42, MKV-D46).
 
+### Setting up the decoder while the film loads
+
+An MKV or MP4 can say where playback begins before anything of that place has arrived. Call `first_times()`,
+then `picture_known()`. If it returns true, `tracks()` is complete: call `seek_by_index(t)`, which leaves reading
+at the place to the first packet (MKV-D52), and `announce_playback(len)` with the number of bytes that you need soon.
+If it returns false, call `seek(t)` and read the first keyframe before you set up the decoder.
+The packet interface in C does this on its own (PKS-D21).
+
 ### Sharing a file across threads
 
 Reuse one `HttpClient` across files. Give each file an `Arc::new(SharedReader::new(&client, cfg))`

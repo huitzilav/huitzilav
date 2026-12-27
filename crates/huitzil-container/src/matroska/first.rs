@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+/// How much of the first picture is looked at. What it says comes before the first slice.
+const PICTURE_START: u64 = 16 * 1024;
+
 impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
     /// MKV-D51. Inspect block headers in the first MiB of clusters once.
+    /// Colour and brightness that the headers lack come from the film's first picture (MKV-D53).
     /// An interrupted probe leaves playback and the cached answer untouched.
     pub fn first_times(&mut self) -> Result<crate::FirstTimes, Error> {
         if let Some(t) = &self.first_times {
@@ -45,6 +49,8 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                         && let Some(st) = self.track_states.get(&(id as u32))
                     {
                         let rel = i16::from_be_bytes([b[n], b[n + 1]]);
+                        // A keyframe that isn't laced.
+                        let whole = h.id == ID_SIMPLE_BLOCK && b[n + 2] & 0x86 == 0x80;
                         let pts = timestamp
                             .saturating_add(rel.into())
                             .saturating_sub(st.delay_ticks);
@@ -54,6 +60,13 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                             .checked_div(den)
                             .unwrap_or(0);
                         starts[i] = Some(pts.saturating_add(trim as i64));
+                        let plain = whole && st.encodings.is_empty();
+                        if plain && self.pending_keyframes.wants(&self.tracks[i]) {
+                            let picture = r.peek((next - r.pos()).min(PICTURE_START) as usize)?;
+                            if let Some(start) = picture.get(n + 3..) {
+                                self.pending_keyframes.look(&mut self.tracks[i], start);
+                            }
+                        }
                     }
                 }
                 _ => {}

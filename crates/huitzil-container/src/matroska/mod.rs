@@ -118,9 +118,20 @@ struct ClusterIndexEntry {
 
 #[derive(Debug, Clone, Copy)]
 struct ActiveCluster {
+    offset: u64,
     timestamp: u64,
     end_offset: Option<u64>,
     unknown_run: usize,
+}
+
+/// Where a seek goes, before anything is read there.
+#[derive(Clone, Copy)]
+struct Approach {
+    primary_id: u32,
+    cluster_offset: u64,
+    active: Option<ActiveCluster>,
+    /// The time that the cues give the keyframe in this cluster.
+    keyframe: Option<i64>,
 }
 
 struct Block {
@@ -168,7 +179,7 @@ pub struct MkvDemuxer<S, A> {
     first_times: Option<crate::FirstTimes>,
     pub(crate) ignored: Vec<u32>,
     tracks: Vec<Track>,
-    pending_keyframes: crate::video_stream::PendingKeyframes,
+    pub(crate) pending_keyframes: crate::video_stream::PendingKeyframes,
     track_states: HashMap<u32, TrackState>,
     chapters: Vec<Chapter>,
     attachments: Vec<Attachment>,
@@ -181,6 +192,8 @@ pub struct MkvDemuxer<S, A> {
     eof: bool,
     needs_resync: bool,
     post_seek_min_pts: Option<i64>,
+    /// A landing that the next read still has to reach (MKV-D52).
+    unread: Option<Approach>,
     file_primary: Option<u32>,
     timeline_offset_ticks: i64,
 }
@@ -323,6 +336,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             eof: false,
             needs_resync: false,
             post_seek_min_pts: None,
+            unread: None,
 
             timeline_offset_ticks: 0,
         };
@@ -333,6 +347,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             && let Some(cluster) = first_cluster
         {
             demuxer.current_cluster = Some(ActiveCluster {
+                offset: cluster.header_offset,
                 timestamp: 0,
                 end_offset: cluster.end_offset(),
                 unknown_run: 0,
@@ -409,6 +424,10 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
     }
 
     pub(crate) fn read_bounded(&mut self, budget: usize) -> Result<Option<Packet>, Error> {
+        if let Some(approach) = self.unread {
+            self.land(approach)?;
+            self.unread = None;
+        }
         loop {
             if let Some(q) = self.pending_packets.pop_front() {
                 if let Some(min_pts) = self.post_seek_min_pts
@@ -446,10 +465,51 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
 
     /// Seeks to `target_us` (Decision 5, MKV-D30..MKV-D33).
     pub fn seek(&mut self, target_us: i64) -> Result<SeekOutcome, Error> {
+        self.unread = None;
         if !self.reader.seekable() {
             return Ok(SeekOutcome::NeedsReopen { time_us: target_us });
         }
+        let approach = Approach {
+            keyframe: None,
+            ..self.approach(target_us)?
+        };
+        let landed = self.land(approach)?;
+        Ok(self.done(landed))
+    }
 
+    /// Seeks to `target_us` and leaves reading there to the next packet, if the cues name the
+    /// keyframe (MKV-D52). Otherwise the same as [`Self::seek`].
+    pub fn seek_by_index(&mut self, target_us: i64) -> Result<SeekOutcome, Error> {
+        self.unread = None;
+        if !self.reader.seekable() {
+            return Ok(SeekOutcome::NeedsReopen { time_us: target_us });
+        }
+        let approach = self.approach(target_us)?;
+        let landed = match approach.keyframe {
+            Some(time) => {
+                self.unread = Some(approach);
+                time
+            }
+            None => self.land(approach)?,
+        };
+        Ok(self.done(landed))
+    }
+
+    /// Where the next packet will be read.
+    pub(crate) fn announce_playback(&mut self, len: u64) {
+        let unread = self.unread.map(|a| a.cluster_offset);
+        let start = unread.unwrap_or(self.reader.pos());
+        cues::announce_landing(&mut self.reader, start..start.saturating_add(len));
+    }
+
+    fn done(&self, landed_ticks: i64) -> SeekOutcome {
+        SeekOutcome::Done {
+            landed_us: ticks_to_us(landed_ticks, self.timestamp_scale),
+        }
+    }
+
+    /// Finds the cluster for `target_us` and tells the source about it.
+    fn approach(&mut self, target_us: i64) -> Result<Approach, Error> {
         let primary_id = primary_track(self.tracks.iter())
             .ok_or_else(|| Error::SeekFailed("no tracks".into()))?;
 
@@ -477,10 +537,17 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         let mut active = None;
         // How much of the film there is surely read next.
         let mut landing_len = 0;
+        let mut keyframe = None;
         let cluster_offset = if let Some(place) = self.cues.landing(goal) {
-            let end = self.reader.size().map_or(place.end, |n| place.end.min(n));
-            landing_len = end.saturating_sub(place.start);
-            place.start
+            let (start, end) = (place.range.start, place.range.end);
+            let end = self.reader.size().map_or(end, |n| end.min(n));
+            landing_len = end.saturating_sub(start);
+            let delay = self
+                .track_states
+                .get(&primary_id)
+                .map_or(0, |s| s.delay_ticks);
+            keyframe = Some(place.time_ticks.saturating_sub(delay));
+            start
         } else {
             let saved = self.reader.pos();
             let result = self.bisect_seek(primary_id, target_ticks);
@@ -507,7 +574,22 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             len: landing_len,
         });
         self.cues.keep_rest(&mut self.reader);
+        Ok(Approach {
+            primary_id,
+            cluster_offset,
+            active,
+            keyframe,
+        })
+    }
 
+    /// Reads up to the landing keyframe and returns its time. An interrupted call can be repeated.
+    fn land(&mut self, approach: Approach) -> Result<i64, Error> {
+        let Approach {
+            primary_id,
+            cluster_offset,
+            active,
+            keyframe,
+        } = approach;
         // 3. Reset state and seek to cluster_offset.
         let at_start = cluster_offset == self.first_cluster_offset;
         self.reader.seek_to(cluster_offset);
@@ -536,9 +618,14 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                 }
                 if q.track_id == primary_id && q.keyframe {
                     let pts = q.pts.unwrap_or(0);
-                    landed_pts = Some(pts);
-                    self.pending_packets.push_front(q);
-                    break;
+                    if keyframe.is_none_or(|time| pts == time) {
+                        landed_pts = Some(pts);
+                        self.pending_packets.push_front(q);
+                        break;
+                    }
+                    if keyframe.is_some_and(|time| pts > time) {
+                        break;
+                    }
                 }
                 if at_start && q.track_id != primary_id {
                     others_ahead.push_back(q);
@@ -553,6 +640,10 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             if !self.pump_one_element()? {
                 break;
             }
+            let elsewhere = |c: ActiveCluster| c.offset != cluster_offset;
+            if keyframe.is_some() && self.current_cluster.is_some_and(elsewhere) {
+                break;
+            }
             if first_cluster_ts.is_none()
                 && let Some(cl) = self.current_cluster
                 && cl.timestamp > 0
@@ -560,6 +651,19 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                 first_cluster_ts =
                     Some((cl.timestamp as i64).saturating_add(self.timeline_offset_ticks));
             }
+        }
+
+        if landed_pts.is_none() && keyframe.is_some() {
+            // The cues are wrong. What is there still plays, as after any other seek.
+            self.diagnostics.push(Diagnostic {
+                rule: "MKV-D52",
+                offset: cluster_offset,
+                track: Some(primary_id),
+            });
+            return self.land(Approach {
+                keyframe: None,
+                ..approach
+            });
         }
 
         let landed_ticks = if let Some(pts) = landed_pts {
@@ -579,8 +683,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             first_cluster_ts.or(first_pkt_pts).unwrap_or(0)
         };
         self.post_seek_min_pts = (!at_start).then_some(landed_ticks);
-        let landed_us = ticks_to_us(landed_ticks, self.timestamp_scale);
-        Ok(SeekOutcome::Done { landed_us })
+        Ok(landed_ticks)
     }
 
     /// Read-ahead at the last place would be in the way of cues that have yet to come.
@@ -619,6 +722,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         self.eof = false;
         self.needs_resync = false;
         self.post_seek_min_pts = None;
+        self.unread = None;
         for st in self.track_states.values_mut() {
             st.reset_after_seek(true);
         }
@@ -843,6 +947,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                         });
                     }
                     self.current_cluster = Some(ActiveCluster {
+                        offset: hdr.header_offset,
                         timestamp: 0,
                         end_offset: hdr.end_offset(),
                         unknown_run: 0,

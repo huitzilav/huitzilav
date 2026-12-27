@@ -1040,6 +1040,7 @@ fn stress_800_corrupted_and_truncated() {
         "mkv_subs_attach.mkv",
         "mkv_laced_audio.mkv",
         "mkv_zlib_comp.mkv",
+        "hdr_in_picture.mkv",
         "mkv_damaged.mkv",
     ];
     let loaded: Vec<Vec<u8>> = fixtures
@@ -2083,6 +2084,43 @@ fn keyframe_hdr_blocks() {
         let v = d.tracks()[0].codec.video.as_ref().unwrap();
         assert_eq!(v.content_light.unwrap().max_cll, 42);
         assert_eq!(v.mastering_display.unwrap().white_point_xy, (257, 257));
+    }
+}
+
+/// MKV-D53. `mkvmerge` leaves the brightness of an HDR film in the pictures.
+#[test]
+fn what_the_first_picture_says() {
+    use huitzil_container::any::AnyDemuxer;
+    let film = include_bytes!("fixtures/mkv/hdr_in_picture.mkv").to_vec();
+    let find = |bytes: &[u8]| film.windows(bytes.len()).position(|w| w == bytes).unwrap();
+    // A message of another kind, a first picture that isn't a keyframe.
+    let (mut silent, mut middle) = (film.clone(), film.clone());
+    for head in [[78, 1, 137, 24], [78, 1, 144, 4]] {
+        silent[find(&head) + 2] = 200;
+    }
+    let flags = find(&[0x1f, 0x43, 0xb6, 0x75]) + 4;
+    let flags = flags
+        + film[flags..]
+            .windows(4)
+            .position(|w| w == [0x81, 0, 0, 0x80])
+            .unwrap()
+        + 3;
+    middle[flags] = 0;
+    let sdr = include_bytes!("fixtures/mkv/mkv_h264_aac.mkv").to_vec();
+    for (film, at_open, known, light) in [
+        (sdr, true, true, None),
+        (film.clone(), false, true, Some(1000)),
+        (silent, false, true, None),
+        (middle, false, false, None),
+    ] {
+        let source = SliceSource::new(film, true);
+        let mut d = AnyDemuxer::open("mkv", source, HeapAllocator, Limits::default()).unwrap();
+        assert_eq!(d.picture_known(), at_open);
+        d.first_times().unwrap();
+        assert_eq!(d.picture_known(), known);
+        let video = d.tracks()[0].codec.video.clone().unwrap();
+        assert_eq!(video.content_light.map(|l| l.max_cll), light);
+        assert_eq!(video.mastering_display.is_some(), light.is_some());
     }
 }
 

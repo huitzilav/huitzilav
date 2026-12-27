@@ -156,6 +156,41 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
             _ => Err(Error::Unsupported("first times".into())),
         }
     }
+    /// Whether tracks() says all about the pictures that the first keyframe could add,
+    /// such as the brightness of an HDR film. For MKV call it after first_times().
+    pub fn picture_known(&self) -> bool {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => d.pending_keyframes.known(d.tracks()),
+            #[cfg(feature = "isobmff")]
+            Self::Mp4(d) => d.pending_keyframes.known(d.tracks()),
+            _ => false,
+        }
+    }
+    /// Like seek(), but where the index of an MKV names the keyframe, reading there is
+    /// left to the next packet. `landed_us` is then the time in the index. If that is
+    /// wrong, the packets begin where seek() would have landed.
+    pub fn seek_by_index(&mut self, time_us: i64) -> Result<SeekOutcome, Error> {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => Ok(d.seek_by_index(time_us)?),
+            _ => self.seek(time_us),
+        }
+    }
+    /// Tells the source of an MKV or MP4 that playback goes on from here and soon needs `len`
+    /// bytes. They can load while nobody reads.
+    pub fn announce_playback(&mut self, len: u64) {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => d.announce_playback(len),
+            #[cfg(feature = "isobmff")]
+            Self::Mp4(d) => d.announce_playback(len),
+            _ => {}
+        }
+    }
     /// For MKV and MP4 only. Return None at EOF or if the next payload
     /// exceeds the remaining budget. An oversized packet stays available.
     pub fn read_bounded(&mut self, _budget: usize) -> Result<Option<Packet>, Error> {

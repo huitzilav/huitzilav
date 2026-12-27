@@ -57,34 +57,39 @@ pub(super) fn prefix(video: &mut VideoParams, hevc: bool, nal: &[u8]) {
 }
 
 /// HLS-D30, MP4-D42, MKV-D46. Inspect only NALs before the first slice.
+/// Returns whether nothing is left to learn from this keyframe, of which `packet` may be only the beginning.
 #[cfg(any(feature = "isobmff", feature = "matroska"))]
-pub fn fill_keyframe_hdr(codec: &mut huitzil_core::CodecConfig, mut packet: &[u8]) {
+pub fn fill_keyframe_hdr(codec: &mut huitzil_core::CodecConfig, mut packet: &[u8]) -> bool {
     use huitzil_core::{CodecId, NalFormat};
     let hevc = match codec.codec {
         CodecId::Hevc => true,
         CodecId::H264 => false,
-        _ => return,
+        _ => return false,
     };
     let (Some(video), Some(NalFormat::LengthPrefixed(n @ 1..=4))) =
         (&mut codec.video, codec.nal_format)
     else {
-        return;
+        return false;
     };
     let mut need_sps = video
         .color
         .is_none_or(|c| c.full_range.is_none() || [c.primaries, c.transfer, c.matrix].contains(&2));
     while need_sps || video.content_light.is_none() || video.mastering_display.is_none() {
         let Some((size, rest)) = packet.split_at_checked(n.into()) else {
-            return;
+            return false;
         };
         let len = size.iter().fold(0usize, |v, &b| (v << 8) | usize::from(b));
-        let Some((nal, rest)) = rest.split_at_checked(len) else {
-            return;
+        let Some(&h) = rest.first().filter(|_| len > 0) else {
+            return false;
         };
-        let Some(&h) = nal.first() else { return };
         let kind = if hevc { h >> 1 & 63 } else { h & 31 };
+        if matches!((hevc, kind), (true, 0..=31) | (false, 1..=5 | 19..=21)) {
+            return true;
+        }
+        let Some((nal, rest)) = rest.split_at_checked(len) else {
+            return false;
+        };
         match (hevc, kind) {
-            (true, 0..=31) | (false, 1..=5 | 19..=21) => return,
             (true, 33) | (false, 7) if need_sps => {
                 fill_sps_color(video, hevc, nal);
                 need_sps = false;
@@ -94,6 +99,7 @@ pub fn fill_keyframe_hdr(codec: &mut huitzil_core::CodecConfig, mut packet: &[u8
         }
         packet = rest;
     }
+    true
 }
 
 fn rbsp_bytes(raw: &[u8]) -> impl Iterator<Item = u8> {
@@ -122,16 +128,34 @@ fn fill_sps_color(video: &mut VideoParams, hevc: bool, nal: &[u8]) {
     }
 }
 
+/// Whether a keyframe may tell the app something about the picture that `codec` doesn't.
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+fn lacks_details(codec: &huitzil_core::CodecConfig) -> bool {
+    /// SMPTE ST 2084, whose films say how bright they are.
+    const PQ: u16 = 16;
+    let Some(video) = &codec.video else {
+        return true;
+    };
+    let pq = video.color.is_some_and(|c| c.transfer == PQ);
+    let bright = video.mastering_display.is_some() && video.content_light.is_some();
+    !super::config::has_sps(codec.codec, &codec.extradata) || pq && !bright
+}
+
 // Keep this independent of the cursors that seek and resume replace.
 #[cfg(any(feature = "isobmff", feature = "matroska"))]
-pub(crate) struct PendingKeyframes(Vec<(u32, usize)>);
+pub(crate) struct PendingKeyframes {
+    pending: Vec<(u32, usize)>,
+    /// Tracks whose first picture in the film was looked at and says nothing more.
+    looked: Vec<u32>,
+}
 
 #[cfg(any(feature = "isobmff", feature = "matroska"))]
 impl PendingKeyframes {
     pub(crate) fn new(tracks: &[huitzil_core::Track]) -> Self {
         use huitzil_core::{CodecId, NalFormat, TrackKind};
-        Self(
-            tracks
+        Self {
+            looked: Vec::new(),
+            pending: tracks
                 .iter()
                 .enumerate()
                 .filter(|(_, t)| {
@@ -141,7 +165,28 @@ impl PendingKeyframes {
                 })
                 .map(|(index, t)| (t.id, index))
                 .collect(),
-        )
+        }
+    }
+
+    /// Whether the headers and the film's first picture say all that a keyframe could.
+    pub(crate) fn known(&self, tracks: &[huitzil_core::Track]) -> bool {
+        tracks
+            .iter()
+            .filter(|t| t.kind == huitzil_core::TrackKind::Video)
+            .all(|t| self.looked.contains(&t.id) || !lacks_details(&t.codec))
+    }
+
+    #[cfg(feature = "matroska")]
+    pub(crate) fn wants(&self, track: &huitzil_core::Track) -> bool {
+        self.pending.iter().any(|&(id, _)| id == track.id) && lacks_details(&track.codec)
+    }
+
+    /// `start` is the beginning of the first picture in the film.
+    #[cfg(feature = "matroska")]
+    pub(crate) fn look(&mut self, track: &mut huitzil_core::Track, start: &[u8]) {
+        if fill_keyframe_hdr(&mut track.codec, start) {
+            self.looked.push(track.id);
+        }
     }
 
     pub(crate) fn observe(
@@ -150,9 +195,12 @@ impl PendingKeyframes {
         packet: &huitzil_core::Packet,
     ) {
         if packet.keyframe
-            && let Some(pos) = self.0.iter().position(|&(id, _)| id == packet.track_id)
+            && let Some(pos) = self
+                .pending
+                .iter()
+                .position(|&(id, _)| id == packet.track_id)
         {
-            let (_, index) = self.0.swap_remove(pos);
+            let (_, index) = self.pending.swap_remove(pos);
             fill_keyframe_hdr(&mut tracks[index].codec, packet.data.as_slice());
         }
     }

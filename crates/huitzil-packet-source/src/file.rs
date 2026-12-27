@@ -217,6 +217,7 @@ impl<S: ByteSource> File<S> {
         options.start_time_us = Some(cfg.start_us);
         options.preserve_file_packets = true;
         let source = self.input.lock().unwrap().take().ok_or(INTERNAL)?;
+        let size = source.size().unwrap_or(0);
         let mut d = AnyDemuxer::open_with(
             if mp4 { "mp4" } else { "mkv" },
             source,
@@ -245,10 +246,13 @@ impl<S: ByteSource> File<S> {
             damage: 0,
             failed: None,
         };
-        let landed = if cfg.start_us > 0 {
-            p.seek(zero.saturating_add(cfg.start_us))?
-        } else {
-            zero
+        // PKS-D21. Only the first packets need the place then, and the app can set up its decoder meanwhile.
+        let known = p.demux.picture_known();
+        let start = zero.saturating_add(cfg.start_us);
+        let landed = match cfg.start_us {
+            0 => zero,
+            _ if known => p.land(|d| d.seek_by_index(start))?,
+            _ => p.seek(start)?,
         };
         let mut tracks =
             file_tracks::describe_all(p.demux.tracks(), &times.starts, cfg.subtitle_track, mp4)?;
@@ -272,7 +276,11 @@ impl<S: ByteSource> File<S> {
                 .map(|(t, _)| t.id)
                 .collect(),
         );
-        p.prime(&mut tracks)?;
+        if known {
+            p.demux.announce_playback(first_second(size, duration_us));
+        } else {
+            p.prime(&mut tracks)?;
+        }
         let info = Info {
             track_count: tracks.len() as _,
             container: if mp4 { 3 } else { 2 },
@@ -287,13 +295,24 @@ impl<S: ByteSource> File<S> {
         Ok(info)
     }
 }
+/// About how much of a file plays in a second. A large first picture fits in as well.
+fn first_second(size: u64, duration_us: i64) -> u64 {
+    let seconds = duration_us.max(1) as f64 / 1e6;
+    ((size as f64 / seconds) as u64).clamp(512 << 10, 8 << 20)
+}
 impl<S: ByteSource> Playback<S> {
     fn seek(&mut self, t: i64) -> Result<i64, i32> {
+        self.land(|d| d.seek(t))
+    }
+    fn land(
+        &mut self,
+        seek: impl FnOnce(&mut AnyDemuxer<S, Aligned>) -> Result<SeekOutcome, Error>,
+    ) -> Result<i64, i32> {
         self.prefix.clear();
         self.side.clear();
         self.damage = 0;
         self.delivered = false;
-        match self.demux.seek(t).map_err(error)? {
+        match seek(&mut self.demux).map_err(error)? {
             SeekOutcome::Done { landed_us } => {
                 self.floor = Some(landed_us);
                 Ok(landed_us)
@@ -349,6 +368,13 @@ impl<S: ByteSource> Playback<S> {
             let m = &tracks[i];
             if m.fields.flags != 0 {
                 continue;
+            }
+            if m.fields.kind == 1
+                && s.keyframe
+                && let (Some(floor), Some(pts)) = (&mut self.floor, s.pts)
+            {
+                // A wrong index promised a later one.
+                *floor = m.us(pts).min(*floor);
             }
             if m.fields.kind == 2
                 && let (Some(floor), Some(pts)) = (self.floor, s.pts)
