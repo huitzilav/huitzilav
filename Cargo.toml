@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/huitzil-core",
+    "crates/huitzil-audio",
     "crates/huitzil-capi",
     "crates/huitzil-packet-source",
     "crates/huitzil-container",
