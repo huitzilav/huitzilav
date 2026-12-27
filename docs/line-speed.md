@@ -118,7 +118,9 @@ line is simply full, more connections only compete with each other and with the 
 speed alone doesn't show the difference, since a server that limits each connection is just as steady. The time of a small request on a connection that rests does:
 
 - On HTTP/1.1 one byte, the last one the reader got, because the server has just read that. On HTTP/2 a ping.
-- It takes over 1.5 times as long as when nothing is under way: it waits in the same queue as the film. The line is full, no trial. Ask again after 2 s, then 4, up to 15 s.
+- It takes over 1.25 times as long as when nothing is under way, and at least 5 ms longer (on a round trip below 10 ms, 1.5 times as long): it waits in the same queue as the film. The line is
+  full, no trial. Ask again after 2 s, then 4, up to 15 s.
+  - The limit was 1.5 times until 2026-12-27. But the queue can be short on a full line, see [the numbers](#a-line-that-is-hardly-faster-than-the-film).
 - It is as quick as ever: packets get lost, or each connection is limited. The trial starts.
 - No answer for a second and eight round trips, or no connection that rests: the trial starts without knowing. With three in use nothing rests, so before eight are tried it is one second as
   above, or two if the last six round trips or two stretches brought about the same, and five after a trial has failed.
@@ -491,6 +493,30 @@ load 460 MB as fast as the line allows, three runs each.
   0.001 to 0.002 cores by the time of the reading thread. That is too little to see in a test, so there is none.
 - The skips came after a minute of quiet playback. 1 MiB came sooner in each of the three runs: 174 instead of 205 ms, 188 instead of 201 and 189 instead of 236. The slowest took 0.5 s with both.
 - No stalls, retries or new connections with either version. Over HTTP/3 other rules apply to pauses: 0.0310 cores before and 0.0329 now.
+
+### A line that is hardly faster than the film
+
+2026-12-27, a film with 7.2 Mbit/s over 50 ms and 14.5 Mbit/s, nginx, HTTP/1.1. Half of the MP4 runs ended with 12 to 27 connections, and their skips took up to 2.5 instead of 1.1 s.
+
+- About one second after the start the reader asks whether the line is full. The connection has left its quick start early by then and gains one packet per round trip, so its queue is still short. The
+  answer took 72 instead of 51 ms, 1.43 times as long, and that counted as "not full".
+- Three connections then brought 1.3 times as much, because three windows of the server grow faster than one. The film still lived from hand to mouth, so eight followed.
+- How long the answer took, compared with an idle line: 1.00 to 1.03 times with 1 % loss or a limit for each connection (9 questions), 1.35 to 2.77 times on full lines (78 questions). The limit
+  of 1.25 lies between them.
+
+Before and now, MP4 with three skips, kernel TCP over the line of `testing/servers`:
+
+| | Before (12 runs) | Now (16 runs) |
+|---|---|---|
+| Connections | 3 in three runs, 12 to 27 in nine | 3 in 15 runs, 4 in one |
+| Runs in which the sound ran dry | 7 | 0 |
+| Slowest skip | 2,472 ms | 1,394 ms |
+| Median of all skips | 1,304 ms | 1,076 ms |
+
+- **That line is stricter than a real one.** Requests wait in the same queue as the film, so two of them often reach the server together and the line is idle in between: one connection brings 10
+  of 14.5 Mbit/s there. With a queue for each direction the same reader reaches 97 to 100 % of `curl` with 11, 14 and 20 Mbit/s and 10, 50 and 130 ms. One of 34 such readings opened 14
+  connections and reached 92 %, for a reason that is not known.
+- A smallest window of 256 instead of 128 KiB was tried and dropped: no gain for skips, and one of four runs opened 26 connections.
 
 ## What the real line taught
 
