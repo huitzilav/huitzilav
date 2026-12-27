@@ -7,6 +7,7 @@ mod output;
 mod playback;
 mod reader;
 mod report;
+mod timing;
 mod video;
 
 use huitzil_core::CodecId;
@@ -36,6 +37,7 @@ struct Options {
     track: Option<u32>,
     hidden: bool,
     fast: bool,
+    no_picture: bool,
     pictures: Option<String>,
     report: bool,
     script: Option<Vec<controls::Action>>,
@@ -51,6 +53,7 @@ fn options() -> Result<Options> {
         match arg?.as_str() {
             "--play" => o.script = Some(controls::parse(&args.next().ok_or(Usage)??)?),
             "--hidden" => o.hidden = true,
+            "--no-picture" => o.no_picture = true,
             "--fast" => o.fast = true,
             "--pictures" => o.pictures = Some(args.next().ok_or(Usage)??),
             "--report" => o.report = true,
@@ -67,7 +70,7 @@ fn options() -> Result<Options> {
             _ => return Err(Usage),
         }
     }
-    if (o.pictures.is_some() && !o.fast)
+    if (o.pictures.is_some() && (!o.fast || o.no_picture))
         || o.input.is_empty()
         || (o.fast && (!o.hidden || o.script.is_some()))
     {
@@ -78,6 +81,9 @@ fn options() -> Result<Options> {
 
 #[derive(Default)]
 struct State {
+    opened: bool,
+    video: timing::Video,
+    audio_done: bool,
     queue: Queue,
     tracks: Vec<huitzil_core::Track>,
     paused: bool,
@@ -124,8 +130,31 @@ fn play(o: &Options) -> Result<Report> {
                 session.finish(Err(e))
             }
         });
-        let decode = scope.spawn(|| session.finish(playback::run(&session, o)));
-        while !decode.is_finished() {
+        let audio = scope.spawn(|| {
+            if let Err(e) = playback::run(&session, o) {
+                session.finish(Err(e))
+            }
+        });
+        let picture = scope.spawn(|| video::run(&session, o));
+        loop {
+            let state = session.state.lock().unwrap();
+            if state.done.is_some() {
+                break;
+            }
+            if state.opened && state.audio_finished() && state.video.finished() {
+                drop(state);
+                session.finish(Ok(()));
+                break;
+            }
+            if read.is_finished()
+                || (audio.is_finished() && state.track.is_some())
+                || (picture.is_finished() && state.video.track.is_some())
+            {
+                drop(state);
+                session.finish(Err(Failure::Read));
+                break;
+            }
+            drop(state);
             if stop.load(Ordering::Relaxed) {
                 session.finish(Ok(()));
                 break;
@@ -135,12 +164,16 @@ fn play(o: &Options) -> Result<Report> {
                 Err(e) => session.finish(Err(e)),
                 _ => {}
             }
-            if read.is_finished() && !session.state.lock().unwrap().eof {
-                session.finish(Err(Failure::Open));
+            if timing::next(&session, o.fast).is_none() {
+                let state = session.state.lock().unwrap();
+                drop(
+                    session
+                        .changed
+                        .wait_timeout(state, Duration::from_millis(2))
+                        .unwrap(),
+                );
             }
-            std::thread::sleep(Duration::from_millis(3));
         }
-        session.finish(Err(Failure::Read));
     });
     let s = session.state.into_inner().unwrap();
     if o.report {
@@ -150,20 +183,14 @@ fn play(o: &Options) -> Result<Report> {
 }
 
 fn main() -> ExitCode {
-    let failure = match options().and_then(|o| {
-        if let Some(path) = &o.pictures {
-            video::guarded(|| video::dump(&o, path))
-        } else {
-            play(&o).map(|_| ())
-        }
-    }) {
+    let failure = match options().and_then(|o| play(&o)) {
         Ok(_) => return ExitCode::SUCCESS,
         Err(e) => e,
     };
     let (code, message) = match failure {
         Failure::Usage => (
             1,
-            "usage: huitzil-player [--hidden [--fast]] [--report] [--play SCRIPT] [--track ID] [-H HEADER] INPUT",
+            "usage: huitzil-player [--hidden [--fast]] [--no-picture] [--pictures FILE] [--report] [--play SCRIPT] [--track ID] [-H HEADER] INPUT",
         ),
         Failure::Open => (2, "cannot open input or audio device"),
         Failure::Read => (3, "playback failed"),
@@ -171,7 +198,7 @@ fn main() -> ExitCode {
             if let Some(id) = codec {
                 eprintln!("unsupported codec {id:?}")
             }
-            (4, "no decodable audio track")
+            (4, "no playable track")
         }
     };
     eprintln!("{message}");

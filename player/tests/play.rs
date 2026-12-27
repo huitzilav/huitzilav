@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 fn player() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_huitzil-player"));
-    cmd.args(["--hidden", "--report"]);
+    cmd.args(["--hidden", "--report", "--no-picture"]);
     cmd
 }
 

@@ -21,6 +21,7 @@ struct Sound<'a> {
     target: Option<f64>,
     origin: f64,
     last_frames: usize,
+    sync_video: bool,
 }
 
 impl Sound<'_> {
@@ -32,7 +33,11 @@ impl Sound<'_> {
                 return Ok(false);
             }
             self.output.pause(state.paused)?;
-            if !state.paused && queued <= limit {
+            let waiting = self.sync_video
+                && !state.video.finished()
+                && !state.video.shown
+                && state.video.frames.is_empty();
+            if !waiting && !state.paused && queued <= limit {
                 return Ok(true);
             }
             state = self.session.changed.wait_timeout(state, POLL).unwrap().0;
@@ -60,12 +65,10 @@ impl Sound<'_> {
             let time = start + (i * block / channels) as f64 / f64::from(format.sample_rate);
             self.output
                 .put(self.session, &mut state.report, time, chunk)?;
-            if let Some(asked) = state.requested.take() {
-                let target = state.target;
-                state
-                    .report
-                    .skips
-                    .push((target, time, asked.elapsed().as_secs_f64() * 1000.));
+            if state.requested.take().is_some()
+                && let Some(skip) = state.report.skips.last_mut()
+            {
+                skip.sound = Some((time, skip.elapsed()));
             }
         }
         Ok(())
@@ -121,6 +124,25 @@ impl Sound<'_> {
             (Some(expected), _) => expected,
             (None, t) => t.unwrap_or_default(),
         };
+        if self.sync_video {
+            let mut from = self
+                .next
+                .unwrap_or_default()
+                .max(self.target.unwrap_or_default());
+            if start - from > 0.001 {
+                let silence = vec![0.; (format.sample_rate as usize / 20).max(1) * channels];
+                let mut remaining = ((start - from) * rate).round() as usize;
+                while remaining > 0 {
+                    if !self.ready(0.2)? {
+                        return Ok(());
+                    }
+                    let frames = remaining.min(silence.len() / channels);
+                    self.submit(format, from, &silence[..frames * channels])?;
+                    remaining -= frames;
+                    from += frames as f64 / rate;
+                }
+            }
+        }
         self.last_frames = pcm.len() / channels;
         self.next = Some(start + self.last_frames as f64 / rate);
         let mut skip = 0;
@@ -138,12 +160,13 @@ impl Sound<'_> {
 
 pub fn run(session: &Session, options: &Options) -> Result<()> {
     let mut s = session.state.lock().unwrap();
-    while s.track.is_none() && s.done.is_none() {
+    while !s.opened && s.done.is_none() {
         s = session.changed.wait(s).unwrap()
     }
     let Some(mut track) = s.track.clone() else {
         return Ok(());
     };
+    let sync_video = s.video.track.is_some();
     s.report.codec = codec_name(&track);
     drop(s);
     let mut decoder = codecs()
@@ -176,6 +199,7 @@ pub fn run(session: &Session, options: &Options) -> Result<()> {
         target: None,
         origin: 0.,
         last_frames: 0,
+        sync_video,
     };
     let mut pcm = vec![];
     loop {
@@ -199,7 +223,7 @@ pub fn run(session: &Session, options: &Options) -> Result<()> {
             decoder.reset();
         }
         sound.output.pause(state.paused)?;
-        if state.paused {
+        if state.paused || state.audio_done {
             sound.output.end_dry(&mut state.report);
             drop(session.changed.wait(state).unwrap());
             continue;
@@ -215,8 +239,9 @@ pub fn run(session: &Session, options: &Options) -> Result<()> {
             if sound.ready(0.)? {
                 let mut state = session.state.lock().unwrap();
                 if state.generation == sound.generation {
-                    state.done = Some(Ok(()));
-                    return Ok(());
+                    state.audio_done = true;
+                    state.requested = None;
+                    session.changed.notify_all();
                 }
             }
         } else {

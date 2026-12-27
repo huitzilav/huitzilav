@@ -129,12 +129,14 @@ impl<'a> Controls<'a> {
                 if matches!(action, Action::Quit) {
                     return Ok(true);
                 }
-                if s.track.is_some() {
+                if s.opened {
                     apply(&mut s, action, &mut target)?;
                 }
             }
         }
-        if s.report.first_ms.is_some() && !self.script.is_empty() {
+        if (s.report.first_ms.is_some() || s.report.video.first_ms.is_some())
+            && !self.script.is_empty()
+        {
             if self.until.is_some_and(|end| Instant::now() < end) {
                 return Ok(false);
             }
@@ -159,7 +161,19 @@ impl<'a> Controls<'a> {
             session.interrupt.interrupt();
             s.generation += 1;
             s.target = time;
-            s.requested = Some(Instant::now());
+            let start = Instant::now();
+            s.requested = Some(start);
+            s.report.skips.push(crate::report::Skip {
+                asked: time,
+                start,
+                sound: None,
+                picture_time: None,
+                picture_ms: None,
+            });
+            s.report.video.last = None;
+            s.video.seek();
+            s.audio_done = false;
+            s.report.position = time;
             s.queue = Default::default();
             s.eof = false;
         }
@@ -186,7 +200,9 @@ fn apply(s: &mut State, action: Action, target: &mut Option<f64>) -> Result<()> 
             *target = Some(position);
         }
         Action::Next => {
-            let current = s.track.as_ref().unwrap().id;
+            let Some(current) = s.track.as_ref().map(|t| t.id) else {
+                return Ok(());
+            };
             let i = s.tracks.iter().position(|t| t.id == current).unwrap();
             let codecs = reader::codecs();
             if let Some(track) = s

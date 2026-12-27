@@ -50,3 +50,99 @@ fn checksums() {
         );
     }
 }
+
+fn run(file: &str, args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_huitzil-player"))
+        .args(["--hidden", "--report"])
+        .args(args)
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+fn numbers<'a>(json: &'a str, key: &str) -> impl Iterator<Item = f64> + 'a {
+    json.split(&format!("\"{key}\":"))
+        .skip(1)
+        .filter_map(|s| s.split([',', '}']).next()?.parse().ok())
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+fn value(json: &str, key: &str) -> f64 {
+    numbers(json, key)
+        .next()
+        .unwrap_or_else(|| panic!("{key} missing in {json}"))
+}
+
+#[test]
+fn sync() {
+    if !available() {
+        return;
+    }
+    let json = run("tests/fixtures/sync.mkv", &[]);
+    assert_eq!(value(&json, "pictures_shown"), 126., "{json}");
+    assert_eq!(value(&json, "pictures_dropped"), 0., "{json}");
+    assert!(value(&json, "p95").abs() < 40., "{json}");
+}
+
+#[test]
+fn seeks() {
+    if !available() {
+        return;
+    }
+    let json = run(
+        "tests/fixtures/sync.mkv",
+        &[
+            "--play",
+            "wait 0.2; go 3; wait 0.4; go 1; pause 0.5; wait 0.3",
+        ],
+    );
+    assert_eq!(
+        numbers(&json, "picture_time").collect::<Vec<_>>(),
+        [3., 1.],
+        "{json}"
+    );
+    assert!(
+        numbers(&json, "picture_ms").last().unwrap() < 500.,
+        "{json}"
+    );
+}
+
+#[test]
+fn late_audio() {
+    if !available() {
+        return;
+    }
+    let json = run("tests/fixtures/late-sound.mkv", &["--fast"]);
+    assert!(
+        (value(&json, "played_seconds") - 1.4).abs() < 0.01,
+        "{json}"
+    );
+    assert_eq!(value(&json, "pictures_shown"), 15., "{json}");
+}
+
+#[test]
+fn silent() {
+    if !available() {
+        return;
+    }
+    let json = run(
+        "../test-media/open/lines.mkv",
+        &["--play", "wait 0.15; go 1; pause 0.4; wait 0.2"],
+    );
+    assert!(value(&json, "pictures_shown") > 2., "{json}");
+    assert!(
+        (1.0..1.05).contains(&value(&json, "picture_time")),
+        "{json}"
+    );
+}
+
+#[test]
+fn unsupported_sound() {
+    if !available() {
+        return;
+    }
+    let json = run("../test-media/open/hevc.mkv", &["--fast"]);
+    assert_eq!(value(&json, "played_seconds"), 0., "{json}");
+    assert!(value(&json, "pictures_shown") > 40., "{json}");
+}

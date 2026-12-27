@@ -4,7 +4,7 @@ mod surface;
 
 use crate::{
     Failure::{Open, Read, Unsupported},
-    Options, Result, input,
+    Options, Result, Session,
     reader::seconds,
 };
 use cros_codecs::{
@@ -18,7 +18,7 @@ use cros_codecs::{
     },
     libva::Display,
 };
-use huitzil_core::{CodecId, Packet, SideDataKind, Track, TrackKind};
+use huitzil_core::{CodecId, Packet, SideDataKind, Track};
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -138,30 +138,107 @@ impl Decoder {
     }
 }
 
-pub fn dump(options: &Options, path: &str) -> Result<()> {
-    let mut source = input::open(options, huitzil_transport_http::Interrupter::new())?;
-    let track = source
-        .tracks()
-        .iter()
-        .find(|t| t.kind == TrackKind::Video)
-        .ok_or(Unsupported(None))?
-        .clone();
-    let origin = source.origin().unwrap_or_default();
+pub fn run(session: &Session, o: &Options) {
+    let result = guarded(|| worker(session, o));
+    if let Err(error) = result {
+        let mut s = session.state.lock().unwrap();
+        if s.done.is_some() {
+            return;
+        }
+        eprintln!("picture unavailable: VA-API decoding or picture output failed");
+        s.video.track = None;
+        s.video.seek();
+        if s.track.is_none() || o.pictures.is_some() {
+            s.done = Some(Err(if o.pictures.is_some() {
+                error
+            } else {
+                Unsupported(None)
+            }));
+            session.interrupt.interrupt();
+        }
+        session.changed.notify_all();
+    }
+}
+
+fn worker(session: &Session, o: &Options) -> Result<()> {
+    let mut s = session.state.lock().unwrap();
+    while !s.opened && s.done.is_none() {
+        s = session.changed.wait(s).unwrap()
+    }
+    let Some(track) = s.video.track.clone() else {
+        return Ok(());
+    };
+    drop(s);
+    let mut out = o
+        .pictures
+        .as_ref()
+        .map(File::create_new)
+        .transpose()
+        .map_err(|_| Open)?
+        .map(BufWriter::new);
     let mut decoder = Decoder::new(track.clone())?;
-    let mut out = BufWriter::new(File::create_new(path).map_err(|_| Open)?);
+    let mut generation = 0;
     loop {
-        let packet = source.packet()?;
-        if packet.as_ref().is_some_and(|p| p.track_id != track.id) {
+        let mut s = session.state.lock().unwrap();
+        if s.done.is_some() || s.video.track.is_none() {
+            return Ok(());
+        }
+        if generation != s.generation {
+            generation = s.generation;
+            drop(s);
+            decoder = Decoder::new(track.clone())?;
             continue;
         }
-        decoder.decode(packet.as_ref(), |f, d| {
-            let hash = f.picture.checksum(d, &f.size)?;
-            writeln!(out, "{:.6} {hash:016x}", f.time - origin).map_err(|_| Read)
+        let packet = s.video.queue.pop();
+        if packet.is_none() && (!s.video.eof || s.video.drained) {
+            drop(session.changed.wait(s).unwrap());
+            continue;
+        }
+        session.changed.notify_all();
+        let origin = s.origin.unwrap_or_default();
+        drop(s);
+        decoder.decode(packet.as_ref(), |mut f, d| {
+            f.time -= origin;
+            if let Some(out) = &mut out {
+                let hash = f.picture.checksum(d, &f.size)?;
+                writeln!(out, "{:.6} {hash:016x}", f.time).map_err(|_| Read)?;
+            }
+            submit(session, generation, f);
+            Ok(())
         })?;
         if packet.is_none() {
-            return out.flush().map_err(|_| Read);
+            if let Some(out) = &mut out {
+                out.flush().map_err(|_| Read)?
+            }
+            let mut s = session.state.lock().unwrap();
+            if generation == s.generation {
+                s.video.drained = true;
+                session.changed.notify_all()
+            }
         }
     }
+}
+
+fn submit(session: &Session, generation: u64, f: Frame) {
+    let mut s = session.state.lock().unwrap();
+    if generation > 0 && f.time + 0.000_001 < s.target {
+        return;
+    }
+    while s.generation == generation
+        && s.done.is_none()
+        && s.video.track.is_some()
+        && s.video.frames.len() >= 4
+    {
+        s = session.changed.wait(s).unwrap()
+    }
+    if generation != s.generation || s.done.is_some() || s.video.track.is_none() {
+        return;
+    }
+    s.report.video.width = f.size.width;
+    s.report.video.height = f.size.height;
+    s.report.video.bits = if f.picture.ten { 10 } else { 8 };
+    s.video.frames.push_back(f);
+    session.changed.notify_all();
 }
 
 // A decoder panic must not leave a terminal in raw mode or stop the audio.
