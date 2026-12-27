@@ -32,6 +32,8 @@ mod flac;
 mod pcm;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "vorbis")]
+mod vorbis;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -125,6 +127,8 @@ impl Codecs {
         let codecs = codecs.fall_back(pcm::Pcm);
         #[cfg(feature = "flac")]
         let codecs = codecs.fall_back(flac::Flac);
+        #[cfg(feature = "vorbis")]
+        let codecs = codecs.fall_back(vorbis::Vorbis);
         codecs
     }
     pub fn empty() -> Self {
