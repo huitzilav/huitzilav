@@ -82,6 +82,41 @@ pub fn prepare(
     Ok(())
 }
 
+/// Whether no other picture refers to this one. False when in doubt.
+pub fn disposable(config: &CodecConfig, mut data: &[u8]) -> bool {
+    let hevc = config.codec == CodecId::Hevc;
+    let Some(NalFormat::LengthPrefixed(k)) = config.nal_format else {
+        return false;
+    };
+    if !(hevc || config.codec == CodecId::H264) {
+        return false;
+    }
+    // An HEVC picture is only free of references from its own temporal layer, so it has to be in the
+    // highest one. The track's settings tell how many there are, or 0 if that isn't known.
+    let layers = config.extradata.get(21).map_or(0, |b| b >> 3 & 7);
+    let mut slices = 0;
+    while !data.is_empty() {
+        let unit = number(&mut data, k.into()).and_then(|len| take(&mut data, len));
+        let Ok(&[first, second, ..]) = unit else {
+            return false;
+        };
+        let (slice, free) = if hevc {
+            let kind = first >> 1 & 63;
+            (
+                kind < 32,
+                kind < 16 && kind % 2 == 0 && second & 7 == layers,
+            )
+        } else {
+            ((1..=5).contains(&(first & 31)), first & 0x60 == 0)
+        };
+        if slice && !free {
+            return false;
+        }
+        slices += usize::from(slice);
+    }
+    slices > 0
+}
+
 // VideoParams contains colour and aspect ratio, but not chroma siting
 // or depth. Get those from the same parameter sets as the decoder.
 pub fn layout(config: &CodecConfig, data: &[u8]) -> (bool, bool) {

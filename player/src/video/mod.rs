@@ -214,7 +214,14 @@ fn worker(session: &Session, o: &Options) -> Result<()> {
         }
         session.changed.notify_all();
         let origin = s.origin.unwrap_or_default();
+        let target = s.target;
         drop(s);
+        if generation > 0
+            && let Some(p) = &packet
+            && unneeded(&track, p, origin + target)
+        {
+            continue;
+        }
         if decoder.is_none()
             && let Some(p) = &packet
         {
@@ -277,6 +284,15 @@ fn worker(session: &Session, o: &Options) -> Result<()> {
     }
 }
 
+/// A picture before the target of a skip that no other picture refers to.
+fn unneeded(track: &Track, packet: &Packet, target: f64) -> bool {
+    packet.side_data.is_empty()
+        && packet
+            .pts
+            .is_some_and(|t| seconds(track, t) + 0.000_001 < target)
+        && nal::disposable(&track.codec, &packet.data)
+}
+
 fn submit(session: &Session, generation: u64, f: Frame) {
     let mut s = session.state.lock().unwrap();
     if generation > 0 && f.time + 0.000_001 < s.target {
@@ -318,3 +334,7 @@ pub fn guarded<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
     DECODING.set(previous);
     result.unwrap_or(Err(Read))
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/skip.rs"]
+mod tests;

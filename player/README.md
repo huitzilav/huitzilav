@@ -65,7 +65,8 @@ jumps in sound are filled with silence. The player treats differences of up to
 2 ms between packets as timestamp rounding. Without decodable sound, the monotonic
 clock starts at the first picture. Seeking discards earlier queued work, restarts
 the decoder at a key frame and shows the first picture at or after the target,
-even while paused.
+even while paused. H.264 and HEVC pictures before the target that no other picture
+refers to are not decoded.
 
 ## Controls
 
