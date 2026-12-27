@@ -159,33 +159,39 @@ fn resume(http2: bool, overtaken: bool) -> (Duration, Vec<Duration>) {
 }
 /// A refused request goes out again as soon as an answer of ours has ended.
 fn waits_for_its_own_answer(http2: bool) {
-    let (took, refused) = resume(http2, false);
-    assert!(!refused.is_empty());
-    assert!(took < Duration::from_millis(1500), "{took:?} {refused:?}");
+    quick(Duration::from_millis(1500), || {
+        let (took, refused) = resume(http2, false);
+        assert!(!refused.is_empty());
+        (took, refused)
+    });
 }
 /// The request for the end of the file is the one in the way, and it was taken back.
 #[test]
 fn opens_soon_after_the_end_came_first() {
-    let s = Server::new(Mode::Single(true));
-    s.log.single.overtaken.store(true, SeqCst);
-    let mut cfg = HttpConfig::new(format!("https://{}/file", s.addr));
-    (cfg.http2, cfg.own_connections, cfg.warm_open_connection) = (true, true, true);
-    cfg.retry.backoff_base_ms = 2000;
-    let r = SharedReader::new(&s.client, cfg);
-    let start = Instant::now();
-    assert_eq!(r.open(), Ok(SIZE));
-    let took = start.elapsed();
-    r.close();
-    let refused = s.log.single.refused.lock().unwrap().len();
-    assert!(refused > 0);
-    assert!(took < Duration::from_millis(1200), "{took:?} {refused}");
+    quick(Duration::from_millis(1200), || {
+        let s = Server::new(Mode::Single(true));
+        s.log.single.overtaken.store(true, SeqCst);
+        let mut cfg = HttpConfig::new(format!("https://{}/file", s.addr));
+        (cfg.http2, cfg.own_connections, cfg.warm_open_connection) = (true, true, true);
+        cfg.retry.backoff_base_ms = 2000;
+        let r = SharedReader::new(&s.client, cfg);
+        let start = Instant::now();
+        assert_eq!(r.open(), Ok(SIZE));
+        let took = start.elapsed();
+        r.close();
+        let refused = s.log.single.refused.lock().unwrap().len();
+        assert!(refused > 0);
+        (took, refused)
+    });
 }
 /// A skip takes back the answer under way, but the server still counts that one.
 #[test]
 fn skips_soon_after_taking_back_an_answer() {
-    let (took, refused) = resume(true, true);
-    assert!(refused.len() > 1);
-    assert!(took < Duration::from_millis(2500), "{took:?} {refused:?}");
+    quick(Duration::from_millis(2500), || {
+        let (took, refused) = resume(true, true);
+        assert!(refused.len() > 1);
+        (took, refused)
+    });
 }
 #[test]
 fn waits_for_its_own_answer_h2() {

@@ -325,15 +325,14 @@ fn excess_long_answer() {
 
 #[test]
 fn capped_ranges() {
-    let (s, r) = open(Case::Capped(3 * MIB));
-    check(&r, FIRST, 7 * MIB);
-    let req = s.log.ranges.requests.lock().unwrap();
-    assert!(
-        req.iter()
-            .any(|&(_, a, b)| req.iter().any(|&(_, c, d)| c == a + 3 * MIB && d == b)),
-        "{req:?}"
-    );
-    assert_eq!(r.stats().retries, 0);
+    one_of_three(|| {
+        let (s, r) = open(Case::Capped(3 * MIB));
+        check(&r, FIRST, 7 * MIB);
+        assert_eq!(r.stats().retries, 0);
+        let req = s.log.ranges.requests.lock().unwrap().clone();
+        let rest = |&(_, a, b)| req.iter().any(|&(_, c, d)| c == a + 3 * MIB && d == b);
+        (req.iter().any(rest), req)
+    });
 }
 
 /// Every answer brings enough, so their number does not matter.

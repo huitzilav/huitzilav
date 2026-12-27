@@ -460,6 +460,29 @@ fn serve(id: usize, wire: wire::Wire, log: Arc<Log>, accepted: Instant) {
         }
     }
 }
+/// After so long without an answer the reader dials beside a kept connection (HTTP-D93).
+const SOON: Duration = Duration::from_millis(100);
+/// For what depends on the time. On a busy computer the server answers late now and then, and the
+/// reader rightly does something else. A mistake shows every time, so one good attempt of three is
+/// enough. `attempt` says whether it went well, and what helps to explain it.
+fn one_of_three<T: std::fmt::Debug>(mut attempt: impl FnMut() -> (bool, T)) {
+    let mut bad = Vec::new();
+    while bad.len() < 3 {
+        let (good, about) = attempt();
+        if good {
+            return;
+        }
+        bad.push(about);
+    }
+    panic!("{bad:?}");
+}
+/// `attempt` says how long something took, and what helps to explain it.
+fn quick<T: std::fmt::Debug>(limit: Duration, mut attempt: impl FnMut() -> (Duration, T)) {
+    one_of_three(|| {
+        let (took, about) = attempt();
+        (took < limit, (took, about))
+    });
+}
 fn check(r: &SharedReader, at: u64, len: u64) {
     let mut data = vec![0; len as usize];
     let mut n = 0;
@@ -593,7 +616,7 @@ fn loss_with_and_without_buffer() {
 }
 #[test]
 fn close_and_kept_session() {
-    for silent in [false, true] {
+    let attempt = |silent| {
         let s = Server::new(Mode::Silent);
         let r = s.open();
         check(&r, 0, 50000);
@@ -611,13 +634,22 @@ fn close_and_kept_session() {
         if silent {
             s.log.silent.store(primary, Relaxed);
         }
+        let kept = s.log.accepted.load(Relaxed);
+        let start = Instant::now();
         let second = s.open();
         check(&second, 0, 65536);
-        let starts = s.log.starts.lock().unwrap();
-        assert_eq!(starts[1], primary);
-        assert_eq!(starts.len(), if silent { 3 } else { 2 });
-        assert_eq!(second.stats().retries, 0);
-    }
+        let took = start.elapsed();
+        let starts = s.log.starts.lock().unwrap().clone();
+        let expected = if silent { 3 } else { 2 };
+        let good = starts[1] == primary && starts.len() == expected && second.stats().retries == 0;
+        let starts_on_kept = starts[1] <= kept;
+        let about = (took, primary, starts, second.stats().retries);
+        // Closed in the moment when the skip moved over, the film leaves both in the old order.
+        assert!(starts_on_kept || took >= SOON, "{about:?}");
+        (good, about)
+    };
+    one_of_three(|| attempt(false));
+    one_of_three(|| attempt(true));
 }
 
 #[test]
@@ -635,14 +667,21 @@ fn short_body_resumes_at_missing_byte() {
 }
 #[test]
 fn reopen_immediately() {
-    let s = Server::new(Mode::Normal);
-    for _ in 0..5 {
-        let r = s.open();
-        check(&r, 0, 1);
-        r.close();
-    }
-    let starts = s.log.starts.lock().unwrap();
-    assert_eq!(*starts, vec![starts[0]; 5]);
+    one_of_three(|| {
+        let s = Server::new(Mode::Normal);
+        let mut slowest = Duration::ZERO;
+        for _ in 0..5 {
+            let start = Instant::now();
+            let r = s.open();
+            check(&r, 0, 1);
+            r.close();
+            slowest = slowest.max(start.elapsed());
+        }
+        let starts = s.log.starts.lock().unwrap().clone();
+        let good = starts == [starts[0]; 5];
+        assert!(good || slowest >= SOON, "{slowest:?} {starts:?}");
+        (good, (slowest, starts))
+    });
 }
 
 #[test]

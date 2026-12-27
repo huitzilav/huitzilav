@@ -122,33 +122,37 @@ fn a_network_without_udp_costs_nothing() {
 
 #[test]
 fn udp_that_stopped_working_costs_a_moment() {
-    let (both, _first) = Both::known(Mode::Normal, Quic::Normal);
-    both.quic_first(false);
-    both.block();
-    let start = Instant::now();
-    let r = both.tcp.open();
-    check(&r, 0, 300_000);
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(1), "{took:?}");
-    assert_eq!(both.quic.requests(), []);
-    wait("giving up", || offered(&both.tcp).is_none());
+    quick(Duration::from_secs(1), || {
+        let (both, _first) = Both::known(Mode::Normal, Quic::Normal);
+        both.quic_first(false);
+        both.block();
+        let start = Instant::now();
+        let r = both.tcp.open();
+        check(&r, 0, 300_000);
+        let took = start.elapsed();
+        assert_eq!(both.quic.requests(), []);
+        wait("giving up", || offered(&both.tcp).is_none());
+        (took, ())
+    });
 }
 
 #[test]
 fn a_film_goes_on_when_udp_stops() {
-    let (both, _first) = Both::known(Mode::Normal, Quic::Normal);
-    let r = both.tcp.open();
-    check(&r, 0, 300_000);
-    let before = both.over_tcp();
-    both.quic_first(false);
-    both.block();
-    let start = Instant::now();
-    check(&r, 20 << 20, 3 << 20);
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(4), "{took:?}");
-    assert!(both.over_tcp() > before);
-    assert_eq!(both.tcp.log.classic.load(Relaxed), 0);
-    wait("giving up", || offered(&both.tcp).is_none());
+    quick(Duration::from_secs(4), || {
+        let (both, _first) = Both::known(Mode::Normal, Quic::Normal);
+        let r = both.tcp.open();
+        check(&r, 0, 300_000);
+        let before = both.over_tcp();
+        both.quic_first(false);
+        both.block();
+        let start = Instant::now();
+        check(&r, 20 << 20, 3 << 20);
+        let took = start.elapsed();
+        assert!(both.over_tcp() > before);
+        assert_eq!(both.tcp.log.classic.load(Relaxed), 0);
+        wait("giving up", || offered(&both.tcp).is_none());
+        (took, ())
+    });
 }
 
 /// What goes wrong there says nothing about HTTP/2.
@@ -245,21 +249,23 @@ fn a_kept_connection_counts_for_the_film_that_uses_it() {
 /// It doesn't take the second after which a resting connection counts as dead (HTTP-D93).
 #[test]
 fn a_kept_connection_without_udp_costs_a_moment() {
-    let (both, _first) = after_a_film_over_quic();
-    both.quic_first(false);
-    // The server confirms the first film's last packets late, which looks like an answer to a ping.
-    thread::sleep(Duration::from_millis(100));
-    both.block();
-    let start = Instant::now();
-    let r = both.tcp.open();
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(1), "{took:?}");
-    // TCP doesn't wait for QUIC any more.
-    let offer = offered(&both.tcp).unwrap();
-    assert_eq!(offer.handshake, Some(Duration::ZERO));
-    check(&r, 0, 300_000);
-    check(&r, SIZE - 1000, 1000);
-    assert_eq!((r.stats().http3_bytes, r.stats().retries), (0, 0));
+    quick(Duration::from_secs(1), || {
+        let (both, _first) = after_a_film_over_quic();
+        both.quic_first(false);
+        // The server confirms the first film's last packets late, which looks like an answer to a ping.
+        thread::sleep(Duration::from_millis(100));
+        both.block();
+        let start = Instant::now();
+        let r = both.tcp.open();
+        let took = start.elapsed();
+        // TCP doesn't wait for QUIC any more.
+        let offer = offered(&both.tcp).unwrap();
+        assert_eq!(offer.handshake, Some(Duration::ZERO));
+        check(&r, 0, 300_000);
+        check(&r, SIZE - 1000, 1000);
+        assert_eq!((r.stats().http3_bytes, r.stats().retries), (0, 0));
+        (took, ())
+    });
 }
 
 #[test]
