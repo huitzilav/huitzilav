@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 use huitzil_container::{any::AnyDemuxer, detect_format};
 use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 struct File(Vec<u8>);
 impl ByteSource for File {
@@ -21,6 +25,10 @@ impl ByteSource for File {
 fn compile(sources: &[&str], archive: &Path, exe: &Path) {
     let status = Command::new("cc")
         .arg(format!("-DEXPECT_HLS={}", u8::from(cfg!(feature = "hls"))))
+        .arg(format!(
+            "-DEXPECT_AUDIO={}",
+            u8::from(cfg!(feature = "audio"))
+        ))
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-Iinclude"])
         .args(sources)
         .arg(archive)
@@ -31,13 +39,15 @@ fn compile(sources: &[&str], archive: &Path, exe: &Path) {
     assert!(status.success());
 }
 
-#[test]
-fn c_demux() {
-    let exe = std::env::temp_dir().join(format!("huitzil-smoke-{}", std::process::id()));
+fn program(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("huitzil-{name}-{}", std::process::id()))
+}
+/// The static library that belongs to this test.
+fn archive() -> PathBuf {
     let current = std::env::current_exe().unwrap();
     let deps = current.parent().unwrap();
     // Cargo can isolate each compilation unit under build/<package>/<hash>/out.
-    let archive = if deps.ends_with("out") {
+    if deps.ends_with("out") {
         // A newer archive may belong to another feature set. Match the
         // dependency fingerprint Cargo recorded for this integration test.
         let fingerprint = fs::read_to_string(
@@ -68,7 +78,12 @@ fn c_demux() {
             .expect("static library")
     } else {
         deps.join("libhuitzil.a")
-    };
+    }
+}
+
+#[test]
+fn c_demux() {
+    let (exe, archive) = (program("smoke"), archive());
     compile(&["tests/smoke.c", "tests/hls_smoke.c"], &archive, &exe);
     let output = Command::new(&exe).output().unwrap();
     eprint!("{}", String::from_utf8_lossy(&output.stderr));
@@ -115,6 +130,54 @@ fn c_demux() {
     assert!(example.status.success());
     assert_eq!(example.stdout.split(|b| *b == b'\n').count(), 12);
     fs::remove_file(exe).unwrap();
+}
+
+#[test]
+fn c_audio() {
+    let (exe, archive) = (program("audio"), archive());
+    compile(&["tests/audio_smoke.c"], &archive, &exe);
+    assert!(Command::new(&exe).status().unwrap().success());
+    #[cfg(feature = "audio")]
+    {
+        compile(&["examples/sound.c"], &archive, &exe);
+        for path in [
+            "../../test-media/open/tone.flac",
+            "../../test-media/open/tone.opus",
+            "../../test-media/open/vorbis.ogg",
+            "../../test-media/open/surround.wav",
+            "../huitzil-audio/tests/fixtures/mpa/tones.mp4",
+        ] {
+            compare_sound(path, &Command::new(&exe).arg(path).output().unwrap());
+        }
+    }
+    fs::remove_file(exe).unwrap();
+}
+
+/// The C program has to print the same samples as the Rust interface.
+#[cfg(feature = "audio")]
+fn compare_sound(path: &str, output: &std::process::Output) {
+    assert!(output.status.success(), "{path}");
+    let bytes = fs::read(path).unwrap();
+    let format = detect_format(&bytes).unwrap();
+    let mut demux =
+        AnyDemuxer::open(format, File(bytes), HeapAllocator, Limits::default()).unwrap();
+    let mut decoder = huitzil_audio::AudioDecoder::new(&demux.tracks()[0]).unwrap();
+    let (mut samples, mut all) = (Vec::new(), Vec::new());
+    while let Some(packet) = demux.read_packet().unwrap() {
+        decoder.decode(&packet, &mut samples).unwrap();
+        all.extend(samples.iter().flat_map(|s| s.to_ne_bytes()));
+    }
+    assert!(!all.is_empty() && output.stdout == all, "{path}");
+    let format = decoder.format();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "{}, {} Hz, {} channels\n",
+            decoder.codec_name(),
+            format.sample_rate,
+            format.channels
+        )
+    );
 }
 
 #[test]

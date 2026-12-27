@@ -48,6 +48,34 @@ pub(super) fn codec(id: CodecId) -> u32 {
         CodecId::Otf => 43,
     }
 }
+/// The other way round, as far as sound goes. `None` for a number that is no sound codec.
+#[cfg(feature = "audio")]
+pub(super) fn audio_codec(track: &Track) -> Option<CodecId> {
+    Some(match track.codec {
+        0 => CodecId::Unknown(track.fourcc),
+        5 => CodecId::Aac,
+        6 => CodecId::Ac3,
+        7 => CodecId::Eac3,
+        8 => CodecId::Opus,
+        9 => CodecId::Flac,
+        14 => CodecId::Mp1,
+        15 => CodecId::Mp2,
+        16 => CodecId::Mp3,
+        17 => CodecId::AacLatm,
+        18 => CodecId::Dts,
+        19 => CodecId::TrueHd,
+        20 => CodecId::PcmBluray,
+        31 => CodecId::Vorbis,
+        32 => CodecId::Mlp,
+        33 => CodecId::Alac,
+        34 => CodecId::Pcm {
+            bits: track.bits_per_sample.try_into().ok()?,
+            float: track.pcm_float != 0,
+            big_endian: track.pcm_big_endian != 0,
+        },
+        _ => return None,
+    })
+}
 pub(super) fn profile(id: AudioProfile) -> u32 {
     match id {
         AudioProfile::DtsCore => 1,
@@ -186,6 +214,43 @@ pub struct Packet {
     pub reserved: [u64; 3],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct AudioFormat {
+    pub struct_size: u32,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub layout: u32,
+    pub codec: *const c_char,
+    pub reserved: [u64; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Samples {
+    pub struct_size: u32,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub layout: u32,
+    pub data: *const f32,
+    pub frames: u64,
+    pub cut_start: u64,
+    pub format_changed: u32,
+    pub reserved: [u64; 3],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct AudioCodec {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub name: *const c_char,
+    pub opaque: Ptr,
+    pub open: Option<extern "C" fn(Ptr, *const Track, *mut Ptr) -> i32>,
+    pub decode: Option<extern "C" fn(Ptr, *const u8, u64, *mut Samples) -> i32>,
+    pub reset: Option<extern "C" fn(Ptr)>,
+    pub close: Option<extern "C" fn(Ptr)>,
+    pub reserved: [u64; 3],
+}
+
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::offset_of;
@@ -220,6 +285,9 @@ const _: () = {
     layout!(Format, 64, track_count, 16, 32);
     layout!(Track, 232, extradata, 72, 208);
     layout!(Packet, 112, data, 56, 88);
+    layout!(AudioFormat, 56, codec, 16, 24);
+    layout!(Samples, 72, data, 16, 48);
+    layout!(AudioCodec, 80, open, 24, 56);
 };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

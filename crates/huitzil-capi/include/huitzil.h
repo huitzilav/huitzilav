@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* ABI 1.12. Zero initialize descriptors and set struct_size = sizeof(object)
+/* ABI 1.13. Zero initialize descriptors and set struct_size = sizeof(object)
  * including on outputs. Future trailing bytes are ignored. All pointers must
  * be aligned, live, and non-overlapping. Serialize calls except huitzil_interrupt. Callbacks
  * must not throw, reenter (except huitzil_interrupt), or retain borrowed buffers. Keep opaque contexts
@@ -287,10 +287,51 @@ typedef struct huitzil_packet {
     uint64_t reserved[3];
 } huitzil_packet;
 
+/* Sound decoders. Check the capability "audio". */
+typedef struct huitzil_audio huitzil_audio;
+enum { HUITZIL_BUILTIN_FIRST=1 };
+typedef struct huitzil_audio_format {
+    uint32_t struct_size;
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t layout;     /* WAVE speaker mask, 0 if unknown */
+    const char *codec;   /* name of the decoder in use, lives until the next huitzil_audio_info or destroy */
+    uint64_t reserved[4];
+} huitzil_audio_format;
+typedef struct huitzil_samples {
+    uint32_t struct_size;
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t layout;
+    const float *data;   /* frames x channels, interleaved in WAVE order, full scale 1. NULL without frames */
+    uint64_t frames;     /* samples per channel */
+    uint64_t cut_start;  /* frames cut off at the front: the first one left is that much later than the packet's pts */
+    uint32_t format_changed; /* rate, channels or layout differ from the packet before */
+    uint64_t reserved[3];
+} huitzil_samples;
+/* A decoder of the host's own, for any format. All callbacks run on the thread that makes the library call.
+ * They return HUITZIL_OK, HUITZIL_E_UNSUPPORTED, HUITZIL_E_NOMEM or HUITZIL_E_DATA.
+ * open makes a decoder for a track, which lives only for this call and has no language, name or side data.
+ * HUITZIL_E_UNSUPPORTED leaves the track to the built-in decoders. It is called again when the settings
+ * change in the middle of a film. decode fills in everything in out up to frames except struct_size, and
+ * keeps the samples until its next callback. It cuts nothing off. reset is optional and follows a seek.
+ * Every decoder from a successful open gets one close. */
+typedef struct huitzil_audio_codec {
+    uint32_t struct_size;
+    uint32_t flags;      /* HUITZIL_BUILTIN_FIRST: only for what the built-in decoders don't take */
+    const char *name;    /* copied */
+    void *opaque;
+    int32_t (*open)(void *opaque, const huitzil_track *track, void **decoder);
+    int32_t (*decode)(void *decoder, const uint8_t *data, uint64_t size, huitzil_samples *out);
+    void (*reset)(void *decoder);
+    void (*close)(void *decoder);
+    uint64_t reserved[3];
+} huitzil_audio_codec;
+
 /* Major in high 16 bits. Capabilities are NUL-terminated format names
  * (mkv, mp4, ts, flac, ogg, wav, avi, rawaudio, srt, webvtt, ass, sup, hls) or
- * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance" or
- * "hls_set_seek_tolerance". */
+ * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance",
+ * "hls_set_seek_tolerance" or "audio". */
 uint32_t huitzil_abi_version(void);
 int32_t huitzil_has_capability(const char *name);
 /* kind 0 = header, 1 = packet. needed includes each NUL. Short buffers are unchanged. */
@@ -364,6 +405,19 @@ int32_t huitzil_counters(huitzil_handle *, huitzil_stats *);
 /* Returns HUITZIL_OK or HUITZIL_E_INTERNAL for a poisoned handle. */
 int32_t huitzil_state(huitzil_handle *);
 int32_t huitzil_destroy(huitzil_handle *);
+/* A sound decoder belongs to no demuxer handle and can run on another thread. codec may be NULL and is copied.
+ * Of the track only codec, fourcc, the time base, sample_rate, channels, the PCM fields and extradata count.
+ * HUITZIL_E_UNSUPPORTED: no decoder for this track. */
+int32_t huitzil_audio_open(const huitzil_track *, const huitzil_audio_codec *codec, huitzil_audio **);
+/* The format as the track says it until the first packet, then as it really is. */
+int32_t huitzil_audio_info(huitzil_audio *, huitzil_audio_format *);
+/* Pass on what huitzil_read_packet gave, for this track only: data, size, duration, trim_start, trim_end and
+ * HUITZIL_NEW_EXTRADATA side data count. The samples are already cut to size and live until the next call on this
+ * decoder. HUITZIL_E_DATA: this packet is damaged. Play silence for its duration and go on with the next one. */
+int32_t huitzil_audio_decode(huitzil_audio *, const huitzil_packet *, huitzil_samples *);
+/* Call it after every seek. */
+int32_t huitzil_audio_reset(huitzil_audio *);
+int32_t huitzil_audio_destroy(huitzil_audio *);
 #ifdef __cplusplus
 }
 #endif

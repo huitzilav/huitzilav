@@ -284,6 +284,7 @@ dependencies = [
 name = "huitzil-capi"
 version = "0.1.0"
 dependencies = [
+ "huitzil-audio",
  "huitzil-container",
  "huitzil-core",
  "huitzil-hls",

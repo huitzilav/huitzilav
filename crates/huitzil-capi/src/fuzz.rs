@@ -15,7 +15,7 @@ fn touch(entries: *const Side, count: u32) {
     }
 }
 
-/// Exercise the C boundary using a fresh controlled source for each reopen.
+/// Exercise the C boundary using a fresh controlled source for each reopen, on request with sound decoders.
 pub fn exercise<S: ByteSource>(
     source: impl Fn() -> S,
     opened: impl FnOnce(),
@@ -23,6 +23,7 @@ pub fn exercise<S: ByteSource>(
     start_hint: Option<i64>,
     seek_first: bool,
     interrupt: bool,
+    sound: bool,
 ) {
     extern "C" fn read<S: ByteSource>(opaque: Ptr, off: u64, p: *mut u8, n: u64) -> i64 {
         // SAFETY: exercise holds each source through destroy. The callback
@@ -64,7 +65,7 @@ pub fn exercise<S: ByteSource>(
         h,
         targets,
         seek_first,
-        interrupt,
+        (interrupt, sound),
         || {},
         |h, landed| {
             huitzil_resume(h, &io(), 1, landed);
@@ -98,7 +99,7 @@ pub fn exercise_hls<F: hls::host::HlsFetch>(
         host.handle,
         resume.into_iter().chain(targets).collect(),
         seek_first,
-        interrupt,
+        (interrupt, false),
         || {
             if let Some(tolerance) = tolerances.next() {
                 host.set_seek_tolerance_us(tolerance);
@@ -114,12 +115,26 @@ pub fn exercise_hls<F: hls::host::HlsFetch>(
     assert!(info.segment_count > 0);
 }
 
+fn decode(decoder: *mut audio::Audio, p: &Packet) {
+    let mut s = Samples {
+        struct_size: size_of::<Samples>() as _,
+        ..Default::default()
+    };
+    if decoder.is_null() || audio::huitzil_audio_decode(decoder, p, &mut s) != 0 || s.frames == 0 {
+        return;
+    }
+    let count = s.frames as usize * s.channels as usize;
+    // SAFETY: the samples live until the next call on this decoder.
+    let samples = unsafe { std::slice::from_raw_parts(s.data, count) };
+    assert!(samples.iter().all(|s| s.is_finite()));
+}
+
 /// Every call a player makes on an open handle, short of destroying it.
 fn play(
     h: *mut Handle,
     targets: Vec<i64>,
     seek_first: bool,
-    interrupt: bool,
+    (interrupt, sound): (bool, bool),
     mut before_seek: impl FnMut(),
     mut reopen: impl FnMut(*mut Handle, i64),
 ) {
@@ -128,6 +143,7 @@ fn play(
         ..Default::default()
     };
     assert_eq!(huitzil_format_info(h, &mut format), 0);
+    let mut sounds = Vec::new();
     for i in 0..format.track_count {
         let mut track = Track {
             struct_size: size_of::<Track>() as _,
@@ -135,6 +151,11 @@ fn play(
         };
         assert_eq!(huitzil_track_info(h, i, &mut track), 0);
         touch(track.side_data, track.side_data_count);
+        let mut decoder = ptr::null_mut();
+        if sound {
+            audio::huitzil_audio_open(&track, ptr::null(), &mut decoder);
+        }
+        sounds.push(decoder);
     }
     let mut chapter = Chapter {
         struct_size: size_of::<Chapter>() as _,
@@ -171,6 +192,9 @@ fn play(
             if huitzil_seek(h, t, 0, &mut landed) == 2 {
                 reopen(h, landed);
             }
+            for &decoder in sounds.iter().filter(|d| !d.is_null()) {
+                assert_eq!(audio::huitzil_audio_reset(decoder), 0);
+            }
         } else if seek_first {
             continue;
         }
@@ -183,8 +207,12 @@ fn play(
                 break;
             }
             touch(p.side_data, p.side_data_count);
+            decode(sounds[p.track as usize], &p);
             assert_eq!(huitzil_packet_free(h, &mut p), 0);
         }
+    }
+    for decoder in sounds {
+        assert_eq!(audio::huitzil_audio_destroy(decoder), 0);
     }
     let mut stats = Counters {
         struct_size: size_of::<Counters>() as _,

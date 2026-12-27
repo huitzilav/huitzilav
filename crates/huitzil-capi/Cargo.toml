@@ -12,12 +12,14 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 huitzil-hls = { path = "../huitzil-hls", optional = true }
+huitzil-audio = { path = "../huitzil-audio", optional = true }
 huitzil-core = { path = "../huitzil-core" }
 huitzil-container = { path = "../huitzil-container", default-features=false, features=["isobmff","mpegts","matroska","rawaudio","flac","ogg","wav","avi","srt","webvtt"] }
 
 [features]
-default = ["ass","sup","hls"]
+default = ["ass","sup","hls","audio"]
+audio = ["dep:huitzil-audio"]
 hls = ["dep:huitzil-hls"]
 sup = ["huitzil-container/sup"]
 ass = ["huitzil-container/ass"]
-fuzzing = []
+fuzzing = ["audio"]

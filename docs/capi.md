@@ -1,7 +1,7 @@
 # C interface (`huitzil-capi`)
 
-The engine's C interface, ABI 1.12: a shared library, a static library and one hand-written header,
-[huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files and [HLS](capi-hls.md).
+The engine's C interface, ABI 1.13: a shared library, a static library and one hand-written header,
+[huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files, [HLS](capi-hls.md) and [sound decoders](#sound-decoders).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
 
 The header is the reference for layouts and numbers. This page explains the contracts and the reasons for them. The
@@ -21,7 +21,7 @@ The header is the reference for layouts and numbers. This page explains the cont
    - `huitzil_abi_version()` returns the major version in the high 16 bits and the minor in the low 16. The major changes only on a break,
      the minor on an added export or field. `huitzil_has_capability(name)` answers feature questions such as `hls`.
 4. **Explicit work.** Only open, read, seek, resume and the attachment read touch I/O. Queries after open never read ahead. The engine never
-   decodes to learn parameters.
+   decodes to learn parameters, and it decodes sound only through a decoder that the host opens.
 5. **Made for constrained devices.**
    - **Threads:** the library starts none.
    - **Memory:** it stays bounded by the engine's default `Limits`. The interface has no setting for them.
@@ -52,7 +52,7 @@ All calls return an `int32_t`. For most it is a status code, where 0 and above m
 | `huitzil_state(h)` | `HUITZIL_OK`, or `HUITZIL_E_INTERNAL` on a poisoned handle, so a caller can tell a panic from bad data |
 | `huitzil_destroy(h)` | Accepts NULL and poisoned handles. Releases every allocator buffer still held |
 
-The calls for HLS are in [capi-hls.md](capi-hls.md), and `huitzil_ass_font_names` is described [below](#ass-and-ssa).
+The calls for HLS are in [capi-hls.md](capi-hls.md). `huitzil_ass_font_names` is described [below](#ass-and-ssa), and so are the `huitzil_audio_` calls [for sound](#sound-decoders).
 
 ## Status codes
 
@@ -174,7 +174,7 @@ borrowed pointers remain valid until destroy. Use the same single-caller rule as
 
 - **Panics and pointers:** every export catches panics. Pointers, lengths and `struct_size` are checked before use as far as C allows.
 - **Layout:** a C test program checks struct sizes and offsets at compile time, then opens, reads and seeks through the library.
-- **Fuzzing:** the `capi` fuzz target drives the exported functions with short reads, forward-only sources and interrupts.
+- **Fuzzing:** the `capi` fuzz target drives the exported functions with short reads, forward-only sources, interrupts and the built-in sound decoders.
 
 ## Standalone subtitles
 
@@ -220,6 +220,40 @@ tail read of up to 64 KiB at open to estimate duration from the last composition
 The default `hls` feature enables capability `hls` and playlist detection as `HUITZIL_FORMAT_HLS` (13). `huitzil_open_hls` opens a stream
 whose playlists and segments the host fetches. `huitzil_open` rejects playlists, because it has no way to fetch segments. Without the
 feature all HLS exports return `HUITZIL_E_UNSUPPORTED`. [HLS in the C interface](capi-hls.md) has the callback rules, seeking and growing lists.
+
+## Sound decoders
+
+The default `audio` feature (since ABI 1.13) adds capability `audio` and decoders for PCM, FLAC, ALAC, MP1, MP2, MP3, Vorbis and Opus.
+[sound.c](../crates/huitzil-capi/examples/sound.c) is a small complete program. Without the feature the calls return `HUITZIL_E_UNSUPPORTED`.
+
+| Call | What it does |
+|---|---|
+| `huitzil_audio_open(track, codec, out)` | Makes a decoder for a track. `codec` is a decoder of the host's own, or NULL. `HUITZIL_E_UNSUPPORTED` if none takes the track |
+| `huitzil_audio_info(a, out)` | Sample rate, channels, speaker mask and the name of the decoder in use. Before the first packet this is what the track says, afterwards what the sound really is |
+| `huitzil_audio_decode(a, packet, out)` | The samples of one packet |
+| `huitzil_audio_reset(a)` | Forgets the packets so far. Call it after every seek |
+| `huitzil_audio_destroy(a)` | Accepts NULL |
+
+- **Independent of the demuxer:** a decoder needs only a `huitzil_track` and its packets, so they can also come from another demuxer. It has no link to a `huitzil_handle`
+  and may run on another thread. Side data of a packet is only valid until the next read on its handle. Copy a `HUITZIL_NEW_EXTRADATA` entry if you decode later.
+- **Samples** are 32-bit floats with full scale 1, interleaved in the channel order of WAVE files. They live until the next call on the decoder.
+- **Cuts are done:** `trim_start` and `trim_end` of the packets are already applied. `cut_start` says how many samples per channel are missing at the front, so the first one is that much later than `pts`.
+  A packet can have no samples at all.
+- **Damage:** on `HUITZIL_E_DATA` play silence for as long as the packet lasts, and go on with the next one.
+- **Format changes:** `format_changed` is set on the packet that has another sample rate, channel count or speaker mask than the one before.
+
+### Your own decoder
+
+`huitzil_audio_codec` connects a decoder of the host, for example the platform's decoder for AAC. The library then does the cuts and the changes of settings for it as well.
+
+- `open` gets the track and returns `HUITZIL_E_UNSUPPORTED` for everything it doesn't want. Those tracks go to the built-in decoders. With `HUITZIL_BUILTIN_FIRST` it is only asked for what they don't take.
+- `decode` gets one packet and points to all its samples. The library copies them. It must return the samples of a packet right away: decoders that hand them out later don't fit yet.
+- `reset`, which is optional, follows a seek. Every successful `open` gets one `close`.
+
+### Licences
+
+Some decoders are translations of code under other licences: ALAC (Apache-2.0) and Opus (BSD-3-Clause) ask you to pass on their notices with your app. They are in [LICENSES](../LICENSES), and
+[provenance.md](provenance.md) says which files they are about. MP1, MP2 and MP3 come from code in the public domain (CC0-1.0).
 
 ## Start hints
 

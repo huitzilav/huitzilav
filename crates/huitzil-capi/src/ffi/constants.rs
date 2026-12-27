@@ -164,3 +164,5 @@ pub const HUITZIL_HLS_MEDIA: u32 = 3;
 pub const HUITZIL_HLS_UNCHANGED: u32 = 1;
 
 pub const HUITZIL_HLS_ENDED: u32 = 1;
+
+pub const HUITZIL_BUILTIN_FIRST: u32 = 1;

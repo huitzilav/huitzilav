@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Raw C interface for Rust hosts. All calls require the pointer, lifetime,
 //! ownership and threading guarantees in include/huitzil.h.
+#[cfg(feature = "audio")]
+pub use crate::audio::Audio;
 pub use crate::{Handle, types::*};
 use std::ffi::c_char;
 mod constants;
@@ -22,6 +24,8 @@ macro_rules! declarations {
         )*
     };
 }
+#[cfg(feature = "audio")]
+use crate::audio;
 #[cfg(feature = "hls")]
 use crate::hls;
 use crate::{self as root, extra};
@@ -53,4 +57,14 @@ declarations! {
     hls::huitzil_hls_get_info(h: *mut Handle, out: *mut HlsInfo) -> i32;
     #[cfg(feature="hls")]
     hls::huitzil_hls_set_seek_tolerance(h: *mut Handle, tolerance_us: u64) -> i32;
+    #[cfg(feature="audio")]
+    audio::huitzil_audio_open(track: *const Track, codec: *const AudioCodec, out: *mut *mut Audio) -> i32;
+    #[cfg(feature="audio")]
+    audio::huitzil_audio_info(h: *mut Audio, out: *mut AudioFormat) -> i32;
+    #[cfg(feature="audio")]
+    audio::huitzil_audio_decode(h: *mut Audio, p: *const Packet, out: *mut Samples) -> i32;
+    #[cfg(feature="audio")]
+    audio::huitzil_audio_reset(h: *mut Audio) -> i32;
+    #[cfg(feature="audio")]
+    audio::huitzil_audio_destroy(h: *mut Audio) -> i32;
 }

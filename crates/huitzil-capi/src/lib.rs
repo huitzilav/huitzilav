@@ -16,6 +16,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+#[cfg(feature = "audio")]
+mod audio;
 mod extra;
 pub mod ffi;
 #[cfg(feature = "hls")]
@@ -335,7 +337,7 @@ fn call(h: *mut Handle, f: impl FnOnce(&mut State) -> Call) -> i32 {
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_abi_version() -> u32 {
-    catch_unwind(|| (1 << 16) | 12).unwrap_or(0)
+    catch_unwind(|| (1 << 16) | 13).unwrap_or(0)
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
@@ -350,6 +352,7 @@ extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
                 name,
                 b"hls" | b"hls_start_hint" | b"hls_seek_tolerance" | b"hls_set_seek_tolerance"
             ) && cfg!(feature = "hls"))
+            || (name == b"audio" && cfg!(feature = "audio"))
         {
             return 1;
         }
@@ -751,6 +754,31 @@ extern "C" fn huitzil_hls_get_info(_: *mut Handle, _: *mut HlsInfo) -> i32 {
 #[cfg(not(feature = "hls"))]
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_hls_set_seek_tolerance(_: *mut Handle, _: u64) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "audio"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_audio_open(_: *const Track, _: *const AudioCodec, _: *mut Ptr) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "audio"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_audio_info(_: Ptr, _: *mut AudioFormat) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "audio"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_audio_decode(_: Ptr, _: *const Packet, _: *mut Samples) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "audio"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_audio_reset(_: Ptr) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "audio"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_audio_destroy(_: Ptr) -> i32 {
     Status::Unsupported as i32
 }
 #[cfg(test)]
