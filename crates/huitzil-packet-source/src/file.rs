@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PKS-D14. Only the caller of wait_open, read or seek locks playback.
+//! PKS-D14. Only the caller of wait_open, read or seek locks playback, and the thread that looks
+//! up a landing after wait_open (PKS-D22).
 use crate::{
     api::{Backend, Source},
     file_tracks,
@@ -14,7 +15,8 @@ use huitzil_container::{
 use huitzil_core::{ByteSource, IoError, Limits, Packet as Sample, SideDataKind, TrackKind};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
+    thread,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,7 +44,8 @@ pub fn file_source<S: ByteSource + Send + 'static>(
     if config.start_us < 0 {
         return Err(ARG);
     }
-    let file = File {
+    let file = Arc::new_cyclic(|me| File {
+        me: me.clone(),
         config,
         interrupt: Box::new(interrupt),
         control: Mutex::default(),
@@ -50,13 +53,12 @@ pub fn file_source<S: ByteSource + Send + 'static>(
         input: Mutex::new(Some(source)),
         play: Mutex::new(None),
         tracks: Mutex::default(),
-    };
-    Ok(Arc::into_raw(Arc::new(Source(Arc::new(file))))
-        .cast_mut()
-        .cast())
+    });
+    Ok(Arc::into_raw(Arc::new(Source(file))).cast_mut().cast())
 }
 
 struct File<S> {
+    me: Weak<Self>,
     config: FileConfig,
     interrupt: Box<dyn Fn(bool) + Send + Sync>,
     control: Mutex<Control>,
@@ -76,6 +78,10 @@ struct Playback<S> {
     demux: AnyDemuxer<S, Aligned>,
     prefix: VecDeque<Sample>,
     side: Vec<u8>,
+    /// Where to begin, until the index has told the landing.
+    start: Option<i64>,
+    /// About how much of the film plays in a second.
+    second: u64,
     floor: Option<i64>,
     delivered: bool,
     damage: u8,
@@ -93,7 +99,7 @@ pub(crate) fn error(e: Error) -> i32 {
     }
 }
 
-impl<S: ByteSource + Send> Backend for File<S> {
+impl<S: ByteSource + Send + 'static> Backend for File<S> {
     fn cancel(&self) {
         let mut c = self.control.lock().unwrap_or_else(|e| e.into_inner());
         if c.status != CANCELLED {
@@ -123,8 +129,10 @@ impl<S: ByteSource + Send> Backend for File<S> {
         let result = *self.opened.get_or_init(|| {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open()))
                 .unwrap_or(Err(INTERNAL));
-            if let Err(code) = r {
-                self.status(code)?;
+            match r {
+                Err(code) => self.status(code)?,
+                Ok(info) if info.landed_us == i64::MIN => self.look_up_landing(),
+                Ok(_) => {}
             }
             r
         });
@@ -145,6 +153,7 @@ impl<S: ByteSource + Send> Backend for File<S> {
         self.ready()?;
         let mut guard = self.play.lock().unwrap();
         let p = guard.as_mut().ok_or(ARG)?;
+        p.start = None;
         let result = self.begin().and_then(|_| p.seek(t));
         p.failed = result.err();
         self.status(p.failed.unwrap_or(OK))?;
@@ -158,7 +167,7 @@ impl<S: ByteSource + Send> Backend for File<S> {
             return Err(e);
         }
         self.begin()?;
-        let result = p.next(&self.tracks);
+        let result = p.begin().and_then(|_| p.next(&self.tracks));
         match &result {
             Ok(_) => p.damage = 0,
             Err(INTERRUPTED) => {}
@@ -171,6 +180,32 @@ impl<S: ByteSource + Send> Backend for File<S> {
     }
 }
 
+impl<S: ByteSource + Send + 'static> File<S> {
+    /// PKS-D22. The index comes and the film behind it begins to load while the app sets up its
+    /// decoder. If the app reads first, that does the same.
+    fn look_up_landing(&self) {
+        let Some(file) = self.me.upgrade() else {
+            return;
+        };
+        let look = move || {
+            let mut guard = file.play.lock().unwrap();
+            let Some(p) = guard.as_mut().filter(|p| p.failed.is_none()) else {
+                return;
+            };
+            if file.begin().is_err() {
+                return;
+            }
+            // The next read tries again unless that is hopeless.
+            let failed = p.begin().err();
+            p.failed = failed.filter(|e| !matches!(*e, INTERRUPTED | DATA));
+            let _ = file.status(p.failed.unwrap_or(OK));
+        };
+        // Without a thread the first read waits.
+        let _ = thread::Builder::new()
+            .name("huitzil-landing".into())
+            .spawn(look);
+    }
+}
 impl<S: ByteSource> File<S> {
     fn live(&self) -> Result<(), i32> {
         if self.control.lock().unwrap().status == CANCELLED {
@@ -216,6 +251,7 @@ impl<S: ByteSource> File<S> {
         let mut options = OpenOptions::default();
         options.start_time_us = Some(cfg.start_us);
         options.preserve_file_packets = true;
+        options.late_index = true;
         let source = self.input.lock().unwrap().take().ok_or(INTERNAL)?;
         let size = source.size().unwrap_or(0);
         let mut d = AnyDemuxer::open_with(
@@ -241,6 +277,8 @@ impl<S: ByteSource> File<S> {
             demux: d,
             prefix: VecDeque::new(),
             side: Vec::new(),
+            start: None,
+            second: 0,
             floor: None,
             delivered: false,
             damage: 0,
@@ -251,6 +289,10 @@ impl<S: ByteSource> File<S> {
         let start = zero.saturating_add(cfg.start_us);
         let landed = match cfg.start_us {
             0 => zero,
+            _ if known && !p.demux.landing_ready(start) => {
+                p.start = Some(start);
+                i64::MIN
+            }
             _ if known => p.land(|d| d.seek_by_index(start))?,
             _ => p.seek(start)?,
         };
@@ -276,17 +318,21 @@ impl<S: ByteSource> File<S> {
                 .map(|(t, _)| t.id)
                 .collect(),
         );
-        if known {
-            p.demux.announce_playback(first_second(size, duration_us));
-        } else {
+        p.second = first_second(size, duration_us);
+        if !known {
             p.prime(&mut tracks)?;
+        } else if p.start.is_none() {
+            p.demux.announce_playback(p.second);
         }
         let info = Info {
             track_count: tracks.len() as _,
             container: if mp4 { 3 } else { 2 },
             zero_us: zero,
             landed_us: landed,
-            list_position_us: landed.saturating_sub(zero),
+            list_position_us: match landed {
+                i64::MIN => i64::MIN,
+                _ => landed.saturating_sub(zero),
+            },
             duration_us,
             ..Info::new()
         };
@@ -301,6 +347,15 @@ fn first_second(size: u64, duration_us: i64) -> u64 {
     ((size as f64 / seconds) as u64).clamp(512 << 10, 8 << 20)
 }
 impl<S: ByteSource> Playback<S> {
+    /// Goes to the start of the film if the opening left that for later.
+    fn begin(&mut self) -> Result<(), i32> {
+        if let Some(start) = self.start {
+            self.land(|d| d.seek_by_index(start))?;
+            self.demux.announce_playback(self.second);
+            self.start = None;
+        }
+        Ok(())
+    }
     fn seek(&mut self, t: i64) -> Result<i64, i32> {
         self.land(|d| d.seek(t))
     }

@@ -213,7 +213,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         limits: Limits,
         options: &crate::any::OpenOptions,
     ) -> Result<Self, Error> {
-        let mut opening = opening::Opening::new(source, limits, options.start_time_us)?;
+        let mut opening = opening::Opening::new(source, limits, options)?;
         opening.walk()?;
         opening.follow_seek_heads()?;
         opening.finish()?;
@@ -495,6 +495,25 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         Ok(self.done(landed))
     }
 
+    /// Whether the cues tell the landing of `seek_by_index` without waiting.
+    pub(crate) fn landing_ready(&mut self, target_us: i64) -> bool {
+        let Some(goal) = self.goal(target_us) else {
+            return false;
+        };
+        match self.cues.know(goal) {
+            true => self.cues.landing(goal).is_some(),
+            false => self.cues.at_hand(&mut self.reader, &self.limits),
+        }
+    }
+
+    fn goal(&self, target_us: i64) -> Option<Goal> {
+        Some(Goal {
+            primary_id: primary_track(self.tracks.iter())?,
+            ticks: us_to_ticks(target_us, self.timestamp_scale),
+            duration_ticks: (self.duration_us).map(|us| us_to_ticks(us, self.timestamp_scale)),
+        })
+    }
+
     /// Where the next packet will be read.
     pub(crate) fn announce_playback(&mut self, len: u64) {
         let unread = self.unread.map(|a| a.cluster_offset);
@@ -510,17 +529,8 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
 
     /// Finds the cluster for `target_us` and tells the source about it.
     fn approach(&mut self, target_us: i64) -> Result<Approach, Error> {
-        let primary_id = primary_track(self.tracks.iter())
-            .ok_or_else(|| Error::SeekFailed("no tracks".into()))?;
-
-        let target_ticks = us_to_ticks(target_us, self.timestamp_scale);
-        let goal = Goal {
-            primary_id,
-            ticks: target_ticks,
-            duration_ticks: self
-                .duration_us
-                .map(|us| us_to_ticks(us, self.timestamp_scale)),
-        };
+        let goal = (self.goal(target_us)).ok_or_else(|| Error::SeekFailed("no tracks".into()))?;
+        let (primary_id, target_ticks) = (goal.primary_id, goal.ticks);
 
         // 1. Ensure Cues are loaded if available.
         if !self.cues.know(goal) {

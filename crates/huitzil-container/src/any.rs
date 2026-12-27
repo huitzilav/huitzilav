@@ -63,6 +63,9 @@ pub struct OpenOptions {
     /// Keep unknown Matroska tracks in file order and include leading pictures
     /// decoded after the seek keyframe, even when presented before it.
     pub preserve_file_packets: bool,
+    /// Don't wait for the index of an MKV that has yet to arrive. It is announced as usual, and
+    /// the first seek waits for it. Ask [`AnyDemuxer::landing_ready`] before that.
+    pub late_index: bool,
 }
 
 macro_rules! open_format {
@@ -177,6 +180,16 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
             #[cfg(feature = "matroska")]
             Self::Mkv(d) => Ok(d.seek_by_index(time_us)?),
             _ => self.seek(time_us),
+        }
+    }
+    /// Whether [`Self::seek_by_index`] can tell the landing at once. False if the index of an MKV
+    /// has yet to arrive, or doesn't have the place.
+    pub fn landing_ready(&mut self, time_us: i64) -> bool {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => d.landing_ready(time_us),
+            _ => true,
         }
     }
     /// Tells the source of an MKV or MP4 that playback goes on from here and soon needs `len`

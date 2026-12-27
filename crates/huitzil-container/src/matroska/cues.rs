@@ -104,6 +104,22 @@ impl Cues {
         self.loaded || self.part.as_ref().is_some_and(|p| p.has(goal))
     }
 
+    /// Whether `load` finds all that it reads first without waiting.
+    pub(super) fn at_hand<S: ByteSource>(
+        &self,
+        reader: &mut StreamReader<S>,
+        limits: &Limits,
+    ) -> bool {
+        let Some(first) = &self.announced else {
+            return false;
+        };
+        let back = reader.pos();
+        reader.seek_to(first.start);
+        let here = reader.ready(first.end - first.start);
+        reader.seek_to(back);
+        here && self.extent(reader.size(), limits).is_some()
+    }
+
     /// Reads the cues, or of long ones that have yet to arrive only the part that has the goal
     /// (MKV-D48).
     pub(super) fn load<S: ByteSource>(

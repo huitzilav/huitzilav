@@ -151,9 +151,12 @@ typedef struct huitzil_pks_packet {
  * it starts from. landed_us then comes from the index, and connection errors
  * there come from read. If the index of a file is wrong, the packets begin at
  * another keyframe close by.
+ * If the index of an MKV has yet to arrive, wait_open doesn't wait for it
+ * either. landed_us and list_position_us are then unknown, and a thread looks
+ * up the place meanwhile. The first video packet is the keyframe it starts at.
  * list_position_us is landed_us minus zero_us for files. File seeks ignore
  * tolerance and go back to a video keyframe. Interrupt also stops a file seek.
- * Files have no worker or queue. create is HLS only, unsupported without hls.
+ * Files have no queue, and no other worker than this. create is HLS only, unsupported without hls.
  *
  * Threads
  *

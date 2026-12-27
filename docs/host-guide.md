@@ -129,6 +129,8 @@ An MKV or MP4 can say where playback begins before anything of that place has ar
 then `picture_known()`. If it returns true, `tracks()` is complete: call `seek_by_index(t)`, which leaves reading
 at the place to the first packet (MKV-D52), and `announce_playback(len)` with the number of bytes that you need soon.
 If it returns false, call `seek(t)` and read the first keyframe before you set up the decoder.
+With `OpenOptions::late_index` the open doesn't wait for the index of an MKV either. If `landing_ready(t)` returns
+false after it, `seek_by_index(t)` would wait, so call it on another thread while you set up the decoder.
 The packet interface in C does this on its own (PKS-D21).
 
 ### Sharing a file across threads

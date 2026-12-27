@@ -63,6 +63,36 @@ fn the_place_loads_in_the_meantime() {
     assert_eq!((wait, still), (0., 0.));
 }
 
+/// With `late_index` the open takes as long as at the beginning of the film, and the cues are on their way.
+#[test]
+fn a_late_index() {
+    let film = Arc::new(Film::new(&long(300)));
+    let time = (film.clusters / 2 * STEP) as i64 * 1000;
+    let opened = |start: i64, late: bool| {
+        // Nothing of the end of the file comes with the opening.
+        let source = Distant::new(film.clone(), SPEED, (OPENING.0, 0));
+        let mut options = OpenOptions::default();
+        options.start_time_us = Some(start);
+        options.late_index = late;
+        let mut d = try_open(&source, &options).unwrap();
+        let ready = d.landing_ready(time);
+        (source.now(), ready, source, d)
+    };
+    let (beginning, ..) = opened(0, false);
+    let (waited, known, ..) = opened(time, false);
+    let (at_once, ready, source, mut d) = opened(time, true);
+    assert_eq!((known, ready), (true, false));
+    assert!(waited >= beginning + 0.9, "{waited} {beginning}");
+    assert!(at_once <= beginning + 0.1, "{at_once} {beginning}");
+    // The app was busy for so long.
+    source.line.lock().unwrap().now += 1.5;
+    assert!(d.landing_ready(time));
+    let before = source.now();
+    let landing = d.seek_by_index(time).unwrap();
+    assert_eq!(landing, SeekOutcome::Done { landed_us: time });
+    assert_eq!(source.now(), before);
+}
+
 /// The cues give other times than the film. It plays from where any seek would land.
 #[test]
 fn wrong_times() {

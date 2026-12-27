@@ -29,6 +29,8 @@ pub(super) struct Opening<S> {
     postponed: Vec<u64>,
     /// Where the host will seek to first, until its landing has been announced (MKV-D49).
     start_time: Option<i64>,
+    /// Never wait for the cues.
+    late_index: bool,
     cues_pinned: bool,
 }
 
@@ -43,11 +45,15 @@ const HEADER_WINDOW: u64 = 4096;
 
 impl<S: ByteSource> Opening<S> {
     /// Reads up to the start of the Segment (MKV-D01, MKV-D04).
-    pub(super) fn new(source: S, limits: Limits, start_time: Option<i64>) -> Result<Self, Error> {
+    pub(super) fn new(
+        source: S,
+        limits: Limits,
+        options: &crate::any::OpenOptions,
+    ) -> Result<Self, Error> {
         let mut reader = StreamReader::new(source);
         parse_ebml_header(&mut reader, &limits)?;
         let segment = find_segment_header(&mut reader, &limits)?;
-        let start_time = start_time.filter(|&t| t > 0 && reader.seekable());
+        let start_time = (options.start_time_us).filter(|&t| t > 0 && reader.seekable());
         Ok(Self {
             reader,
             limits,
@@ -69,6 +75,7 @@ impl<S: ByteSource> Opening<S> {
             seen_attachments: false,
             postponed: Vec::new(),
             start_time,
+            late_index: options.late_index,
             cues_pinned: false,
         })
     }
@@ -341,8 +348,13 @@ impl<S: ByteSource> Opening<S> {
         if self.cues.location.is_none() {
             return Ok(());
         }
+        let known = self.cues.know(goal);
+        if self.late_index && !known && !self.cues.at_hand(&mut self.reader, &self.limits) {
+            // Maybe at the next chance, else the first seek waits for them.
+            return Ok(());
+        }
         self.start_time = None;
-        if !self.cues.know(goal) {
+        if !known {
             let (reader, limits) = (&mut self.reader, &self.limits);
             let result = self
                 .cues
