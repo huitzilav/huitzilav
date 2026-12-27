@@ -119,7 +119,14 @@ impl State {
             .unwrap_or(self.video.interval);
         self.video.last_time = Some(time);
         let stats = &mut self.report.video;
-        if offset < -interval && self.video.shown {
+        if offset < -interval
+            && self.video.shown
+            && self
+                .video
+                .frames
+                .front()
+                .is_some_and(|next| next.time > time && next.time <= clock + 0.000_001)
+        {
             stats.dropped += 1;
             return false;
         }

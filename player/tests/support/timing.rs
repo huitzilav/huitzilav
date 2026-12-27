@@ -40,3 +40,21 @@ fn first_block_after_seek() {
     assert_eq!(position, 3.);
     assert_eq!(clock.sample(t + Duration::from_secs(2), 3., 60., true), 3.);
 }
+
+#[test]
+fn late_without_replacement() {
+    let session = Session {
+        start: Instant::now(),
+        state: Default::default(),
+        changed: Default::default(),
+        interrupt: huitzil_transport_http::Interrupter::new(),
+    };
+    let mut s = State::default();
+    s.video.shown = true;
+    s.video.interval = 0.04;
+    for i in 0..6 {
+        let t = f64::from(i) * 0.04;
+        assert!(s.record(t, Instant::now(), &session, false, t + 0.1));
+    }
+    assert_eq!(s.report.video.dropped, 0);
+}

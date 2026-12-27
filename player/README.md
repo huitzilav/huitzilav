@@ -101,7 +101,7 @@ On playback failure some fields may still be zero or empty.
 | `video_codec`, `width`, `height`, `bits` | Selected video codec, visible dimensions in pixels and decoded bit depth |
 | `first_picture_ms` | Milliseconds from session start to the first picture selected for display, or null |
 | `pictures_shown` | Pictures presented, including simulated presentations in hidden mode |
-| `pictures_dropped` | Pictures skipped because they were more than one frame behind the clock |
+| `pictures_dropped` | Pictures more than one frame behind the clock skipped because a newer picture was already due |
 | `pictures_late` | Presented pictures more than 1 ms behind the clock |
 | `longest_gap_ms` | Longest wall-time gap between presentations within one seek generation, including pauses |
 | `offset_ms` | Picture timestamp minus clock at presentation, in milliseconds. `median`, `p95` and `worst` rank by absolute offset and retain the sign. Fast mode has zero offset |
