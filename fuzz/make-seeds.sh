@@ -9,8 +9,21 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 container=$repo/crates/huitzil-container/tests/fixtures
 hls=$repo/crates/huitzil-hls/tests/fixtures
 
-for t in mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup; do
+for t in audio mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup; do
     mkdir -p "$FUZZ_DIR/$t/seeds" "$FUZZ_DIR/$t/corpus" "$FUZZ_DIR/$t/artifacts"
+done
+
+audio=$FUZZ_DIR/audio/seeds
+# Codec, channels minus one, settings length, then flags, cuts and packet length.
+printf '\x00\x01\x00\x00\x00\x00\x0f\x00\xff\xf8\x69\x18\x00\x00\xbf\x03\x58\xfd\x03\x12\x8b\xaa\x9a' > "$audio/appendix"
+printf '\x09\x00\x00\x00\x03\x00\x02\x00ab\x03\x00\x01\x04\x00abcd' > "$audio/pcm"
+for f in "$repo"/crates/huitzil-audio/tests/fixtures/*.flac; do
+    {
+        printf '\x00\x00\x22'
+        dd if="$f" bs=1 skip=8 count=34 status=none
+        printf '\x00\x00\x00\xff\xff'
+        ffmpeg -v error -i "$f" -map 0:a -frames:a 1 -c copy -f data -
+    } > "$audio/$(basename "$f")"
 done
 
 # shellcheck disable=SC2034 # the modes are used by name in seeds()

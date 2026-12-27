@@ -12,6 +12,7 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+huitzil-audio = { path = "../crates/huitzil-audio" }
 huitzil-packet-source = { path = "../crates/huitzil-packet-source", default-features = false }
 huitzil = { package = "huitzil-capi", path = "../crates/huitzil-capi", features = ["fuzzing"] }
 libfuzzer-sys = "0.4"
@@ -167,3 +168,13 @@ path = "fuzz_targets/file_source.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "audio"
+path = "fuzz_targets/audio.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+overflow-checks = true

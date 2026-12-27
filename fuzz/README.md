@@ -26,6 +26,7 @@ workspace: normal builds never see it.
 | `avi` | `AviDemuxer`: AVI with idx1 or OpenDML indexes, AVIX parts |
 | `subtitles` | SRT, WebVTT and ASS files, their fonts and font names |
 | `sup` | PGS subtitle files |
+| `audio` | PCM and FLAC packets, settings changes, cuts and resets |
 | `audio_profile` | `dts_profile`, `truehd_profile`, `eac3_profile` on the input, and `audio_profile` with the codec chosen by the first byte |
 
 A demuxer target opens the input, reads packets, seeks up to four times and reads on, with the

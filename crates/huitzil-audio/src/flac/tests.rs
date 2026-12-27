@@ -377,3 +377,77 @@ fn md5(mut bytes: Vec<u8>) -> Vec<u8> {
     }
     state.into_iter().flat_map(u32::to_le_bytes).collect()
 }
+
+#[test]
+fn header_codes() {
+    let blocks = [
+        0, 192, 576, 1152, 2304, 4608, 19, 65535, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768,
+    ];
+    let rates = [
+        768000, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000,
+        37000, 12345, 123450, 0,
+    ];
+    for code in 0..=255u8 {
+        let mut data = vec![255, 249, code, 0, 254, 191, 191, 191, 191, 191, 191];
+        match code >> 4 {
+            6 => data.push(18),
+            7 => data.extend(65534u16.to_be_bytes()),
+            _ => (),
+        }
+        match code & 15 {
+            12 => data.push(37),
+            13 | 14 => data.extend(12345u16.to_be_bytes()),
+            _ => (),
+        }
+        data.push(crc::header(&data));
+        let h = header::parse(&data, (768000, 15));
+        let count = blocks[usize::from(code >> 4)];
+        let rate = rates[usize::from(code & 15)];
+        if count == 0 || rate == 0 {
+            assert!(h.is_none())
+        } else {
+            let h = h.unwrap();
+            assert_eq!(
+                (h.count, h.format.sample_rate, h.len),
+                (count, rate, data.len())
+            );
+        }
+    }
+    for (sync, number) in [
+        (248, "fe808888888888"),
+        (249, "c080"),
+        (249, "80"),
+        (249, "c200"),
+    ] {
+        let mut data = vec![255, sync, 0x19, 8];
+        data.extend(bytes(number));
+        data.push(crc::header(&data));
+        assert!(header::parse(&data, (0, 0)).is_none());
+    }
+}
+
+#[test]
+fn residual_limits() {
+    for (folded, expected) in [
+        (0xffff_fffeu32, Some(i32::MAX)),
+        (0xffff_fffd, Some(-i32::MAX)),
+        (u32::MAX, None),
+    ] {
+        let mut w = Writer::new(14, 1);
+        w.put(8, 16); // fixed order zero
+        w.put(2, 1);
+        w.put(4, 0);
+        w.put(5, 30);
+        w.put(4, 1);
+        w.put(30, i64::from(folded));
+        let mut out = vec![];
+        let r = Frames::default().decode(&w.finish(), &mut out);
+        assert_eq!(r.is_ok(), expected.is_some());
+        assert_eq!(
+            out.first().copied(),
+            expected.map(|s| s as f32 / 2147483648.)
+        );
+    }
+    let mut b = bits::Bits::new(&[0; 256]);
+    assert_eq!(b.unary(), None);
+}
