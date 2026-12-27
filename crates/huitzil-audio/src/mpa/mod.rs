@@ -48,14 +48,23 @@ impl Decoder for Frames {
 impl Frames {
     fn packet(&mut self, mut data: &[u8], out: &mut Vec<f32>) -> Result<AudioFormat, Error> {
         let mut format = None;
+        let mut scanning = false;
         while !data.is_empty() {
             let Some(h) = Header::parse(data) else {
                 if format.is_some() {
                     return Err(Error::Damaged);
                 }
+                scanning = true;
                 data = &data[1..];
                 continue;
             };
+            // Inside a prefix, a sync word alone can be accidental. Check where
+            // the next frame should begin before touching the decoder history.
+            if scanning && h.len < data.len() && Header::parse(&data[h.len..]).is_none() {
+                data = &data[1..];
+                continue;
+            }
+            scanning = false;
             if format.is_some_and(|f| f != h.format()) {
                 return Err(Error::Damaged);
             }

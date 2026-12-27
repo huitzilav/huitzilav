@@ -88,6 +88,11 @@ fn framing() {
     let mut out = vec![];
     decoder.decode(data, &mut expected).unwrap();
     decoder.reset();
+    let mut prefixed = vec![1, 255, 251, 144, 0, 1, 2, 3];
+    prefixed.extend_from_slice(data);
+    decoder.decode(&prefixed, &mut out).unwrap();
+    assert_eq!(out, expected);
+    decoder.reset();
     let mut free = b"junk".to_vec();
     for frame in packets(data) {
         let start = free.len();
