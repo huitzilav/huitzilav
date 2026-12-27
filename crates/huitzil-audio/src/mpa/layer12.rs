@@ -131,7 +131,7 @@ pub fn decode(h: Header, data: &[u8], filter: &mut Filter, out: &mut [f32]) -> O
         } else {
             block::<3>(&mut bits, bands, bound, part, &mut dst)?
         }
-        filter.apply(&mut dst, h.channels, pcm);
+        filter.apply::<12>(&mut dst, h.channels, pcm);
     }
     Some(())
 }

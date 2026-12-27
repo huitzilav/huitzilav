@@ -156,7 +156,7 @@ impl State {
                 for ch in 0..h.channels {
                     transform::apply(&mut bands[ch], &mut self.overlap[ch], &pair[ch]);
                 }
-                filter.apply(&mut bands, h.channels, pcm);
+                filter.apply::<18>(&mut bands, h.channels, pcm);
             }
         } else {
             // The output is already silent. Discard overlap across the discontinuity.

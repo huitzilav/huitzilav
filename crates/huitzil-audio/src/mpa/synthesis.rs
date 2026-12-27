@@ -26,8 +26,8 @@ fn dct8(x: &mut [f32; 8]) {
         (t + f - g) * 2.5629156,
     ];
 }
-fn dct(x: &mut [f32; 576], slots: usize) {
-    for k in 0..slots {
+fn dct<const SLOTS: usize>(x: &mut [f32; 576]) {
+    for k in 0..SLOTS {
         let mut t = [[0.; 8]; 4];
         for (i, [u, v, w]) in SEC.into_iter().enumerate() {
             let (a, b, c, d) = (
@@ -66,23 +66,45 @@ impl Default for Filter {
     }
 }
 impl Filter {
-    pub fn apply(&mut self, bands: &mut Bands, channels: usize, out: &mut [f32]) {
-        let slots = out.len() / 32 / channels;
+    pub fn apply<const SLOTS: usize>(
+        &mut self,
+        bands: &mut Bands,
+        channels: usize,
+        out: &mut [f32],
+    ) {
         for plane in &mut bands[..channels] {
-            dct(plane, slots)
+            dct::<SLOTS>(plane)
         }
-        for (i, pcm) in out.chunks_exact_mut(64 * channels).enumerate() {
+        if channels == 1 {
+            self.output::<1, SLOTS>(bands, out)
+        } else {
+            self.output::<2, SLOTS>(bands, out)
+        }
+        self.0.copy_within(SLOTS..SLOTS + 15, 0);
+    }
+    fn output<const CHANNELS: usize, const SLOTS: usize>(
+        &mut self,
+        bands: &Bands,
+        out: &mut [f32],
+    ) {
+        let (frames, _) = out.as_chunks_mut::<CHANNELS>();
+        for (i, pcm) in frames
+            .as_chunks_mut::<64>()
+            .0
+            .iter_mut()
+            .take(SLOTS / 2)
+            .enumerate()
+        {
             let rows = self.0[i * 2..].first_chunk_mut::<17>().unwrap();
-            synth(rows, bands, i * 2, channels, pcm)
+            synth(rows, bands, i * 2, pcm)
         }
-        self.0.copy_within(slots..slots + 15, 0);
     }
 }
 const SCALE: f32 = 1. / 32768.;
-fn centre(rows: &[Row], ch: usize, pcm: &mut [f32], channels: usize) {
+fn centre<const N: usize>(rows: &[Row], ch: usize, pcm: &mut [[f32; N]; 64], start: usize) {
     let a = |i: usize| rows[i][15][ch];
     let b = |i: usize| rows[i][15][ch + 2];
-    pcm[0] = ((a(14) - a(0)) * 29.
+    pcm[start][ch] = ((a(14) - a(0)) * 29.
         + (a(1) + a(13)) * 213.
         + (a(12) - a(2)) * 459.
         + (a(3) + a(11)) * 2037.
@@ -91,19 +113,25 @@ fn centre(rows: &[Row], ch: usize, pcm: &mut [f32], channels: usize) {
         + (a(8) - a(6)) * 37489.
         + a(7) * 75038.)
         * SCALE;
-    pcm[16 * channels] =
+    pcm[start + 16][ch] =
         (b(14) * 104. + b(12) * 1567. + b(10) * 9727. + b(8) * 64019. - b(6) * 9975. - b(4) * 45.
             + b(2) * 146.
             - b(0) * 5.)
             * SCALE;
 }
 // Each lane holds one channel of one of two adjacent time slots.
-fn synth(rows: &mut [Row; 17], [left, right]: &Bands, k: usize, channels: usize, pcm: &mut [f32]) {
+fn synth<const N: usize>(
+    rows: &mut [Row; 17],
+    [left, right]: &Bands,
+    k: usize,
+    pcm: &mut [[f32; N]; 64],
+) {
+    assert!(k <= 16);
     for j in 0..2 {
         let p = k + j;
         rows[15 + j][15] = [left[p + 288], right[p + 288], left[p], right[p]];
-        for ch in 0..channels {
-            centre(&rows[j..], ch, &mut pcm[j * 32 * channels + ch..], channels)
+        for ch in 0..N {
+            centre(&rows[j..], ch, pcm, j * 32)
         }
     }
     for (i, w) in WINDOW.iter().rev().enumerate() {
@@ -116,19 +144,23 @@ fn synth(rows: &mut [Row; 17], [left, right]: &Bands, k: usize, channels: usize,
         rows[14][i][3] = right[q];
         let mut a = [0.; 4];
         let mut b = [0.; 4];
-        for (j, &[u, v]) in w.as_chunks::<2>().0.iter().enumerate() {
+        for (j, &[u, v, r, s]) in w.as_chunks::<4>().0.iter().enumerate() {
+            let j = j * 2;
             let x = rows[15 - j][i];
             let y = rows[j][i];
             for lane in 0..4 {
-                let diff = x[lane] * u - y[lane] * v;
-                a[lane] += if j % 2 == 0 { diff } else { -diff };
+                a[lane] += x[lane] * u - y[lane] * v;
                 b[lane] += x[lane] * v + y[lane] * u;
+                let next = rows[14 - j][i][lane];
+                let prev = rows[j + 1][i][lane];
+                a[lane] += prev * s - next * r;
+                b[lane] += next * s + prev * r;
             }
         }
         for j in 0..2 {
-            for ch in 0..channels {
-                pcm[(32 * j + 15 - i) * channels + ch] = a[j * 2 + ch] * SCALE;
-                pcm[(32 * j + 17 + i) * channels + ch] = b[j * 2 + ch] * SCALE;
+            for ch in 0..N {
+                pcm[32 * j + 15 - i][ch] = a[j * 2 + ch] * SCALE;
+                pcm[32 * j + 17 + i][ch] = b[j * 2 + ch] * SCALE;
             }
         }
     }
