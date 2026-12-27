@@ -134,10 +134,7 @@ impl Fonts {
         let lines = self.layout(text, scale, width as f32 * 0.9, max_rows as usize);
         let rows = lines.len() as u32;
         let height = rows * step + edge * 2;
-        let mut bitmap = Bitmap {
-            height,
-            pixels: vec![0; width as usize * height as usize * 4],
-        };
+        let mut white = vec![0; width as usize * height as usize];
         for (row, line) in lines.into_iter().enumerate() {
             let left = (width as f32 - line.width) / 2.;
             let baseline = (edge + row as u32 * step) as f32 + step as f32 * 0.72;
@@ -149,14 +146,40 @@ impl Fonts {
                         let x = min.x as i32 + x as i32;
                         let y = min.y as i32 + y as i32;
                         if (0..width as i32).contains(&x) && (0..height as i32).contains(&y) {
-                            bitmap.paint(width, x as u32, y as u32, edge, (255. * coverage) as u8);
+                            let point = &mut white[y as usize * width as usize + x as usize];
+                            *point = (*point).max((255. * coverage) as u8);
                         }
                     });
                 }
             }
         }
-        bitmap
+        // Premultiplied white over a black outline. Only the alpha extends past the letters.
+        let alpha = spread(&spread(&white, 1, edge), width, edge);
+        Bitmap {
+            height,
+            pixels: white
+                .iter()
+                .zip(alpha)
+                .flat_map(|(&w, a)| [w, w, w, a])
+                .collect(),
+        }
     }
+}
+
+/// The largest value up to `edge` places away in both directions. Whole rows at a time, because the main loop waits for it.
+/// The margins of the text are wider than the edge, so nothing runs into the next row.
+fn spread(from: &[u8], stride: u32, edge: u32) -> Vec<u8> {
+    let mut to = from.to_vec();
+    for distance in (1..=edge).map(|n| (n * stride) as usize) {
+        let rest = from.len().saturating_sub(distance);
+        for (a, b) in to[from.len() - rest..].iter_mut().zip(&from[..rest]) {
+            *a = (*a).max(*b);
+        }
+        for (a, b) in to[..rest].iter_mut().zip(&from[from.len() - rest..]) {
+            *a = (*a).max(*b);
+        }
+    }
+    to
 }
 
 #[derive(Default)]
@@ -168,24 +191,6 @@ struct Line {
 pub struct Bitmap {
     pub height: u32,
     pub pixels: Vec<u8>,
-}
-
-impl Bitmap {
-    // Premultiplied white over a black outline. Only the alpha extends past the glyph.
-    fn paint(&mut self, width: u32, x: u32, y: u32, edge: u32, value: u8) {
-        if value == 0 {
-            return;
-        }
-        let i = ((y * width + x) * 4) as usize;
-        let white = self.pixels[i].max(value);
-        self.pixels[i..i + 3].fill(white);
-        for row in y.saturating_sub(edge)..=(y + edge).min(self.height - 1) {
-            for col in x.saturating_sub(edge)..=(x + edge).min(width - 1) {
-                let alpha = &mut self.pixels[((row * width + col) * 4 + 3) as usize];
-                *alpha = (*alpha).max(value);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
