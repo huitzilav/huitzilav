@@ -9,6 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
+ab_glyph = "0.2"
 cros-codecs = { version = "0.0.6", features = ["vaapi"] }
 glow = "0.17"
 huitzil-audio = { path = "../crates/huitzil-audio" }

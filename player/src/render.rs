@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #![allow(unsafe_code)]
+mod overlay;
 use crate::{
     Failure::Open,
     Result,
@@ -129,13 +130,13 @@ void main(){
     gl_Position=vec4(p*2.0-1.0,0.0,1.0);
 }"#;
 
-fn program(gl: &Context) -> Result<NativeProgram> {
+fn program(gl: &Context, fragment: &str) -> Result<NativeProgram> {
     // SAFETY: the current GLES 3 context owns the program and both shaders.
     unsafe {
         let p = gl.create_program().map_err(|_| Open)?;
         for (kind, source) in [
             (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, include_str!("picture.frag")),
+            (glow::FRAGMENT_SHADER, fragment),
         ] {
             let shader = gl.create_shader(kind).map_err(|_| Open)?;
             gl.shader_source(shader, source);
@@ -172,6 +173,7 @@ pub struct Renderer {
     window: Window,
     params: VideoParams,
     fullscreen: bool,
+    overlay: overlay::Overlay,
 }
 
 fn aspect(p: &VideoParams) -> f64 {
@@ -235,7 +237,7 @@ impl Renderer {
             })
         };
         let egl = Egl::load(video)?;
-        let program = program(&gl)?;
+        let program = program(&gl, include_str!("picture.frag"))?;
         Ok(Self {
             gl,
             egl,
@@ -247,6 +249,7 @@ impl Renderer {
             window,
             params,
             fullscreen: false,
+            overlay: Default::default(),
         })
     }
 
@@ -280,7 +283,10 @@ impl Renderer {
         let _ = self.window.set_fullscreen(self.fullscreen);
     }
 
-    pub fn draw(&mut self, frame: Option<Frame>) -> Result<()> {
+    pub fn draw(&mut self, frame: Option<Frame>, text: Option<String>) -> Result<()> {
+        if let Some(text) = text {
+            self.overlay.set(text)
+        }
         if let Some(frame) = frame {
             self.previous = self.current.replace(frame)
         }
@@ -294,16 +300,13 @@ impl Renderer {
         let (sw, sh) = self.window.size_in_pixels();
         let (w, h) = fit(aspect(&self.params), sw, sh);
         let gl = &self.gl;
+        let x = (sw as i32 - w as i32) / 2;
+        let y = (sh as i32 - h as i32) / 2;
         self.uniforms(&picture, size.width, size.height, top_left);
         // SAFETY: textures and program belong to the current context. The
         // vertex shader generates a triangle without client-side arrays.
         unsafe {
-            gl.viewport(
-                (sw as i32 - w as i32) / 2,
-                (sh as i32 - h as i32) / 2,
-                w as i32,
-                h as i32,
-            );
+            gl.viewport(x, y, w as i32, h as i32);
             gl.clear(glow::COLOR_BUFFER_BIT);
             for (i, texture) in planes.into_iter().enumerate() {
                 gl.active_texture(glow::TEXTURE0 + i as u32);
@@ -314,6 +317,7 @@ impl Renderer {
                 return Err(Open);
             }
         }
+        self.overlay.draw(gl, self.program, x, y, w, h)?;
         self.window.gl_swap_window();
         Ok(())
     }

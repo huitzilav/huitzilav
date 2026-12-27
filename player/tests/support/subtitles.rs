@@ -61,3 +61,17 @@ fn overlaps_and_expiry() {
     assert_eq!(report.subtitles_shown, 3);
     assert!((report.subtitle_late_ms - 100.).abs() < 0.001);
 }
+
+#[test]
+fn queue_limit_and_seek() {
+    let mut cues = Cues::default();
+    let mut report = Report::default();
+    cues.push(0., 2., "x".repeat(LIMIT));
+    assert_eq!(cues.update(0., None, &mut report), None);
+    cues.push(1., 3., "a".into());
+    assert_eq!(cues.update(2., Some(2.), &mut report).as_deref(), Some("a"));
+    assert_eq!(report.subtitle_late_ms, 0.);
+    cues.clear();
+    assert_eq!(cues.update(2., Some(2.), &mut report).as_deref(), Some(""));
+    assert_eq!(cues.bytes, 0);
+}

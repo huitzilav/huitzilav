@@ -96,6 +96,7 @@ pub struct Cues {
     lines: Vec<Cue>,
     bytes: usize,
     redraw: bool,
+    delay: Option<f64>,
 }
 
 impl Cues {
@@ -125,6 +126,7 @@ impl Cues {
     }
 
     fn update(&mut self, time: f64, seek: Option<f64>, report: &mut Report) -> Option<String> {
+        self.delay = None;
         let mut changed = std::mem::take(&mut self.redraw);
         self.lines.retain_mut(|c| {
             if time >= c.end {
@@ -137,7 +139,9 @@ impl Cues {
                 changed = true;
                 report.subtitles_shown += 1;
                 if seek.is_none_or(|t| c.start > t) {
-                    report.subtitle_late_ms = report.subtitle_late_ms.max((time - c.start) * 1000.);
+                    // Lines are in start order, so the first new one is the latest.
+                    let delay = self.delay.get_or_insert((time - c.start) * 1000.);
+                    report.subtitle_late_ms = report.subtitle_late_ms.max(*delay);
                 }
             }
             true
@@ -195,6 +199,15 @@ impl State {
                 seconds(t, p.duration),
                 clean(t.codec.codec, &String::from_utf8_lossy(&p.data)),
             );
+        }
+    }
+
+    pub fn subtitle_drawn(&mut self, elapsed: std::time::Duration) {
+        if let Some(delay) = self.cues.delay.take() {
+            self.report.subtitle_late_ms = self
+                .report
+                .subtitle_late_ms
+                .max(delay + elapsed.as_secs_f64() * 1000.);
         }
     }
 

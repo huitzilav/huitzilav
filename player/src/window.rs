@@ -100,16 +100,16 @@ impl Window {
             renderer.toggle()
         }
     }
-    pub fn show(&mut self, frame: Option<Frame>, _text: Option<String>) -> Result<()> {
+    pub fn show(&mut self, frame: Option<Frame>, text: Option<String>) -> Result<()> {
         #[cfg(test)]
         if frame.is_some() {
             tests::after_picture();
         }
         if let Some(renderer) = &mut self.renderer
-            && (self.redraw || frame.is_some())
+            && (self.redraw || frame.is_some() || text.is_some())
         {
             self.redraw = false;
-            renderer.draw(frame)?;
+            renderer.draw(frame, text)?;
         }
         Ok(())
     }

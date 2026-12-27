@@ -3,6 +3,7 @@
 
 mod controls;
 mod input;
+mod letters;
 mod output;
 mod playback;
 mod reader;
@@ -189,8 +190,15 @@ fn play(o: &Options) -> Result<Report> {
             }
             let (frame, text) = timing::next(&session, o.fast);
             let wait = frame.is_none();
+            let drawing = (!o.hidden && text.is_some()).then(Instant::now);
             if window.show(frame, text).is_err() {
                 window.disable(&session)
+            } else if let Some(start) = drawing {
+                session
+                    .state
+                    .lock()
+                    .unwrap()
+                    .subtitle_drawn(start.elapsed());
             }
             if wait {
                 let state = session.state.lock().unwrap();
