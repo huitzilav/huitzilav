@@ -105,8 +105,6 @@ impl Fetcher<'_> {
                 Box::new(HttpSource::open_with_client(&self.client, cfg, mode)?)
             } else {
                 cfg.own_connections = true;
-                // A speculative suffix can fetch a small file a second time.
-                cfg.warm_open_connection = false;
                 cfg.http2 = true;
                 cfg.http3 = true;
                 let reader = Arc::new(SharedReader::new(&self.client, cfg));

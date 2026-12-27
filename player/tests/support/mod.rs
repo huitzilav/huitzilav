@@ -82,15 +82,22 @@ fn answer(
 }
 
 pub fn serve<T>(fail: bool, run: impl FnOnce(String) -> T) -> T {
-    serve_bytes(&wave(96000, 4, 4), fail, run).0
+    let pause = Duration::from_secs(3);
+    serve_bytes(&wave(96000, 4, 4), fail, pause, run).0
 }
 
-pub fn serve_bytes<T>(data: &[u8], fail: bool, run: impl FnOnce(String) -> T) -> (T, usize) {
+/// Holds back everything after the first mebibyte for `pause`. Also returns how many bytes it sent.
+pub fn serve_bytes<T>(
+    data: &[u8],
+    fail: bool,
+    pause: Duration,
+    run: impl FnOnce(String) -> T,
+) -> (T, usize) {
     let sent = AtomicUsize::new(0);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let stop = AtomicBool::new(false);
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + pause;
     let result = thread::scope(|scope| {
         scope.spawn(|| {
             for socket in listener.incoming() {
