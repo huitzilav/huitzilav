@@ -134,6 +134,24 @@ impl<S: ByteSource> Reader<S> {
         self.advance(n);
         Ok(d)
     }
+    /// Pass over bytes, without loading them where the source can seek.
+    #[cfg(feature = "flac")]
+    pub(crate) fn skip(&mut self, mut n: usize) -> Result<(), Error> {
+        while n > 0 {
+            let here = n.min(self.bytes().len());
+            self.advance(here);
+            n -= here;
+            if n > 0 && self.source.seekable() {
+                self.jump(self.pos.saturating_add(n as u64));
+                return Ok(());
+            }
+            self.fill(1)?;
+            if n > 0 && self.bytes().is_empty() {
+                return Err(Error::NoSync);
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn warn(&mut self, rule: &'static str) {
         if self.diagnostics.len() < 1024 {
             self.diagnostics.push(Diagnostic {

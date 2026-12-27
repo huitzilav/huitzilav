@@ -21,19 +21,10 @@ pub(crate) fn info(d: &[u8]) -> Result<Track, Error> {
     t.duration = (n != 0).then_some(n);
     Ok(t)
 }
-fn crc(d: &[u8], width: u32, poly: u16) -> u16 {
-    let mut v = 0u16;
-    for &b in d {
-        v ^= (b as u16) << (width - 8);
-        for _ in 0..8 {
-            v = if v & (1 << (width - 1)) != 0 {
-                (v << 1) ^ poly
-            } else {
-                v << 1
-            }
-        }
-    }
-    v & (u16::MAX >> (16 - width))
+fn crc8(d: &[u8]) -> u8 {
+    d.iter().fold(0, |v, &b| {
+        (0..8).fold(v ^ b, |v, _| (v << 1) ^ if v & 128 != 0 { 7 } else { 0 })
+    })
 }
 pub(crate) fn header(d: &[u8], fixed: i64) -> Option<(i64, i64)> {
     if d.len() < 6
@@ -78,11 +69,26 @@ pub(crate) fn header(d: &[u8], fixed: i64) -> Option<(i64, i64)> {
         15 => return None,
         _ => 0,
     };
-    if crc(d.get(..=i)?, 8, 7) != 0 {
+    if crc8(d.get(..=i)?) != 0 {
         return None;
     }
     Some((if d[1] & 1 == 0 { num * fixed } else { num }, len))
 }
+const CRC16: [u16; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut v = (i as u16) << 8;
+        let mut bit = 0;
+        while bit < 8 {
+            v = (v << 1) ^ if v & 0x8000 != 0 { 0x8005 } else { 0 };
+            bit += 1
+        }
+        table[i] = v;
+        i += 1
+    }
+    table
+};
 pub struct FlacDemuxer<S, A> {
     r: Reader<S>,
     a: A,
@@ -91,6 +97,8 @@ pub struct FlacDemuxer<S, A> {
     index: BTreeMap<i64, u64>,
     base: i64,
     next: i64,
+    // Bytes read again because a frame had no valid end.
+    reread: u64,
 }
 impl<S: ByteSource, A: Allocator> FlacDemuxer<S, A> {
     pub fn open(source: S, a: A, limits: Limits) -> Result<Self, Error> {
@@ -106,12 +114,15 @@ impl<S: ByteSource, A: Allocator> FlacDemuxer<S, A> {
             let h = r.take(4)?;
             let kind = h[0] & 127;
             let n = u32::from_be_bytes([0, h[1], h[2], h[3]]);
-            check(
-                "metadata",
-                r.pos.saturating_add(n.into()),
-                limits.max_box_size,
-            )?;
-            let d = r.take(n as usize)?;
+            // FLAC-D04. Load only what is used and step over the rest.
+            let used = match kind {
+                0 => n as usize,
+                3 => (n as usize).min(limits.max_mkv_index_entries.saturating_mul(18)),
+                _ => 0,
+            };
+            check("metadata", used as u64, limits.max_box_size)?;
+            let d = r.take(used)?;
+            r.skip(n as usize - used)?;
             match kind {
                 0 if t.is_none() => t = Some(info(&d)?),
                 0 | 127 => return Err(Error::NoSync),
@@ -151,6 +162,7 @@ impl<S: ByteSource, A: Allocator> FlacDemuxer<S, A> {
             index,
             base: 0,
             next: 0,
+            reread: 0,
         })
     }
     pub fn tracks(&self) -> &[Track] {
@@ -180,27 +192,50 @@ impl<S: ByteSource, A: Allocator> FlacDemuxer<S, A> {
             self.r.advance(1)
         }
     }
+    /// FLAC-D02. Length of the frame at the cursor. Sound can look like a header, so the checksum decides which
+    /// header ends the frame. None drops a damaged frame, up to the first header after it.
+    fn frame_end(&mut self, len: i64) -> Result<Option<usize>, Error> {
+        let audio = self.t.codec.audio.as_ref().ok_or(Error::NoSync)?;
+        let bits = u64::from(audio.bits_per_sample.unwrap_or(32)) + 1;
+        // Twice the size without compression.
+        let longest = (len as u64 * u64::from(audio.channels) * bits / 4 + 1024)
+            .min(self.r.limits.max_packet_size);
+        let (mut n, mut sum, mut first) = (0usize, 0u16, None);
+        loop {
+            self.r.fill(n + 16)?;
+            let d = self.r.bytes();
+            let end = n >= d.len();
+            if n >= 6 && (end || header(&d[n..], self.fixed).is_some()) {
+                if sum == 0 {
+                    return Ok(Some(n));
+                }
+                first.get_or_insert(n);
+            }
+            if let Some(cut) = first {
+                let more = (n - cut) as u64;
+                // Junk full of headers must not be read over and over.
+                let spent = self.reread + more > (1 << 20) + 4 * self.r.pos;
+                if end || n as u64 >= longest || spent {
+                    self.reread += more;
+                    self.r.warn("FLAC-D02");
+                    self.r.advance(cut);
+                    return Ok(None);
+                }
+            } else {
+                check("frame", n as u64 + 1, self.r.limits.max_packet_size)?;
+            }
+            sum = sum << 8 ^ CRC16[usize::from((sum >> 8) as u8 ^ d[n])];
+            n += 1;
+        }
+    }
     pub fn read_packet(&mut self) -> Result<Option<Packet>, Error> {
         loop {
             let Some((x, len)) = self.sync()? else {
                 return Ok(None);
             };
-            let mut n = 6;
-            loop {
-                self.r.fill(n + 16)?;
-                let d = self.r.bytes();
-                if n >= d.len() || header(&d[n..], self.fixed).is_some() {
-                    break;
-                }
-                n += 1;
-                check("frame", n as u64, self.r.limits.max_packet_size)?
-            }
-            check("frame", n as u64, self.r.limits.max_packet_size)?;
-            if crc(&self.r.bytes()[..n], 16, 0x8005) != 0 {
-                self.r.warn("FLAC-D02");
-                self.r.advance(n);
+            let Some(n) = self.frame_end(len)? else {
                 continue;
-            }
+            };
             if self.index.len() < self.r.limits.max_mkv_index_entries {
                 self.index.insert(x, self.r.pos);
             }
