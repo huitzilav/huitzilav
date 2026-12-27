@@ -28,6 +28,10 @@ For tests and tools only: `rcgen` and its helpers (MIT or Apache-2.0) for test c
 [comparison on Android](../compare/android/README.md) uses Media3 and OkHttp (Apache-2.0), and the [comparison on a PC](../compare/ffmpeg/README.md) FFmpeg (LGPL-2.1 or later) as finished libraries.
 Neither is part of the engine.
 
+## Ported code
+
+None so far. The [rules](clean-room.md#ported-decoders) name the decoders that may be translated from other projects. Each one will be listed here with its version, authors and licence.
+
 ## Specifications
 
 The code and the [rule tables](rules/) cite them by section. Their text isn't copied.

@@ -1,12 +1,12 @@
 # Clean-room rules
 
 FFmpeg, VLC and most other players are under licences such as the LGPL and GPL. Code that is copied or translated from them would bring that licence along. HuitzilAV is
-meant to stay free of that, so nobody who writes for it reads the source code of a media library. The rules apply to people and to AI agents alike.
+meant to stay free of that, so nobody who writes for it reads the source code of a media library, apart from the two exceptions below. The rules apply to people and to AI agents alike.
 
 ## Never read
 
 - the source code of FFmpeg and its forks, VLC, Media3, mkvtoolnix, or any other media player, demuxer, decoder or subtitle library, with
-  one exception: Silo, see below
+  two exceptions: Silo, and the decoders under [Ported decoders](#ported-decoders)
 - the source code of Jellyfin and Plex
 - texts whose terms forbid it, such as the [ISO and IEC standards](provenance.md#not-used)
 
@@ -17,8 +17,24 @@ meant to stay free of that, so nobody who writes for it reads the source code of
 - **running** other programs and comparing what comes out. The tests compare with `ffprobe`, for example, and the [benchmarks](benchmarks.md) run FFmpeg and Media3 as
   finished libraries
 - the source code of the libraries the engine uses ([dependencies](provenance.md#dependencies))
-- **the exception:** the source code of the Silo server and its apps, which are under the AGPL. Silo is the server the engine was first made for. The code was read to learn how the server behaves and what it expects from an app. Nothing was copied. A comparison of all
+- **the first exception:** the source code of the Silo server and its apps, which are under the AGPL. Silo is the server the engine was first made for. The code was read to learn how the server behaves and what it expects from an app. Nothing was copied. A comparison of all
   files in December 2026, looking for the same 12 words in a row, found only standard value tables, playlist tags, subtitle headers, import lines and licence texts
+
+## Ported decoders
+
+Since 27 December 2026 there is a second exception, for sound decoders that HuitzilAV is going to bring. Some formats have no complete free description, and for others the reference program itself is the standard. Such a decoder
+may be translated to Rust from code whose licence allows it: BSD, Apache-2.0 or CC0. Code under the GPL or LGPL stays off limits, whatever the format.
+
+| Format | How it is written |
+|---|---|
+| PCM, FLAC, Vorbis | From the specification alone. Their authors read no decoder for the format, although the reference programs are under a BSD licence |
+| ALAC | To be ported from Apple's reference code (Apache-2.0) |
+| MP2, MP3 | To be ported from minimp3 (CC0) |
+| Opus | To be ported from the reference code, which is the binding part of RFC 6716 (BSD-3-Clause) |
+
+- Only the sources in this table may be opened, and only by those who write or review that port.
+- Every ported file says so at the top, with the project, the version, its authors and their licence. The full licence texts are in the repository as soon as the first port is.
+- [Provenance](provenance.md#ported-code) lists what has been ported.
 
 ## Two parts with a history
 
