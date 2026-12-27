@@ -8,7 +8,7 @@
 
 //! The shapes of all bands: pulses where there are bits for them, otherwise noise or a copy of lower bands.
 use super::allocation::{Allocation, BIT, PulseBits, pulses};
-use super::angle::{Between, QUARTER};
+use super::angle::{Angle, Between, QUARTER};
 use super::resolution::{deinterleave, haar, interleave};
 use super::shape::{Spread, next_random, normalise, read_shape};
 use super::tables::{BANDS, EDGES, WIDEST};
@@ -55,6 +55,28 @@ pub struct Settings<'a> {
     pub total: i32,
     /// Don't use opposite signs, because both channels will be added.
     pub mono_out: bool,
+}
+
+/// What a band, or a part of it, is read with.
+#[derive(Clone, Copy)]
+struct Share {
+    /// Eighths of bits.
+    bits: i32,
+    /// Short blocks, or 1.
+    blocks: usize,
+    /// Logarithm of the size in shortest blocks, −1 for half of one.
+    log: i32,
+    /// The length of the result.
+    gain: f32,
+    /// A bit for each block that has something to copy.
+    fill: u32,
+}
+
+/// Where in the lower bands to copy from if there are no bits, and where to put the result for higher bands.
+#[derive(Clone, Copy)]
+struct Places {
+    from: Option<usize>,
+    keep: Option<usize>,
 }
 
 /// The state while the shapes are read.
@@ -141,22 +163,31 @@ pub fn read_shapes(
         }
         // The last band is never copied.
         let keep = (i + 1 < s.bands.end).then_some(at.start - base);
+        let places = Places { from, keep };
         let x = &mut x[at.clone()];
+        let both = Share {
+            bits,
+            blocks,
+            log: log as i32,
+            gain: 1.,
+            fill: fill[0] | fill[1],
+        };
+        let [left, right] = &mut lower.0;
         let masks = if channels == 1 {
-            let mask = fill[0] | fill[1];
-            [state.band(x, bits, blocks, &mut lower.0[0], from, keep, log, 1., mask); 2]
-        } else {
+            [state.band(x, both, left, places); 2]
+        } else if dual {
+            let [one, other] = fill.map(|fill| Share {
+                bits: bits / 2,
+                fill,
+                ..both
+            });
             let y = &mut y[at.clone()];
-            let [left, right] = &mut lower.0;
-            if dual {
-                [
-                    state.band(x, bits / 2, blocks, left, from, keep, log, 1., fill[0]),
-                    state.band(y, bits / 2, blocks, right, from, keep, log, 1., fill[1]),
-                ]
-            } else {
-                let mask = fill[0] | fill[1];
-                [state.stereo(x, y, bits, blocks, left, from, keep, log, mask); 2]
-            }
+            [
+                state.band(x, one, left, places),
+                state.band(y, other, right, places),
+            ]
+        } else {
+            [state.stereo(x, &mut y[at.clone()], both, left, places); 2]
         };
         filled[i] = masks.map(|mask| mask as u8);
         balance += a.shape[i] + used;
@@ -200,37 +231,30 @@ impl Shapes<'_, '_> {
         1.
     }
 
-    /// A band of one channel. `from` is where to copy from in `lower` if there are no bits, `keep` where to put the result
-    /// for higher bands.
-    #[allow(clippy::too_many_arguments)]
+    /// A band of one channel.
     fn band(
         &mut self,
         x: &mut [f32],
-        bits: i32,
-        blocks: usize,
+        share: Share,
         lower: &mut [f32; COPIED],
-        from: Option<usize>,
-        keep: Option<usize>,
-        log: usize,
-        gain: f32,
-        fill: u32,
+        places: Places,
     ) -> u32 {
         let n = x.len();
         if n == 1 {
             x[0] = self.sign();
-            if let Some(keep) = keep {
+            if let Some(keep) = places.keep {
                 lower[keep] = x[0];
             }
             return 1;
         }
         let mut copy = [0.; WIDEST];
-        let copy = from.map(|from| {
+        let copy = places.from.map(|from| {
             let copy = &mut copy[..n];
             copy.copy_from_slice(&lower[from..][..n]);
             copy
         });
-        let mask = self.resolved(x, bits, blocks, copy, log, gain, fill);
-        if let Some(keep) = keep {
+        let mask = self.resolved(x, share, copy);
+        if let Some(keep) = places.keep {
             let scale = (n as f32).sqrt();
             for (to, x) in lower[keep..][..n].iter_mut().zip(x) {
                 *to = scale * *x;
@@ -240,25 +264,19 @@ impl Shapes<'_, '_> {
     }
 
     /// Reads the band with the resolution that was chosen for it, and undoes that.
-    #[allow(clippy::too_many_arguments)]
-    fn resolved(
-        &mut self,
-        x: &mut [f32],
-        bits: i32,
-        blocks: usize,
-        mut copy: Option<&mut [f32]>,
-        log: usize,
-        gain: f32,
-        mut fill: u32,
-    ) -> u32 {
+    fn resolved(&mut self, x: &mut [f32], share: Share, mut copy: Option<&mut [f32]>) -> u32 {
         /// Two blocks become one that has anything if one of them has.
         const JOINED: [u32; 16] = [0, 1, 1, 1, 2, 3, 3, 3, 2, 3, 3, 3, 2, 3, 3, 3];
         const PARTED: [u32; 16] = [
             0x00, 0x03, 0x0c, 0x0f, 0x30, 0x33, 0x3c, 0x3f, 0xc0, 0xc3, 0xcc, 0xcf, 0xf0, 0xf3,
             0xfc, 0xff,
         ];
+        let Share {
+            mut blocks,
+            mut fill,
+            ..
+        } = share;
         let long = blocks == 1;
-        let mut blocks = blocks;
         let mut len = x.len() / blocks;
         let joins = self.resolution.max(0) as usize;
         for k in 0..joins {
@@ -284,7 +302,12 @@ impl Shapes<'_, '_> {
         {
             deinterleave(copy, blocks << joins, long);
         }
-        let mut mask = self.part(x, bits, blocks, copy.as_deref(), log as i32, gain, fill);
+        let share = Share {
+            blocks,
+            fill,
+            ..share
+        };
+        let mut mask = self.part(x, share, copy.as_deref());
         if blocks > 1 {
             interleave(x, blocks << joins, long);
         }
@@ -301,29 +324,29 @@ impl Shapes<'_, '_> {
     }
 
     /// Cuts the band in two as long as there are more bits than a number of 32 bits can hold.
-    #[allow(clippy::too_many_arguments)]
-    fn part(
-        &mut self,
-        x: &mut [f32],
-        bits: i32,
-        blocks: usize,
-        copy: Option<&[f32]>,
-        log: i32,
-        gain: f32,
-        fill: u32,
-    ) -> u32 {
-        let cost = PulseBits::new(self.band, log);
-        if log == -1 || bits <= cost.most() + 12 || x.len() <= 2 {
-            return self.leaf(x, bits, blocks, copy, cost, gain, fill);
+    fn part(&mut self, x: &mut [f32], share: Share, copy: Option<&[f32]>) -> u32 {
+        let cost = PulseBits::new(self.band, share.log);
+        if share.log == -1 || share.bits <= cost.most() + 12 || x.len() <= 2 {
+            return self.leaf(x, share, copy, cost);
         }
         let n = x.len() / 2;
-        let log = log - 1;
-        let short = blocks > 1;
-        let half_blocks = blocks.div_ceil(2);
-        let mut bits = bits;
-        let mut fill = if short { fill } else { fill & 1 | fill << 1 };
-        let between = Between::Halves { short };
-        let a = self.read_angle(between, n, half_blocks, log, &mut bits, &mut fill);
+        let log = share.log - 1;
+        let short = share.blocks > 1;
+        let blocks = share.blocks.div_ceil(2);
+        let Share {
+            mut bits, mut fill, ..
+        } = share;
+        if !short {
+            fill = fill & 1 | fill << 1;
+        }
+        let a = self.read_angle(
+            Between::Halves { short },
+            n,
+            blocks,
+            log,
+            &mut bits,
+            &mut fill,
+        );
         let mut lead = a.lead;
         if short && a.angle & 0x3fff != 0 {
             // More for the quieter half, as sounds are masked for longer after a loud one than before it.
@@ -333,45 +356,45 @@ impl Shapes<'_, '_> {
                 lead = (lead + ((n as i32) << 3 >> (5 - log))).min(0);
             }
         }
-        let mut first = ((bits - lead) / 2).min(bits).max(0);
-        let mut second = bits - first;
+        let half = |bits, gain, fill| Share {
+            bits,
+            blocks,
+            log,
+            gain: share.gain * gain,
+            fill,
+        };
+        let mut first = half(((bits - lead) / 2).min(bits).max(0), a.first, fill);
+        let mut second = half(bits - first.bits, a.second, fill >> blocks);
         self.left -= a.used;
         let before = self.left;
         let (x, y) = x.split_at_mut(n);
         let (copy_x, copy_y) = copy.map(|c| c.split_at(n)).unzip();
-        let shift = blocks >> 1;
-        // What the first of the two leaves over goes to the other one.
-        let spare = |given: i32, left: i32| (given - (before - left) - 3 * BIT).max(0);
-        let (gain_x, gain_y) = (gain * a.first, gain * a.second);
-        let fill_y = fill >> half_blocks;
-        if first >= second {
-            let mask = self.part(x, first, half_blocks, copy_x, log, gain_x, fill);
+        let shift = share.blocks >> 1;
+        if first.bits >= second.bits {
+            let mask = self.part(x, first, copy_x);
             if a.angle != 0 {
-                second += spare(first, self.left);
+                second.bits += self.spare(first.bits, before);
             }
-            mask | self.part(y, second, half_blocks, copy_y, log, gain_y, fill_y) << shift
+            mask | self.part(y, second, copy_y) << shift
         } else {
-            let mask = self.part(y, second, half_blocks, copy_y, log, gain_y, fill_y) << shift;
+            let mask = self.part(y, second, copy_y) << shift;
             if a.angle != QUARTER {
-                first += spare(second, self.left);
+                first.bits += self.spare(second.bits, before);
             }
-            mask | self.part(x, first, half_blocks, copy_x, log, gain_x, fill)
+            mask | self.part(x, first, copy_x)
         }
     }
 
+    /// What the first of two parts leaves over for the other one, except for three bits. `before` is what was left in the
+    /// frame before it.
+    fn spare(&self, given: i32, before: i32) -> i32 {
+        (given - (before - self.left) - 3 * BIT).max(0)
+    }
+
     /// Pulses, or if there are no bits for them a copy or noise.
-    #[allow(clippy::too_many_arguments)]
-    fn leaf(
-        &mut self,
-        x: &mut [f32],
-        bits: i32,
-        blocks: usize,
-        copy: Option<&[f32]>,
-        cost: PulseBits,
-        gain: f32,
-        fill: u32,
-    ) -> u32 {
-        let mut step = cost.closest(bits);
+    fn leaf(&mut self, x: &mut [f32], share: Share, copy: Option<&[f32]>, cost: PulseBits) -> u32 {
+        let Share { blocks, gain, .. } = share;
+        let mut step = cost.closest(share.bits);
         self.left -= cost.bits(step);
         while self.left < 0 && step > 0 {
             self.left += cost.bits(step);
@@ -382,7 +405,7 @@ impl Shapes<'_, '_> {
             return read_shape(self.range, x, pulses(step), self.spread, blocks, gain);
         }
         let all = (1 << blocks) - 1;
-        let fill = fill & all;
+        let fill = share.fill & all;
         if fill == 0 {
             x.fill(0.);
             return 0;
@@ -405,82 +428,101 @@ impl Shapes<'_, '_> {
     }
 
     /// A band of both channels as middle and side.
-    #[allow(clippy::too_many_arguments)]
     fn stereo(
         &mut self,
         x: &mut [f32],
         y: &mut [f32],
-        mut bits: i32,
-        blocks: usize,
+        share: Share,
         lower: &mut [f32; COPIED],
-        from: Option<usize>,
-        keep: Option<usize>,
-        log: usize,
-        mut fill: u32,
+        places: Places,
     ) -> u32 {
         let n = x.len();
         if n == 1 {
             x[0] = self.sign();
             y[0] = self.sign();
-            if let Some(keep) = keep {
+            if let Some(keep) = places.keep {
                 lower[keep] = x[0];
             }
             return 1;
         }
-        let whole_fill = fill;
-        let between = Between::Channels;
-        let a = self.read_angle(between, n, blocks, log as i32, &mut bits, &mut fill);
+        let Share {
+            mut bits,
+            blocks,
+            log,
+            mut fill,
+            ..
+        } = share;
+        let a = self.read_angle(Between::Channels, n, blocks, log, &mut bits, &mut fill);
         self.left -= a.used;
         let mask;
         if n == 2 {
-            // The side is at a right angle to the middle, so all it needs is a sign.
-            let for_sign = if a.angle != 0 && a.angle != QUARTER {
-                BIT
-            } else {
-                0
-            };
-            self.left -= for_sign;
-            let minus = for_sign != 0 && self.range.plain_bits(1) != 0;
-            let (one, other) = if a.angle > 8192 {
-                (&mut *y, &mut *x)
-            } else {
-                (&mut *x, &mut *y)
-            };
-            let bits = bits - for_sign;
-            mask = self.band(one, bits, blocks, lower, from, keep, log, 1., whole_fill);
-            let sign = if minus { -1. } else { 1. };
-            other[0] = -sign * one[1];
-            other[1] = sign * one[0];
-            for (x, y) in x.iter_mut().zip(y.iter_mut()) {
-                let (middle, side) = (a.first * *x, a.second * *y);
-                (*x, *y) = (middle - side, middle + side);
-            }
+            mask = self.pair(x, y, &a, Share { bits, ..share }, lower, places);
         } else {
-            let mut first = ((bits - a.lead) / 2).min(bits).max(0);
-            let mut second = bits - first;
-            let before = self.left;
-            let spare = |given: i32, left: i32| (given - (before - left) - 3 * BIT).max(0);
             // The side is never copied from other bands, because its high bits of `fill` are always clear. The middle
             // keeps the length 1, for the bands that are copied from it.
-            let log_side = log;
-            let side_fill = fill >> blocks;
-            if first >= second {
-                let m = self.band(x, first, blocks, lower, from, keep, log, 1., fill);
+            let mut middle = Share {
+                bits: ((bits - a.lead) / 2).min(bits).max(0),
+                fill,
+                ..share
+            };
+            let mut side = Share {
+                bits: bits - middle.bits,
+                fill: fill >> blocks,
+                gain: a.second,
+                ..share
+            };
+            let before = self.left;
+            if middle.bits >= side.bits {
+                let m = self.band(x, middle, lower, places);
                 if a.angle != 0 {
-                    second += spare(first, self.left);
+                    side.bits += self.spare(middle.bits, before);
                 }
-                mask = m | self.resolved(y, second, blocks, None, log_side, a.second, side_fill);
+                mask = m | self.resolved(y, side, None);
             } else {
-                let m = self.resolved(y, second, blocks, None, log_side, a.second, side_fill);
+                let m = self.resolved(y, side, None);
                 if a.angle != QUARTER {
-                    first += spare(second, self.left);
+                    middle.bits += self.spare(side.bits, before);
                 }
-                mask = m | self.band(x, first, blocks, lower, from, keep, log, 1., fill);
+                mask = m | self.band(x, middle, lower, places);
             }
             to_left_and_right(x, y, a.first);
         }
         if a.opposite {
             y.iter_mut().for_each(|y| *y = -*y);
+        }
+        mask
+    }
+
+    /// Two coefficients of both channels. The side is at a right angle to the middle, so all it needs is a sign.
+    fn pair(
+        &mut self,
+        x: &mut [f32],
+        y: &mut [f32],
+        a: &Angle,
+        share: Share,
+        lower: &mut [f32; COPIED],
+        places: Places,
+    ) -> u32 {
+        let has_sign = a.angle != 0 && a.angle != QUARTER;
+        let bits = if has_sign { BIT } else { 0 };
+        self.left -= bits;
+        let minus = has_sign && self.range.plain_bits(1) != 0;
+        let (one, other) = if a.angle > 8192 {
+            (&mut *y, &mut *x)
+        } else {
+            (&mut *x, &mut *y)
+        };
+        let share = Share {
+            bits: share.bits - bits,
+            ..share
+        };
+        let mask = self.band(one, share, lower, places);
+        let sign = if minus { -1. } else { 1. };
+        other[0] = -sign * one[1];
+        other[1] = sign * one[0];
+        for (x, y) in x.iter_mut().zip(y) {
+            let (middle, side) = (a.first * *x, a.second * *y);
+            (*x, *y) = (middle - side, middle + side);
         }
         mask
     }

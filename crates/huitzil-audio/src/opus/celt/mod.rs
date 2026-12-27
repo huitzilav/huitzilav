@@ -128,7 +128,6 @@ impl Celt {
         channels: usize,
         log: usize,
     ) {
-        let size = SHORT << log;
         self.loss.found();
         let [left, right] = &mut self.history.now;
         if channels == 1 {
@@ -136,35 +135,35 @@ impl Celt {
                 *left = left.max(*right);
             }
         }
-        let silence = read_silence(range);
-        let total = 8 * range.len() as i32;
-        let pitch = if bands.start == 0 && range.tell() + 16 <= total {
-            read_pitch(range)
-        } else {
-            Pitch::NONE
-        };
-        let transient = log > 0 && range.tell() + 3 <= total && range.bit(3);
-        let intra = range.tell() + 3 <= total && range.bit(3);
+        let header = Header::read(range, bands.start, log);
         let missing = self.loss.duration;
-        if !intra && missing != 0 {
+        if !header.intra && missing != 0 {
             let missing = (missing >> log).min(10);
             self.history.play_safe(bands.clone(), missing, log);
         }
-        let now = &mut self.history.now;
-        read_coarse(range, now, bands.clone(), channels, log, intra);
-        let resolution = read_resolution(range, bands.clone(), transient, log);
-        let spread = if range.tell() + 4 <= total {
-            match range.symbol(&SPREAD_ODDS, 5) {
-                0 => Spread::None,
-                1 => Spread::Light,
-                2 => Spread::Normal,
-                _ => Spread::Aggressive,
-            }
-        } else {
-            Spread::Normal
+        let layout = Layout {
+            bands,
+            coded_channels: channels,
+            log,
+            transient: header.transient,
         };
+        self.read_bands(range, &layout, header.intra);
+        self.finish_frame(&layout, &header);
+        self.seed = range.range();
+    }
+
+    /// Reads the levels and shapes of all bands.
+    fn read_bands(&mut self, range: &mut RangeDecoder, layout: &Layout, intra: bool) {
+        let &Layout { log, transient, .. } = layout;
+        let channels = layout.coded_channels;
+        let bands = || layout.bands.clone();
+        let total = 8 * range.len() as i32;
+        let now = &mut self.history.now;
+        read_coarse(range, now, bands(), channels, log, intra);
+        let resolution = read_resolution(range, bands(), transient, log);
+        let spread = read_spread(range);
         let frame = Frame {
-            bands: bands.clone(),
+            bands: bands(),
             channels,
             log,
         };
@@ -180,13 +179,10 @@ impl Celt {
         let for_fill = if may_fill { BIT } else { 0 };
         left -= for_fill;
         let allocation = frame.allocate(range, &extra, &caps, trim, left);
-        read_fine(range, now, bands.clone(), channels, &allocation.fine);
+        read_fine(range, now, bands(), channels, &allocation.fine);
 
-        for memory in &mut self.memory {
-            memory.advance(size);
-        }
         let settings = Settings {
-            bands: bands.clone(),
+            bands: bands(),
             log,
             transient,
             spread,
@@ -195,45 +191,88 @@ impl Celt {
             total: total * BIT - for_fill,
             mono_out: self.memory.len() == 1,
         };
+        let size = SHORT << log;
         let (x, y) = self.shapes.split_at_mut(size);
-        let filled = read_shapes(
-            range,
-            &settings,
-            [x, y],
-            channels,
-            &mut self.lower,
-            &mut self.seed,
-        );
+        let (lower, seed) = (&mut self.lower, &mut self.seed);
+        let filled = read_shapes(range, &settings, [x, y], channels, lower, seed);
         let fill = may_fill && range.plain_bits(1) != 0;
-        read_rest(range, now, bands.clone(), channels, &allocation);
-        let layout = Layout {
-            bands: bands.clone(),
-            coded_channels: channels,
-            log,
-            transient,
-        };
-        let shapes = &mut self.shapes[..channels * size];
+        read_rest(range, now, bands(), channels, &allocation);
         if fill {
+            let shapes = &mut self.shapes[..channels * size];
             let bits = &allocation.shape;
-            fill_holes(shapes, &layout, &filled, &self.history, bits, self.seed);
+            fill_holes(shapes, layout, &filled, &self.history, bits, self.seed);
         }
-        if silence {
+    }
+
+    /// Makes samples of the bands, at the end of the memory.
+    fn finish_frame(&mut self, layout: &Layout, header: &Header) {
+        let size = SHORT << layout.log;
+        let channels = layout.coded_channels;
+        if header.silence {
             self.history.now[..channels].fill([SILENT; BANDS]);
+        }
+        for memory in &mut self.memory {
+            memory.advance(size);
         }
         if self.loss.plain_overlap {
             self.pitches.prepare_overlap(&mut self.memory, size);
         }
-        let levels = &self.history.now;
-        self.spectrum
-            .synthesise(&mut self.memory, shapes, levels, &layout, silence);
-        self.pitches.filter(&mut self.memory, size, pitch);
+        self.spectrum.synthesise(
+            &mut self.memory,
+            &self.shapes[..channels * size],
+            &self.history.now,
+            layout,
+            header.silence,
+        );
+        self.pitches.filter(&mut self.memory, size, header.pitch);
         if channels == 1 {
             self.history.now[1] = self.history.now[0];
         }
+        let blocks = self.loss.duration + (1 << layout.log);
         self.history
-            .finish(bands, transient, self.loss.duration + (1 << log));
-        self.seed = range.range();
+            .finish(layout.bands.clone(), layout.transient, blocks);
         self.loss.over();
+    }
+}
+
+/// The start of a frame.
+struct Header {
+    silence: bool,
+    pitch: Pitch,
+    /// Short blocks instead of a long one.
+    transient: bool,
+    /// The levels don't depend on the last frame.
+    intra: bool,
+}
+impl Header {
+    fn read(range: &mut RangeDecoder, first_band: usize, log: usize) -> Self {
+        let total = 8 * range.len() as i32;
+        let silence = read_silence(range);
+        let pitch = if first_band == 0 && range.tell() + 16 <= total {
+            read_pitch(range)
+        } else {
+            Pitch::NONE
+        };
+        let transient = log > 0 && range.tell() + 3 <= total && range.bit(3);
+        let intra = range.tell() + 3 <= total && range.bit(3);
+        Self {
+            silence,
+            pitch,
+            transient,
+            intra,
+        }
+    }
+}
+
+fn read_spread(range: &mut RangeDecoder) -> Spread {
+    if range.tell() + 4 > 8 * range.len() as i32 {
+        return Spread::Normal;
+    }
+    match range.symbol(&SPREAD_ODDS, 5) {
+        0 => Spread::None,
+        1 => Spread::Light,
+        2 => Spread::Normal,
+        _ => Spread::Aggressive,
     }
 }
 
