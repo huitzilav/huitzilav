@@ -24,6 +24,8 @@ mod tables;
 mod tests;
 mod transform;
 
+pub(super) use tables::WINDOW;
+
 use super::range::RangeDecoder;
 use allocation::{BIT, Frame};
 use bands::{LONGEST, Lower, Settings, read_shapes};

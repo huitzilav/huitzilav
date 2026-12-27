@@ -16,8 +16,9 @@
 //! # Ok(()) }
 //! ```
 //!
-//! PCM, FLAC, ALAC, MP1 to MP3 and Vorbis are built in, each behind a feature: `pcm`, `flac`, `alac`, `mp3`, `vorbis`. For anything else, or to use the decoder
-//! of the platform, implement [`Codec`] and [`Decoder`] and hand it to [`Codecs`].
+//! PCM, FLAC, ALAC, MP1 to MP3, Vorbis and Opus are built in, each behind a feature: `pcm`, `flac`, `alac`, `mp3`,
+//! `vorbis`, `opus`. For anything else, or to use the decoder of the platform, implement [`Codec`] and [`Decoder`] and hand
+//! it to [`Codecs`].
 //!
 //! Samples are 32-bit floats with full scale 1, interleaved in the channel order of WAVE files. That is exact for
 //! integers of up to 24 bits. A frame here means one sample per channel.
@@ -33,7 +34,6 @@ mod flac;
 #[cfg(feature = "mp3")]
 mod mpa;
 #[cfg(feature = "opus")]
-#[allow(dead_code)]
 mod opus;
 #[cfg(feature = "pcm")]
 mod pcm;
@@ -140,6 +140,8 @@ impl Codecs {
         let codecs = codecs.fall_back(mpa::Mpeg);
         #[cfg(feature = "vorbis")]
         let codecs = codecs.fall_back(vorbis::Vorbis);
+        #[cfg(feature = "opus")]
+        let codecs = codecs.fall_back(opus::Opus);
         codecs
     }
     pub fn empty() -> Self {

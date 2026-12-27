@@ -2,7 +2,7 @@
 use super::*;
 use huitzil_core::*;
 
-fn track(codec: CodecId) -> Track {
+pub(crate) fn track(codec: CodecId) -> Track {
     Track {
         id: 1,
         kind: TrackKind::Audio,

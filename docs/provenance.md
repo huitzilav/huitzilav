@@ -36,6 +36,7 @@ The [rules](clean-room.md#ported-decoders) name the decoders that may be transla
 |---|---|---|---|---|
 | `crates/huitzil-audio/src/alac/{mod,settings,entropy,prediction,mix}.rs` | `github.com/macosforge/alac` (`codec/ALACDecoder.cpp`, `ALACAudioTypes.h`, `ag_dec.c`, `dp_dec.c`, `matrix_dec.c`) | `c38887c` | Apple Inc. | Apache-2.0 ([LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt)) |
 | `crates/huitzil-audio/src/mpa/`, plus the crc, intensity, both and mixed streams under `tests/fixtures/mpa/` | [minimp3.h](https://github.com/lieff/minimp3/blob/43ca0d8/minimp3.h) | 43ca0d8 | minimp3 contributors | [CC0-1.0](../LICENSES/CC0-1.0.txt) |
+| `crates/huitzil-audio/src/opus/` except `settings.rs` and the tests. The files name the sources of each part | [libopus](https://opus-codec.org/downloads/) (`src`, `celt`, `silk`) | 1.6.1 | Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon, Koen Vos, Arm Limited | BSD-3-Clause ([LICENSES/BSD-3-Clause-Opus.txt](../LICENSES/BSD-3-Clause-Opus.txt)) |
 
 ## Specifications
 
@@ -50,7 +51,7 @@ The code and the [rule tables](rules/) cite them by section. Their text isn't co
 | AVI, WAV, Ogg, FLAC | Microsoft's RIFF pages, OpenDML, EBU documents on RF64 and BWF, RFC 2361, RFC 3533, RFC 9639, Vorbis I |
 | Video headers | ITU-T H.262, H.264, H.265 and H.273, SMPTE ST 2084, 2086 and 2094-40, ITU-T T.35 |
 | Audio headers | ETSI TS 102 366 and ATSC A/52 (AC-3), TS 103 420 (Atmos in E-AC-3), TS 102 114 and TS 103 491 (DTS), Dolby's TrueHD bitstream description, RFC 6716 and 7845 (Opus) |
-| Sound decoders | RFC 9639 (FLAC), Vorbis I in the edition of 4 July 2020 |
+| Sound decoders | RFC 9639 (FLAC), Vorbis I in the edition of 4 July 2020, RFC 6716 and 7845 (Opus) |
 | Subtitles | W3C WebVTT, the Matroska pages on subtitles, for PGS see [below](#sup-files). SRT has no specification |
 | Network | RFC 9110 to 9114 and the RFCs on TLS, TCP, QUIC and congestion control that the rules name |
 

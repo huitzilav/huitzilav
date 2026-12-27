@@ -3,14 +3,14 @@
 use super::*;
 
 /// Speech-like sound made for this test, coded by libopus: 8, 12 and 16 kHz, 10 to 60 ms, mono and stereo in turns, with
-/// lost packets and redundant copies.
+/// lost packets. Some packets also have a redundant copy of the one before.
 const PACKETS: &[u8] = include_bytes!("../../../tests/fixtures/opus/silk.bin");
 
-const STEREO: (usize, [u32; 3]) = (79680, [2_017_943_383, 478_152_953, 3_475_481_737]);
-const MONO: (usize, [u32; 3]) = (79680, [1_898_059_670, 478_152_953, 3_475_481_737]);
+const STEREO: (usize, [u32; 3]) = (72960, [2_361_705_367, 2_327_609_708, 590_342_674]);
+const MONO: (usize, [u32; 3]) = (72960, [1_452_245_773, 2_327_609_708, 590_342_674]);
 
 struct Packet {
-    kind: Kind,
+    lost: bool,
     settings: Settings,
     data: &'static [u8],
 }
@@ -22,19 +22,16 @@ fn packets() -> Vec<Packet> {
     while let [kind, _, khz, coded, ms, high, low, after @ ..] = rest {
         let (data, next) = after.split_at(usize::from(*high) << 8 | usize::from(*low));
         rest = next;
-        let kind = match kind {
-            0 => Kind::Normal,
-            1 => Kind::Lost,
-            2 => Kind::Redundant,
-            _ => continue,
-        };
+        if *kind > 1 {
+            continue;
+        }
         let settings = Settings {
             rate: u32::from(*khz) * 1000,
             coded_channels: (*coded).into(),
             milliseconds: (*ms).into(),
         };
         packets.push(Packet {
-            kind,
+            lost: *kind == 1,
             settings,
             data,
         });
@@ -52,7 +49,12 @@ fn decode_all(silk: &mut Silk) -> (usize, [u32; 3]) {
         let mut done = 0;
         while done < p.settings.milliseconds * 48 {
             let n = silk
-                .decode(&mut range, &p.settings, p.kind, done == 0, &mut out)
+                .decode(
+                    (!p.lost).then_some(&mut range),
+                    &p.settings,
+                    done == 0,
+                    &mut out,
+                )
                 .expect("a frame");
             let samples = &out[..n * silk.channels];
             let sound = samples
@@ -94,14 +96,8 @@ fn refuses_frames_that_a_packet_does_not_have() {
         milliseconds: 40,
     };
     let mut decode = |settings: Settings, first: bool, length: usize| {
-        let mut range = RangeDecoder::new(&[90; 80]);
-        silk.decode(
-            &mut range,
-            &settings,
-            Kind::Normal,
-            first,
-            &mut out[..length],
-        )
+        let range = &mut RangeDecoder::new(&[90; 80]);
+        silk.decode(Some(range), &settings, first, &mut out[..length])
     };
     for bad in [
         Settings {
@@ -156,7 +152,12 @@ fn survives_damaged_packets() {
                 let mut range = RangeDecoder::new(&data);
                 let mut first = true;
                 while silk
-                    .decode(&mut range, &p.settings, p.kind, first, &mut out)
+                    .decode(
+                        (!p.lost).then_some(&mut range),
+                        &p.settings,
+                        first,
+                        &mut out,
+                    )
                     .is_some()
                 {
                     first = false;

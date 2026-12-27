@@ -17,7 +17,7 @@ Media playlists use their existing segments.
 By default the probe shows tracks, known duration and opening diagnostics.
 
 Use `--decode FILE` to write the first audio track to a new 32-bit floating-point WAV file.
-Use `--track ID` with the id from the track listing to choose another. PCM, FLAC, ALAC, MP1, MP2, MP3 and Vorbis are supported.
+Use `--track ID` with the id from the track listing to choose another. PCM, FLAC, ALAC, MP1, MP2, MP3, Vorbis and Opus are supported.
 The output needs a seekable file for the final sizes. Existing files are refused.
 `--seek` skips earlier audio using packet timestamps when available. `--duration` limits the number of output frames.
 Damaged audio packets become silence for their duration and the probe reports their count on stderr.

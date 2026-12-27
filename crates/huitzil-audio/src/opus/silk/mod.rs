@@ -40,14 +40,6 @@ pub(in crate::opus) struct Settings {
     pub milliseconds: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::opus) enum Kind {
-    Normal,
-    /// Decode the redundant copy of the frame before, which this packet may carry. What has no copy is made up.
-    Redundant,
-    Lost,
-}
-
 /// A frame with the two samples before it in front.
 type Frame = [i16; 2 + LONGEST];
 
@@ -93,13 +85,14 @@ impl Silk {
     /// Decodes the next frame of the packet: 10 or 20 ms, interleaved at 48,000 Hz into `out`. `first` with the first one
     /// of a packet.
     ///
+    /// Without `range` it makes up a lost frame. `settings` should then be those of the last one, with 10 or 20 ms.
+    ///
     /// Returns the number of samples per channel, or `None` if there is no such frame or `out` is too short. Any data
-    /// gives some sound, so damage only shows in [`RangeDecoder::tell`]. `Lost` doesn't read from `range`.
+    /// gives some sound, so damage only shows in [`RangeDecoder::tell`].
     pub fn decode(
         &mut self,
-        range: &mut RangeDecoder,
+        mut range: Option<&mut RangeDecoder>,
         settings: &Settings,
-        kind: Kind,
         first: bool,
         out: &mut [f32],
     ) -> Option<usize> {
@@ -114,24 +107,17 @@ impl Silk {
         let same_rate = shape.khz == self.middle.shape.khz;
         if first {
             self.start(settings, shape);
-            if kind != Kind::Lost {
-                self.read_header(range, frames, kind == Kind::Normal);
+            if let Some(range) = &mut range {
+                self.read_header(range, frames);
             }
         }
         let mut weights = self.stereo.weights;
         let mut mid_only = false;
         let stereo = settings.coded_channels == 2;
         if stereo {
-            let side_coded = match kind {
-                Kind::Normal => Some(self.side.flags.active[self.done]),
-                Kind::Redundant if self.middle.flags.redundant[self.done] => {
-                    Some(self.side.flags.redundant[self.done])
-                }
-                _ => None,
-            };
-            if let Some(side_coded) = side_coded {
+            if let Some(range) = &mut range {
                 weights = stereo::read_weights(range);
-                mid_only = !side_coded && stereo::read_mid_only(range);
+                mid_only = !self.side.active[self.done] && stereo::read_mid_only(range);
             }
             if self.mid_only && !mid_only {
                 self.side.forget();
@@ -143,7 +129,9 @@ impl Silk {
             &mut middle[..2 + shape.frame()],
             &mut side[..2 + shape.frame()],
         );
-        self.decode_channels(range, kind, stereo, mid_only, middle, side);
+        let lost = range.is_none();
+        let side_too = stereo && !if lost { self.mid_only } else { mid_only };
+        self.decode_channels(range, side_too, middle, side);
         self.done += 1;
         if stereo && self.channels == 2 {
             self.stereo.separate(weights, shape.khz, middle, side);
@@ -151,7 +139,7 @@ impl Silk {
             self.stereo.join_middle(middle);
         }
         self.write(middle, side, stereo, was_stereo && same_rate, out);
-        if kind == Kind::Lost {
+        if lost {
             // The next gain may be much lower than the last one.
             self.middle.last_gain = 10;
             if stereo {
@@ -187,78 +175,67 @@ impl Silk {
         self.coded_channels = settings.coded_channels;
     }
 
-    /// Reads which frames have voice and which have a redundant copy, and goes past the copies if they aren't wanted.
-    fn read_header(&mut self, range: &mut RangeDecoder, frames: usize, skip: bool) {
+    /// Reads which frames have voice, and goes past the redundant copies of the frames of the packet before.
+    fn read_header(&mut self, range: &mut RangeDecoder, frames: usize) {
         let mut channels = [&mut self.middle, &mut self.side];
         let channels = &mut channels[..self.coded_channels];
         let mut any = [false; 2];
         for (channel, any) in channels.iter_mut().zip(&mut any) {
-            for active in &mut channel.flags.active[..frames] {
+            for active in &mut channel.active[..frames] {
                 *active = range.bit(1);
             }
             *any = range.bit(1);
         }
-        for (channel, any) in channels.iter_mut().zip(any) {
+        let mut copies = [[false; 3]; 2];
+        for (copies, any) in copies.iter_mut().zip(any) {
             let which = match (any, frames) {
                 (false, _) => 0,
                 (true, 1) => 1,
                 (true, 2) => 1 + range.symbol(&tables::REDUNDANT_OF_2, 8),
                 (true, _) => 1 + range.symbol(&tables::REDUNDANT_OF_3, 8),
             };
-            channel.flags.redundant = [0, 1, 2].map(|i| which >> i & 1 == 1);
-        }
-        if !skip {
-            return;
+            *copies = [0, 1, 2].map(|i| which >> i & 1 == 1);
         }
         for i in 0..frames {
-            if let [middle, side] = &channels[..]
-                && middle.flags.redundant[i]
-            {
+            if channels.len() == 2 && copies[0][i] {
                 stereo::read_weights(range);
-                if !side.flags.redundant[i] {
+                if !copies[1][i] {
                     stereo::read_mid_only(range);
                 }
             }
-            for channel in channels.iter_mut().filter(|c| c.flags.redundant[i]) {
-                let coding = after_redundant(channel, i);
-                channel.skip(range, coding);
+            for (channel, copies) in channels.iter_mut().zip(copies) {
+                if copies[i] {
+                    let coding = if i > 0 && copies[i - 1] {
+                        Coding::Conditional
+                    } else {
+                        Coding::Independent
+                    };
+                    channel.skip(range, coding);
+                }
             }
         }
     }
 
     fn decode_channels(
         &mut self,
-        range: &mut RangeDecoder,
-        kind: Kind,
-        stereo: bool,
-        mid_only: bool,
+        mut range: Option<&mut RangeDecoder>,
+        side_too: bool,
         middle: &mut [i16],
         side: &mut [i16],
     ) {
         let i = self.done;
-        let has_side = match kind {
-            Kind::Normal => !mid_only,
-            Kind::Redundant => !self.mid_only || self.side.flags.redundant[i],
-            Kind::Lost => !self.mid_only,
-        };
-        let coding = |channel: &Channel, is_side: bool| match kind {
-            _ if i == 0 => Coding::Independent,
-            Kind::Redundant => after_redundant(channel, i),
+        let coding = |is_side: bool| match i {
+            0 => Coding::Independent,
             _ if is_side && self.mid_only => Coding::Unscaled,
             _ => Coding::Conditional,
         };
-        let mut run = |channel: &mut Channel, coding: Coding, out: &mut [i16]| match kind {
-            Kind::Normal => channel.decode(range, channel.flags.active[i], coding, out),
-            Kind::Redundant if channel.flags.redundant[i] => {
-                channel.decode(range, true, coding, out)
-            }
-            _ => channel.conceal(out),
+        let mut run = |channel: &mut Channel, coding: Coding, out: &mut [i16]| match &mut range {
+            Some(range) => channel.decode(range, channel.active[i], coding, out),
+            None => channel.conceal(out),
         };
-        let how = coding(&self.middle, false);
-        run(&mut self.middle, how, &mut middle[2..]);
-        if stereo && has_side {
-            let how = coding(&self.side, true);
-            run(&mut self.side, how, &mut side[2..]);
+        run(&mut self.middle, coding(false), &mut middle[2..]);
+        if side_too {
+            run(&mut self.side, coding(true), &mut side[2..]);
         }
     }
 
@@ -295,15 +272,6 @@ impl Silk {
                 out[1] = float(x);
             }
         }
-    }
-}
-
-/// How the redundant copy of frame `i` is coded.
-fn after_redundant(channel: &Channel, i: usize) -> Coding {
-    if i > 0 && channel.flags.redundant[i - 1] {
-        Coding::Conditional
-    } else {
-        Coding::Independent
     }
 }
 

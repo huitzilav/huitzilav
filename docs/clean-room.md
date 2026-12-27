@@ -30,7 +30,7 @@ may be translated to Rust from code whose licence allows it: BSD, Apache-2.0 or 
 | PCM, FLAC, Vorbis | From the specification alone. Their authors read no decoder for the format, although the reference programs are under a BSD licence |
 | ALAC | Ported from Apple's reference code (Apache-2.0) |
 | MP1, MP2, MP3 | Ported from minimp3 (CC0) |
-| Opus | To be ported from the reference code, which is the binding part of RFC 6716 (BSD-3-Clause) |
+| Opus | Ported from libopus, which goes back to the binding part of RFC 6716 (BSD-3-Clause) |
 
 - Only the sources in this table may be opened, and only by those who write or review that port.
 - Every ported file says so at the top, with the project, the version, its authors and their licence. The full licence texts are in the repository as soon as the first port is.

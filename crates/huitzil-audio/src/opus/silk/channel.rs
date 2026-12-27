@@ -66,17 +66,11 @@ pub struct Parameters {
     pub scale_q14: i16,
 }
 
-/// What the header of the packet says about its frames.
-#[derive(Clone, Default)]
-pub struct Flags {
-    pub active: [bool; 3],
-    pub redundant: [bool; 3],
-}
-
 #[derive(Clone)]
 pub struct Channel {
     pub shape: Shape,
-    pub flags: Flags,
+    /// Which frames of the packet have voice.
+    pub active: [bool; 3],
     before: Before,
     /// Index of the last gain, up to 63.
     pub last_gain: i32,
@@ -100,7 +94,7 @@ impl Channel {
     pub fn new() -> Self {
         Self {
             shape: Shape::default(),
-            flags: Flags::default(),
+            active: [false; 3],
             before: Before::default(),
             last_gain: 0,
             last_lag: 0,

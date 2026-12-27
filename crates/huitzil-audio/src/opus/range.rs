@@ -27,7 +27,6 @@ pub(super) struct RangeDecoder<'a> {
     step: u32,
     last: u8,
     next: usize,
-    impossible: bool,
 }
 
 impl<'a> RangeDecoder<'a> {
@@ -44,7 +43,6 @@ impl<'a> RangeDecoder<'a> {
             step: 0,
             last: first,
             next: 1,
-            impossible: false,
         };
         d.widen();
         d
@@ -157,9 +155,7 @@ impl<'a> RangeDecoder<'a> {
         let s = self.look(total);
         self.take(s, s + 1, total);
         let n = s << plain | self.plain_bits(plain);
-        if n > largest {
-            self.impossible = true;
-        }
+        // Only damaged data goes beyond.
         n.min(largest)
     }
 
@@ -203,11 +199,6 @@ impl<'a> RangeDecoder<'a> {
     /// The final range is what the official test files give as a check value.
     pub fn range(&self) -> u32 {
         self.range
-    }
-
-    /// Whether a number was out of its bounds, which only damaged data can cause.
-    pub fn impossible(&self) -> bool {
-        self.impossible
     }
 }
 
@@ -257,7 +248,6 @@ mod tests {
         }
         assert_eq!((d.tell(), d.range()), (4338, 32_591_311));
         assert_eq!((values, places), (3_064_432_016, 2_121_236_372));
-        assert!(!d.impossible());
     }
 
     #[test]

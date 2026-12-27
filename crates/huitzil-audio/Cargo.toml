@@ -2,8 +2,9 @@
 name = "huitzil-audio"
 version.workspace = true
 edition.workspace = true
-# src/alac comes from Apple's decoder (Apache-2.0), src/mpa from minimp3 (CC0). See docs/provenance.md.
-license = "MPL-2.0 AND Apache-2.0 AND CC0-1.0"
+# src/alac comes from Apple's decoder (Apache-2.0), src/mpa from minimp3 (CC0) and src/opus from libopus (BSD-3-Clause).
+# See docs/provenance.md.
+license = "MPL-2.0 AND Apache-2.0 AND CC0-1.0 AND BSD-3-Clause"
 repository.workspace = true
 publish.workspace = true
 
@@ -11,14 +12,13 @@ publish.workspace = true
 huitzil-core = { path = "../huitzil-core" }
 
 [features]
-default = ["pcm", "flac", "alac", "mp3", "vorbis"]
+default = ["pcm", "flac", "alac", "mp3", "vorbis", "opus"]
 pcm = []
 flac = []
 alac = []
 mp3 = []
-# Being written, does nothing yet.
-opus = []
 vorbis = []
+opus = []
 
 [dev-dependencies]
 huitzil-container = { path = "../huitzil-container" }
