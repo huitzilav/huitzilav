@@ -9,8 +9,20 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 container=$repo/crates/huitzil-container/tests/fixtures
 hls=$repo/crates/huitzil-hls/tests/fixtures
 
-for t in audio audio_alac audio_vorbis mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup; do
+for t in audio audio_alac audio_mp3 audio_vorbis mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup; do
     mkdir -p "$FUZZ_DIR/$t/seeds" "$FUZZ_DIR/$t/corpus" "$FUZZ_DIR/$t/artifacts"
+done
+
+# Split elementary streams at packet boundaries, resetting every fifth packet.
+for f in "$repo"/crates/huitzil-audio/tests/fixtures/mpa/*.mp[123]; do
+    {
+        i=0
+        while IFS=, read -r size pos; do
+            printf '%b' "$(printf '\\%03o\\%03o\\%03o' "$((i % 5 == 0))" "$((size % 256))" "$((size / 256))")"
+            dd if="$f" bs=1 skip="$pos" count="$size" status=none
+            i=$((i+1))
+        done < <(ffprobe -v error -show_entries packet=size,pos -of csv=p=0 "$f")
+    } > "$FUZZ_DIR/audio_mp3/seeds/$(basename "$f")"
 done
 
 audio=$FUZZ_DIR/audio/seeds

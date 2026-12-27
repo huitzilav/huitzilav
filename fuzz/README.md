@@ -28,6 +28,7 @@ workspace: normal builds never see it.
 | `sup` | PGS subtitle files |
 | `audio` | PCM and FLAC packets, settings changes, cuts and resets |
 | `audio_alac` | ALAC settings, packets, settings changes, cuts and resets |
+| `audio_mp3` | MPEG audio packets for all three layers with resets |
 | `audio_profile` | `dts_profile`, `truehd_profile`, `eac3_profile` on the input, and `audio_profile` with the codec chosen by the first byte |
 | `audio_vorbis` | The Vorbis decoder of `huitzil-audio`: settings from the input or from a fixture, changed byte by byte, then packets, damaged packets and resets |
 

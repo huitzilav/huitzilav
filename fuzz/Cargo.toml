@@ -177,6 +177,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "audio_mp3"
+path = "fuzz_targets/audio_mp3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "audio_alac"
 path = "fuzz_targets/audio_alac.rs"
 test = false
