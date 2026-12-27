@@ -6,7 +6,7 @@
 </p>
 
 HuitzilAV opens, streams and seeks video files. It is written in Rust and made for apps that play films from a media server over the internet, where every
-extra request is a wait. It hands out compressed packets with exact times, and your app passes them to the device's own decoder. For sound it is getting decoders of its own.
+extra request is a wait. It hands out compressed packets with exact times, and your app passes them to the device's own decoder. For sound it has decoders of its own.
 
 *Huitzilin* is Nahuatl for hummingbird.
 
@@ -17,7 +17,8 @@ extra request is a wait. It hands out compressed packets with exact times, and y
 
 - **Reads** MP4 (also fragmented), Matroska and WebM, MPEG-TS, HLS, AVI, WAV, Ogg, FLAC and raw audio streams.
 - **Subtitles:** SRT, WebVTT, ASS and SSA, and PGS (`.sup`), as separate files or inside a film.
-- **Sound:** turns PCM, FLAC and Vorbis into samples, with the same result as FFmpeg. ALAC, MP2, MP3 and Opus are being worked on. You can plug in a decoder of your own for the rest.
+- **Sound:** turns PCM, FLAC, ALAC, MP1, MP2, MP3 and Vorbis into samples. The lossless formats come out exactly as from FFmpeg, the others with differences far below what can be heard. Opus is being worked on. You
+  can plug in a decoder of your own for the rest.
 - **Network:** HTTP/1.1, with reading ahead, retries and logins that expire. The fast reader adapts to the line and the server and can also use HTTP/2 and, as a build option, HTTP/3. All three
   are off by default.
 - **Damaged files:** it leaves out what is broken, reports it and goes on.
@@ -130,9 +131,9 @@ have their own pages.
 AI agents wrote nearly all of the code, tests and documents here: GPT, Claude and Gemini. One person directs the project and makes the decisions. The
 measurements come from real runs, and the documents also say where something is slower or didn't work.
 
-Nobody read the source code of FFmpeg or of another media library for this project. The one media project whose code was read is Silo, the server the engine was first made for, and nothing
-was copied from it. The parsers follow public specifications and what other programs do from the outside. The
-MKV and MPEG-TS parsers had predecessors in another app whose author had looked into FFmpeg, so they were written again from scratch. [Clean-room rules](docs/clean-room.md)
+Nobody read the source code of FFmpeg for this project. The parsers and the PCM, FLAC and Vorbis decoders follow public specifications and what other programs do from the outside. Two sound decoders are
+translations of code whose licence allows it: ALAC comes from Apple's reference decoder, and MP1, MP2 and MP3 come from [minimp3](https://github.com/lieff/minimp3). The only other media project whose code was read is Silo,
+the server the engine was first made for, and nothing was copied from it. The MKV and MPEG-TS parsers had predecessors in another app whose author had looked into FFmpeg, so they were written again from scratch. [Clean-room rules](docs/clean-room.md)
 and [provenance](docs/provenance.md) have the details.
 
 ## Contributing
@@ -142,5 +143,6 @@ Bug reports are very welcome, code isn't accepted yet. [CONTRIBUTING.md](CONTRIB
 ## Licence
 
 [Mozilla Public License 2.0](LICENSE). You may use the engine in apps with any licence. If you change its files and pass them on, those files stay under this licence.
+The two translated sound decoders also keep the licence of their origin, Apache-2.0 for ALAC and CC0 for MP3. The texts are in [LICENSES](LICENSES).
 The MPL covers the code and the patents of its contributors. It gives no rights to patents that others may hold on formats such as Dolby, DTS or HEVC. The engine
 reads such streams and doesn't decode them.

@@ -7,5 +7,5 @@ retries = 2
 
 # The same for tests with a time limit of their own. All of them passed alone after they had failed.
 [[profile.default.overrides]]
-filter = 'package(huitzil-transport-http) and test(/(excess_connections_(closed|silent|unavailable|forbidden)|a_kept_connection_may_take_as_long_as_a_new_one|one_connection_others_(forbidden|refuse_streams)|skips_soon_after_taking_back_an_answer|waits_for_its_own_answer_h[12]|opens_soon_after_the_end_came_first|a_film_goes_on_when_udp_stops|jump_replaces_abandoned_connection)$/)'
+filter = 'package(huitzil-transport-http) and test(/(excess_connections_(closed|silent|unavailable|forbidden)|a_kept_connection_may_take_as_long_as_a_new_one|one_connection_others_(forbidden|refuse_streams)|skips_soon_after_taking_back_an_answer|waits_for_its_own_answer_h[12]|opens_soon_after_the_end_came_first|a_film_goes_on_when_udp_stops|jump_replaces_abandoned_connection|outage_on_reused_connections)$/)'
 retries = 2
