@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::{Failure, Options, Result, Session, input};
+use crate::{Failure, Options, Result, Session, input, playback::PREROLL};
 use huitzil_audio::Codecs;
 use huitzil_audio_adapters::Ruaac;
 use huitzil_core::{Packet, Track, TrackKind};
@@ -73,7 +73,7 @@ pub fn run(session: &Session, options: &Options) -> Result<()> {
             generation = s.generation;
             track = s.track.clone().unwrap();
             let time =
-                ((s.target + s.origin.unwrap_or_default() - 0.1).max(0.) * 1e6).round() as i64;
+                ((s.target + s.origin.unwrap_or_default() - PREROLL).max(0.) * 1e6).round() as i64;
             session.interrupt.rearm();
             drop(s);
             let seek = input.seek_to(time);

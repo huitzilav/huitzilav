@@ -9,6 +9,8 @@ use huitzil_core::{Packet, Track};
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_millis(2);
+/// How much sound in seconds a decoder needs ahead of a target to be right again.
+pub const PREROLL: f64 = 0.1;
 
 struct Sound<'a> {
     session: &'a Session,
@@ -76,6 +78,12 @@ impl Sound<'_> {
         packet: &Packet,
         pcm: &mut Vec<f32>,
     ) -> Result<()> {
+        let time = packet.pts.map(|t| seconds(track, t) - self.origin);
+        if let (Some(target), Some(time)) = (self.target, time)
+            && time + seconds(track, packet.duration) < target - PREROLL
+        {
+            return Ok(());
+        }
         let decoded = decoder.decode(packet, pcm);
         let format = decoder.format();
         let rate = f64::from(format.sample_rate);
@@ -104,9 +112,7 @@ impl Sound<'_> {
         if pcm.is_empty() {
             return Ok(());
         }
-        let pts = packet
-            .pts
-            .map(|t| seconds(track, t) - self.origin + cut as f64 / rate);
+        let pts = time.map(|t| t + cut as f64 / rate);
         let start = match (self.next, pts) {
             (Some(expected), Some(actual)) if (expected - actual).abs() > 0.1 => {
                 self.session.state.lock().unwrap().report.jumps += 1;
