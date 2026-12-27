@@ -76,6 +76,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D16 | Retry interrupted reads at the same element or sample. Keep cancellation permanent. A failed seek blocks reads until a successful seek. | interrupt_each_read, cancel_each_read, seek_faults, file_race_200 |
 | PKS-D17 | Use the packet allocator directly. Bound opening by the retained payload and its padding. Keep tokens alive across release. | file_tracks_and_lifetime |
 | PKS-D18 | Return connection errors separately from EOF. Allow another read after damage up to 100 consecutive errors. | source_failures, cut_and_damaged, failed_allocation |
+| PKS-D19 | State the depth of lossless sound only: from the setup of FLAC and ALAC, 24 for TrueHD and for DTS that the container calls lossless. Ignore what files claim for other codecs, because an app that believes it would throw precision away. | depth_of_lossless_sound_only |
 
 ## HLS queue details
 

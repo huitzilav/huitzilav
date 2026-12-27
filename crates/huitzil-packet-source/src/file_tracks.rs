@@ -3,7 +3,9 @@ use crate::{
     tracks::{Media, aac, explicit_sbr_rate, lc_rate},
     types::*,
 };
-use huitzil_core::{CodecId as C, FieldOrder, NalFormat, TrackKind as K, VideoParams};
+use huitzil_core::{
+    AudioProfile, CodecId as C, FieldOrder, NalFormat, TrackKind as K, VideoParams,
+};
 
 fn setup(codec: C, data: &[u8], mp4: bool) -> Result<Vec<u8>, i32> {
     Ok(match codec {
@@ -23,6 +25,23 @@ fn setup(codec: C, data: &[u8], mp4: bool) -> Result<Vec<u8>, i32> {
         C::Dts | C::TrueHd | C::Mp2 | C::Mp3 | C::Pcm { .. } | C::HdmvPgs | C::SubRip => Vec::new(),
         _ => data.to_vec(),
     })
+}
+
+/// PKS-D19. Bits per sample of lossless sound, otherwise zero. `setup` is what the host gets.
+fn depth(codec: C, profile: Option<AudioProfile>, setup: &[u8]) -> u32 {
+    match codec {
+        // RFC 9639 §8.2: five bits across two bytes, minus one.
+        C::Flac if setup.len() >= 14 => {
+            1 + (u32::from(setup[12] & 1) << 4 | u32::from(setup[13] >> 4))
+        }
+        // The box starts with its size, name and version. The depth is the sixth byte after them.
+        C::Alac => setup.get(17).copied().unwrap_or(0).into(),
+        C::Pcm { bits, .. } => bits.into(),
+        // The packets don't say how many bits are in use. 24 is the most there can be.
+        C::TrueHd => 24,
+        C::Dts if matches!(profile, Some(AudioProfile::DtsHdMa | AudioProfile::DtsX)) => 24,
+        _ => 0,
+    }
 }
 
 pub fn describe(
@@ -75,7 +94,7 @@ pub fn describe(
             o.valid = 1024 | 2048;
             o.channels = a.channels.into();
             o.sample_rate = a.sample_rate;
-            o.bits_per_sample = a.bits_per_sample.unwrap_or(0).into();
+            o.bits_per_sample = depth(c.codec, a.profile, &extra);
             o.codec = match c.codec {
                 C::Aac if aac(&extra) => {
                     if let Some(rate) = explicit_sbr_rate(&extra) {
@@ -103,7 +122,6 @@ pub fn describe(
                     float,
                     big_endian,
                 } => {
-                    o.bits_per_sample = bits.into();
                     o.pcm = if bits == 8 && !float {
                         5
                     } else {

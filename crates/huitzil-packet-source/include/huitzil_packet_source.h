@@ -123,7 +123,7 @@ typedef struct huitzil_pks_track {
     const uint8_t *dolby_vision; /* raw container record */
     uint64_t dolby_vision_size;
     uint32_t sample_rate, channels; /* for explicit HE-AAC the output rate */
-    uint32_t bits_per_sample, pcm, flags, reserved32;
+    uint32_t bits_per_sample, pcm, flags, reserved32; /* bits: lossless sound only, 0 = lossy or not known */
     uint64_t reserved[2];
 } huitzil_pks_track;
 

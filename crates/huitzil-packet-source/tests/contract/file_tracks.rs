@@ -103,6 +103,50 @@ fn aac_rate_from_the_setup() {
         );
     }
 }
+/// Files also claim a depth for lossy sound, and an app that believes it would throw precision away.
+#[test]
+fn depth_of_lossless_sound_only() {
+    use huitzil_core::AudioProfile as P;
+    let flac = |bits: u8| {
+        let mut info = vec![0; 34];
+        info[12] = (bits - 1) >> 4;
+        info[13] = (bits - 1) << 4;
+        info
+    };
+    let alac = |bits| [&[0, 0, 0, 36][..], b"alac", &[0; 9], &[bits], &[0; 18]].concat();
+    let pcm = C::Pcm {
+        bits: 24,
+        float: false,
+        big_endian: false,
+    };
+    let mut t = tracks().remove(1);
+    for (codec, setup, profile, bits) in [
+        (C::Flac, flac(16), None, 16),
+        (C::Flac, flac(24), None, 24),
+        (C::Alac, alac(20), None, 20),
+        (C::TrueHd, vec![], None, 24),
+        (C::Dts, vec![], Some(P::DtsHdMa), 24),
+        (C::Dts, vec![], Some(P::DtsX), 24),
+        (C::Dts, vec![], Some(P::DtsHdHra), 0),
+        (C::Dts, vec![], None, 0),
+        (pcm, vec![], None, 24),
+        (C::Aac, vec![0x11, 0x90], None, 0),
+        (C::Ac3, vec![], None, 0),
+        (C::Eac3, vec![], None, 0),
+        (C::Vorbis, vec![1], None, 0),
+        (C::Mp3, vec![], None, 0),
+    ] {
+        t.codec.codec = codec;
+        t.codec.extradata = setup;
+        let audio = t.codec.audio.as_mut().unwrap();
+        audio.sample_rate = 48_000;
+        audio.bits_per_sample = Some(8);
+        audio.profile = profile;
+        let found = describe(&t, 0, None, None, false).unwrap().fields;
+        assert_eq!(found.bits_per_sample, bits, "{codec:?}");
+        assert_eq!(found.valid & 4096 != 0, bits > 0, "{codec:?}");
+    }
+}
 #[test]
 fn rgb_order() {
     let mut t = tracks().remove(0);
