@@ -213,7 +213,8 @@ fn login_in_the_address() {
 fn close_while_reading() {
     let b = server();
     let gate = Arc::new(AtomicBool::new(false));
-    b.gates.lock().unwrap().push((0, gate.clone()));
+    // Two, because the request that warms up a spare connection starts at 0 as well and can be first.
+    *b.gates.lock().unwrap() = vec![(0, gate.clone()); 2];
     let s = TestServer::start(b.clone());
     let r = reader(&s);
     r.open().unwrap();

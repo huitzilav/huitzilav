@@ -2327,13 +2327,8 @@ fn idle_close_in_sequential_reopens_transparently() {
     assert_eq!(n, 8 * 1024);
     src.hint(TransportHint::Sequential);
 
-    // Pause longer than idle_close_ms so the buffer fills and the stream closes on purpose.
-    thread::sleep(Duration::from_millis(160));
-    assert!(
-        mon.stats().idle_closes >= 1,
-        "expected idle_closes >= 1, got {}",
-        mon.stats().idle_closes
-    );
+    // Pause until the buffer is full and the stream closes on purpose.
+    wait_for_cache(|| mon.stats().idle_closes >= 1);
 
     // Resume reading to EOF: must be completely transparent and byte-exact.
     let mut pos = n;
