@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-mod bits;
 mod crc;
 mod header;
 mod prediction;
@@ -14,19 +13,48 @@ struct Frames {
     samples: Vec<i32>,
     wide_side: Vec<i64>,
 }
-trait Sample: Copy + Into<i64> {
+/// `i32` for all channels but the side one of 32-bit stereo, which needs 33 bits.
+trait Sample: Copy + Default + Into<i64> + From<i32> {
     fn from_checked(value: i64) -> Self;
+    fn plus(self, other: Self) -> Self;
+    fn minus(self, other: Self) -> Self;
+    fn half(self) -> Self;
+    /// Whether it lies from `-bound` up to but without `bound`.
+    fn fits(self, bound: i64) -> bool;
+    fn to_f32(self) -> f32;
 }
-impl Sample for i32 {
-    fn from_checked(value: i64) -> Self {
-        value as i32
-    }
+macro_rules! sample {
+    ($signed:ty, $unsigned:ty) => {
+        impl Sample for $signed {
+            #[inline]
+            fn from_checked(value: i64) -> Self {
+                value as Self
+            }
+            #[inline]
+            fn plus(self, other: Self) -> Self {
+                self.wrapping_add(other)
+            }
+            #[inline]
+            fn minus(self, other: Self) -> Self {
+                self.wrapping_sub(other)
+            }
+            #[inline]
+            fn half(self) -> Self {
+                self >> 1
+            }
+            #[inline]
+            fn fits(self, bound: i64) -> bool {
+                self.wrapping_add(bound as Self) as $unsigned <= (2 * bound - 1) as $unsigned
+            }
+            #[inline]
+            fn to_f32(self) -> f32 {
+                self as i32 as f32
+            }
+        }
+    };
 }
-impl Sample for i64 {
-    fn from_checked(value: i64) -> Self {
-        value
-    }
-}
+sample!(i32, u32);
+sample!(i64, u64);
 fn buffer<T: Default + Copy>(v: &mut Vec<T>, len: usize) -> Result<&mut [T], Error> {
     v.clear();
     v.try_reserve_exact(len).map_err(|_| Error::Allocation)?;
@@ -85,43 +113,65 @@ impl Decoder for Frames {
             let (main, difference) = if side == Some(0) { (b, a) } else { (a, b) };
             stereo(&h, main, difference, scale, out)?;
         } else {
-            out.resize(len, 0.);
-            for (i, plane) in samples.chunks_exact(h.count).enumerate() {
-                for (dst, &v) in out[i..]
-                    .iter_mut()
-                    .step_by(h.format.channels as usize)
-                    .zip(plane)
-                {
-                    *dst = v as f32 * scale
-                }
-            }
+            interleave(samples, h.count, scale, out);
         }
         Ok(h.format)
     }
 }
+// Short blocks keep the part of the output that all channels write to in the cache.
+fn interleave(planes: &[i32], count: usize, scale: f32, out: &mut Vec<f32>) {
+    const BLOCK: usize = 64;
+    let channels = planes.len() / count;
+    out.resize(planes.len(), 0.);
+    for (n, block) in out.chunks_mut(BLOCK * channels).enumerate() {
+        for (i, plane) in planes.chunks_exact(count).enumerate() {
+            for (frame, v) in block.chunks_exact_mut(channels).zip(&plane[n * BLOCK..]) {
+                frame[i] = v.to_f32() * scale
+            }
+        }
+    }
+}
 // AUD-D10. RFC 9639 §4.2. Mid and half the difference both round down.
-fn stereo(
+fn stereo<T: Sample>(
     h: &header::Header,
     main: &[i32],
-    difference: &[impl Sample],
+    difference: &[T],
     scale: f32,
     out: &mut Vec<f32>,
 ) -> Result<(), Error> {
+    match h.assignment {
+        LEFT_SIDE => pairs(h, main, difference, scale, out, |left, side| {
+            (left, left.minus(side))
+        }),
+        MID_SIDE => pairs(h, main, difference, scale, out, |mid, side| {
+            let right = mid.minus(side.half());
+            (right.plus(side), right)
+        }),
+        _ => pairs(h, main, difference, scale, out, |right, side| {
+            (right.plus(side), right)
+        }),
+    }
+}
+// With up to 31 bits a sum that wraps around in 32 bits always lands outside the bound.
+fn pairs<T: Sample>(
+    h: &header::Header,
+    main: &[i32],
+    difference: &[T],
+    scale: f32,
+    out: &mut Vec<f32>,
+    pair: impl Fn(T, T) -> (T, T),
+) -> Result<(), Error> {
     let bound = 1i64 << (h.depth - 1);
-    for (&sample, &side) in main.iter().zip(difference) {
-        let side = side.into();
-        let right = i64::from(sample)
-            - match h.assignment {
-                LEFT_SIDE => side,
-                MID_SIDE => side >> 1,
-                _ => 0,
-            };
-        let left = right + side;
-        if !(-bound..bound).contains(&left) || !(-bound..bound).contains(&right) {
-            out.clear();
-            return Err(Error::Damaged);
-        }
-        out.extend([left as f32 * scale, right as f32 * scale]);
+    out.resize(main.len() * 2, 0.);
+    let mut inside = true;
+    for ((&sample, &side), dst) in main.iter().zip(difference).zip(out.as_chunks_mut().0) {
+        let (left, right) = pair(sample.into(), side);
+        inside &= left.fits(bound) & right.fits(bound);
+        *dst = [left.to_f32() * scale, right.to_f32() * scale];
+    }
+    if !inside {
+        out.clear();
+        return Err(Error::Damaged);
     }
     Ok(())
 }

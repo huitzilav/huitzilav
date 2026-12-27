@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{bits::Bits, prediction};
+use super::prediction;
+use crate::bits::Bits;
 // AUD-D09. RFC 9639 §9.2.7.
 fn residual<T: super::Sample>(b: &mut Bits, x: &mut [T], order: usize) -> Option<()> {
     let width = 4 + b.read(2)? as u32;
@@ -17,13 +18,9 @@ fn residual<T: super::Sample>(b: &mut Bits, x: &mut [T], order: usize) -> Option
                 *v = T::from_checked(b.signed(n)?)
             }
         } else {
-            for v in samples {
-                let u = ((b.unary()? as u64) << k) | b.read(k)?;
-                if u >= u32::MAX as u64 {
-                    return None;
-                }
-                *v = T::from_checked((u >> 1) as i64 ^ -((u & 1) as i64));
-            }
+            b.rice(k, samples, |u| {
+                (u < u32::MAX.into()).then(|| T::from_checked((u >> 1) as i64 ^ -((u & 1) as i64)))
+            })?;
         }
     }
     Some(())

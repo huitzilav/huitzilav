@@ -1,8 +1,31 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Packet audio decoders. A frame has one sample per channel in WAVE order.
+//! Turns the sound packets of a demuxer into samples.
+//!
+//! ```no_run
+//! # fn play(samples: &[f32], format: huitzil_audio::AudioFormat) {}
+//! # fn silence(packet: &huitzil_core::Packet) {}
+//! # fn sound(track: &huitzil_core::Track, packets: Vec<huitzil_core::Packet>) -> Result<(), huitzil_audio::Error> {
+//! let mut decoder = huitzil_audio::AudioDecoder::new(track)?;
+//! let mut samples = Vec::new(); // reused for every packet
+//! for packet in &packets {
+//!     match decoder.decode(packet, &mut samples) {
+//!         Ok(_) => play(&samples, decoder.format()),
+//!         Err(_) => silence(packet), // for as long as the packet lasts
+//!     }
+//! }
+//! # Ok(()) }
+//! ```
+//!
+//! PCM and FLAC are built in, each behind a feature of the same name. For anything else, or to use the decoder
+//! of the platform, implement [`Codec`] and [`Decoder`] and hand it to [`Codecs`].
+//!
+//! Samples are 32-bit floats with full scale 1, interleaved in the channel order of WAVE files. That is exact for
+//! integers of up to 24 bits. A frame here means one sample per channel.
 #![forbid(unsafe_code)]
 use huitzil_core::{Packet, SideDataKind, Track};
 use std::{fmt, sync::Arc};
+#[cfg(feature = "flac")]
+mod bits;
 #[cfg(feature = "flac")]
 mod flac;
 #[cfg(feature = "pcm")]
@@ -12,8 +35,11 @@ mod tests;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
+    /// No codec takes the track or its settings.
     Unsupported,
+    /// Nothing of this packet can be used. The next one can be fine.
     Damaged,
+    /// From a decoder that isn't part of this crate, in its own words.
     Foreign(String),
     Allocation,
 }
@@ -60,16 +86,22 @@ impl AudioFormat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decoded {
+    /// Can be zero, for example while a cut lasts.
     pub frames: usize,
+    /// Frames cut off at the front. The first one left is that much later than the packet's time.
     pub cut_start: usize,
+    /// Whether [`AudioDecoder::format`] differs from before this packet.
     pub format_changed: bool,
 }
 
+/// Decodes the packets of one track. Cuts and new settings are not its business, [`AudioDecoder`] sees to them.
 pub trait Decoder: Send {
     /// Replace out with interleaved samples at full scale 1, before any cuts.
     fn decode(&mut self, data: &[u8], out: &mut Vec<f32>) -> Result<AudioFormat, Error>;
+    /// Forget the packets so far, for example after a seek.
     fn reset(&mut self);
 }
+/// Makes decoders for one or more formats.
 pub trait Codec: Send + Sync {
     fn name(&self) -> &str;
     /// A quick check. Opening can still fail.
@@ -77,6 +109,7 @@ pub trait Codec: Send + Sync {
     fn decoder(&self, track: &Track) -> Result<Box<dyn Decoder>, Error>;
 }
 
+/// The codecs to choose from, in order.
 #[derive(Clone)]
 pub struct Codecs(Vec<Arc<dyn Codec>>);
 impl Default for Codecs {
@@ -85,6 +118,7 @@ impl Default for Codecs {
     }
 }
 impl Codecs {
+    /// Those of this crate that are compiled in.
     pub fn builtin() -> Self {
         let codecs = Self::empty();
         #[cfg(feature = "pcm")]
@@ -96,10 +130,12 @@ impl Codecs {
     pub fn empty() -> Self {
         Self(Vec::new())
     }
+    /// Try this one before all others.
     pub fn prefer(mut self, codec: impl Codec + 'static) -> Self {
         self.0.insert(0, Arc::new(codec));
         self
     }
+    /// Try this one after all others.
     pub fn fall_back(mut self, codec: impl Codec + 'static) -> Self {
         self.0.push(Arc::new(codec));
         self
@@ -130,6 +166,7 @@ impl Codecs {
         }
         Err(first.unwrap_or(Error::Unsupported))
     }
+    /// Takes the first codec that supports the track and can make a decoder for it.
     pub fn open(&self, track: &Track) -> Result<AudioDecoder, Error> {
         let (index, decoder) = self.select(track, None)?;
         Ok(AudioDecoder {
@@ -143,6 +180,7 @@ impl Codecs {
     }
 }
 
+/// The sound of one track, whichever codec decodes it.
 pub struct AudioDecoder {
     codecs: Codecs,
     index: usize,
@@ -152,22 +190,26 @@ pub struct AudioDecoder {
     lead: u64,
 }
 impl AudioDecoder {
+    /// With the built-in codecs.
     pub fn new(track: &Track) -> Result<Self, Error> {
         Codecs::builtin().open(track)
     }
     pub fn codec_name(&self) -> &str {
         self.codecs.0[self.index].name()
     }
+    /// As the track says until the first packet is decoded, then as it really is.
     pub fn format(&self) -> AudioFormat {
         self.format
     }
+    /// Call this after every seek.
     pub fn reset(&mut self) {
         self.lead = 0;
         if let Some(d) = &mut self.decoder {
             d.reset()
         }
     }
-    /// AUD-D03. On error, out is empty. Replace the packet by silence for its duration.
+    /// Replaces `out` with the samples of the packet, without the parts the file says to cut.
+    /// On an error `out` is empty: play silence for the packet's duration and go on. (AUD-D03)
     pub fn decode(&mut self, packet: &Packet, out: &mut Vec<f32>) -> Result<Decoded, Error> {
         out.clear();
         self.lead = self.lead.saturating_add(packet.trim_start_samples.into());
