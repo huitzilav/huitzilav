@@ -671,6 +671,9 @@ impl BlockCache {
                 self.stats.set_error(HttpErrorKind::Aborted);
                 return Err(IoError::Aborted);
             }
+            if self.cancel.view_interrupted() {
+                return Err(IoError::Interrupted);
+            }
             if self.interrupter.is_interrupted() {
                 cancel_obsolete_in_state(&mut st);
                 cv.notify_all();

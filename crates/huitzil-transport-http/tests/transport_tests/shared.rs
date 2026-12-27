@@ -528,3 +528,59 @@ fn retry_after_sequential_failure() {
         assert!(!r.last_read_failed());
     }
 }
+
+#[test]
+fn interrupt_view() {
+    for (own, progressive) in [(false, false), (true, false), (false, true)] {
+        let mut b = ServerBehavior::new(synthetic_data(4 << 20));
+        b.range_supported = !progressive;
+        let gate = Arc::new(AtomicBool::new(false));
+        let at = if progressive || own { 0 } else { 131072 };
+        if progressive {
+            b.mid_body_stall_after = Some(4096);
+            b.mid_body_stall_times.store(1, Ordering::Release);
+            b.release_body = Some(gate.clone());
+        } else {
+            b.gates.lock().unwrap().push((at, gate.clone()));
+        }
+        let at = if own || progressive { 200000 } else { at };
+        let s = TestServer::start(b.clone());
+        let r = configured(&s, own);
+        r.open().unwrap();
+        let run = || {
+            let i = huitzil_transport_http::Interrupter::new();
+            let mut v = r.view(at as u64).with_interrupter(i.clone());
+            (
+                i,
+                thread::spawn(move || {
+                    assert_eq!(v.read_at(at as u64, &mut [0]), Err(IoError::Interrupted));
+                    assert!(!v.aborted());
+                    assert_eq!(v.read(&mut [0]), Err(HttpErrorKind::Interrupted));
+                    v
+                }),
+            )
+        };
+        let (first, a) = run();
+        wait_for_cache(|| {
+            b.gates.lock().unwrap().is_empty()
+                && b.mid_body_stall_times.load(Ordering::Acquire) == 0
+        });
+        let (second, c) = run();
+        second.interrupt();
+        c.join().unwrap();
+        let count = s.requests();
+        first.interrupt();
+        let mut v = a.join().unwrap();
+        assert!(!r.last_read_failed());
+        gate.store(true, Ordering::Release);
+        assert_eq!(r.read_at(at as u64, &mut [0]), Ok(1));
+        first.rearm();
+        assert_eq!(v.read(&mut [0]), Ok(1));
+        if !own {
+            assert_eq!(s.requests(), count);
+        }
+        first.interrupt();
+        r.close();
+        assert_eq!(v.read_at(0, &mut [0]), Err(IoError::Aborted));
+    }
+}

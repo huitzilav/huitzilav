@@ -20,6 +20,7 @@ pub(crate) struct HttpFailure {
 impl HttpFailure {
     pub(crate) fn from_kind(kind: HttpErrorKind) -> Self {
         let io = match kind {
+            HttpErrorKind::Interrupted => IoError::Interrupted,
             HttpErrorKind::Aborted => IoError::Aborted,
             _ => IoError::Other(kind.to_string()),
         };
@@ -247,6 +248,7 @@ impl InterruptInner {
 /// Shared cancellation state.
 pub(crate) struct CancelInner {
     pub shared: bool,
+    pub view: Mutex<Option<crate::shared::ViewRead>>,
     #[cfg(any(debug_assertions, feature = "outage"))]
     pub outage: Arc<AtomicU64>,
     pub login: crate::login::Login,
@@ -260,6 +262,16 @@ pub(crate) struct CancelInner {
 }
 
 impl CancelInner {
+    // Only foreground waits check this. Workers keep filling the same buffers.
+    pub fn view_interrupted(&self) -> bool {
+        self.shared
+            && self
+                .view
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(crate::shared::ViewRead::interrupted)
+    }
     pub fn resize(&self, bytes: u32) {
         let target = bytes.clamp(1, 256 << 20) as usize;
         self.buffer.store(target, Ordering::Release);
@@ -274,6 +286,7 @@ impl CancelInner {
     pub(crate) fn new() -> Self {
         Self {
             shared: false,
+            view: Default::default(),
             #[cfg(any(debug_assertions, feature = "outage"))]
             outage: Default::default(),
             login: Default::default(),

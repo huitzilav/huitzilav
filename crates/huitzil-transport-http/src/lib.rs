@@ -89,6 +89,8 @@ pub enum HttpErrorKind {
     Tls,
     /// Cancelled via [`CancelHandle::cancel`].
     Aborted,
+    /// A shared cursor was interrupted.
+    Interrupted,
 }
 
 impl std::fmt::Display for HttpErrorKind {
@@ -111,6 +113,7 @@ impl std::fmt::Display for HttpErrorKind {
             } => write!(f, "HTTP {code} retries exhausted"),
             Self::RetryExhausted { last_status: None } => f.write_str("HTTP retries exhausted"),
             Self::Tls => f.write_str("TLS error"),
+            Self::Interrupted => f.write_str("interrupted"),
             Self::Aborted => f.write_str("aborted"),
         }
     }
@@ -1183,6 +1186,9 @@ impl ByteSource for HttpSource {
                     };
                     let n = match result {
                         Ok(n) => n,
+                        Err(IoError::Interrupted) if self.cancel.shared => {
+                            return Err(IoError::Interrupted);
+                        }
                         Err(IoError::Interrupted) => {
                             seq.reader.stop_and_detach();
                             *sequential = None;

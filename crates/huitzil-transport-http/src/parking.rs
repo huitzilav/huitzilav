@@ -41,7 +41,7 @@ impl Parking {
         } else {
             self.visit = Run::default();
             let result = active.read_at_with_wait(offset, buf, wait);
-            self.failed = result.is_err();
+            self.failed = matches!(result, Err(ref e) if !matches!(e, IoError::Interrupted));
             result?
         };
         if self.parked.is_some() && self.moved.record(offset, n) >= SIDE_LIMIT {

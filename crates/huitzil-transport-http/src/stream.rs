@@ -529,6 +529,9 @@ impl StreamReader {
             if self.cancel.is_cancelled() {
                 return Some(Err(HttpErrorKind::Aborted));
             }
+            if self.cancel.view_interrupted() {
+                return Some(Err(HttpErrorKind::Interrupted));
+            }
             let distance = offset.checked_sub(st.pos)?;
             if distance < st.buf.len() as u64 {
                 let n = st.buf.copy_at(distance as usize, out);
@@ -549,7 +552,10 @@ impl StreamReader {
             st.history = st.buf.len();
             cv.notify_all();
             wait.start();
-            st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+            st = cv
+                .wait_timeout(st, Duration::from_millis(10))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 
@@ -558,7 +564,7 @@ impl StreamReader {
             self.stats.set_error(HttpErrorKind::Aborted);
             return Err(IoError::Aborted);
         }
-        if self.interrupter.is_interrupted() {
+        if self.interrupter.is_interrupted() || self.cancel.view_interrupted() {
             return Err(IoError::Interrupted);
         }
         Ok(())

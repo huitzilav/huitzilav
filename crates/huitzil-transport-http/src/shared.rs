@@ -15,6 +15,16 @@ impl HttpClient {
     }
 }
 
+pub(crate) struct ViewRead(Interrupter, u64);
+impl ViewRead {
+    pub fn interrupted(&self) -> bool {
+        self.0.inner.is_interrupted() || self.0.inner.generation() != self.1
+    }
+}
+
+type Pending<T> = Option<mpsc::Receiver<Result<T, HttpErrorKind>>>;
+type Restart = (ureq::http::Response<ureq::Body>, retry::RetryWindow);
+
 enum Opened {
     Standard(Box<HttpSource>),
     Ranged(own::Handle, u64),
@@ -34,6 +44,7 @@ pub struct SharedReader {
     cfg: HttpConfig,
     state: Mutex<State>,
     ready: Condvar,
+    restart: Mutex<Pending<Restart>>,
     pub(crate) cancel: Arc<CancelInner>,
     stats: Arc<StatsInner>,
     failed: AtomicBool,
@@ -54,6 +65,7 @@ impl SharedReader {
             cfg,
             state: Mutex::new(State::New),
             ready: Condvar::new(),
+            restart: Default::default(),
             cancel: Arc::new(CancelInner {
                 shared: true,
                 login,
@@ -80,7 +92,9 @@ impl SharedReader {
         let cfg = self.cfg.clone();
         let cancel = self.cancel.clone();
         let stats = self.stats.clone();
-        let result = self.connect(move || Self::open_file(client, cfg, cancel, stats));
+        let result = self.connect(&mut None, move || {
+            Self::open_file(client, cfg, cancel, stats)
+        });
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         self.ready.notify_all();
         if self.cancel.is_cancelled() {
@@ -159,16 +173,26 @@ impl SharedReader {
     // A socket still connecting can outlive its receiver until the client timeout.
     fn connect<T: Send + 'static>(
         &self,
+        pending: &mut Pending<T>,
         job: impl FnOnce() -> Result<T, HttpErrorKind> + Send + 'static,
     ) -> Result<T, HttpErrorKind> {
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("hz-http-open".into())
-            .spawn(move || {
-                let _ = tx.send(job());
-            })
-            .map_err(|_| HttpErrorKind::InvalidInput)?;
+        let rx = if let Some(rx) = pending.take() {
+            rx
+        } else {
+            let (tx, rx) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("hz-http-open".into())
+                .spawn(move || {
+                    let _ = tx.send(job());
+                })
+                .map_err(|_| HttpErrorKind::InvalidInput)?;
+            rx
+        };
         while !self.cancel.is_cancelled() {
+            if self.cancel.view_interrupted() {
+                *pending = Some(rx);
+                return Err(HttpErrorKind::Interrupted);
+            }
             match rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(result) => return result,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -207,9 +231,32 @@ impl SharedReader {
 
     /// Block until data, EOF (zero), failure or close. An empty buffer before EOF is invalid.
     pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, HttpErrorKind> {
+        self.read_view(offset, buf, None)
+    }
+
+    fn read_view(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        interrupt: Option<&Interrupter>,
+    ) -> Result<usize, HttpErrorKind> {
+        let view = interrupt.map(|i| ViewRead(i.clone(), i.inner.generation()));
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while matches!(*state, State::Busy) {
-            state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+        loop {
+            if self.cancel.is_cancelled() {
+                return Err(HttpErrorKind::Aborted);
+            }
+            if view.as_ref().is_some_and(ViewRead::interrupted) {
+                return Err(HttpErrorKind::Interrupted);
+            }
+            if !matches!(*state, State::Busy) {
+                break;
+            }
+            state = self
+                .ready
+                .wait_timeout(state, Duration::from_millis(10))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
         if matches!(*state, State::Closed) {
             return Err(HttpErrorKind::Aborted);
@@ -219,6 +266,7 @@ impl SharedReader {
         }
         let mut current = std::mem::replace(&mut *state, State::Busy);
         drop(state);
+        *self.cancel.view.lock().unwrap() = view;
         let result = match &mut current {
             State::Ranged => self
                 .pipe
@@ -232,9 +280,12 @@ impl SharedReader {
         if self.cancel.is_cancelled() {
             return Err(HttpErrorKind::Aborted);
         }
-        self.failed.store(result.is_err(), Ordering::Release);
+        self.cancel.view.lock().unwrap().take();
+        if result != Err(HttpErrorKind::Interrupted) {
+            self.failed.store(result.is_err(), Ordering::Release);
+        }
         *state = current;
-        self.ready.notify_one();
+        self.ready.notify_all();
         result
     }
 
@@ -254,6 +305,7 @@ impl SharedReader {
             match source.read_at(offset, buf) {
                 Ok(0) => Err(HttpErrorKind::Truncated { at: offset }),
                 Ok(n) => Ok(n),
+                Err(IoError::Interrupted) => Err(HttpErrorKind::Interrupted),
                 Err(_) => Err(self
                     .stats
                     .last_error()
@@ -273,17 +325,13 @@ impl SharedReader {
         let mut wait = self.stats.read_wait();
         let mut window = retry::RetryWindow::default();
         loop {
-            match stream.read_file(offset, buf, &mut wait) {
-                Some(Err(HttpErrorKind::StreamLost { .. })) => {
-                    wait.start();
-                    window
-                        .wait(&self.cfg.retry, &self.stats, &self.cancel, None, None, None)
-                        .map_err(|e| e.kind)?;
-                }
+            let lost = match stream.read_file(offset, buf, &mut wait) {
+                Some(Err(HttpErrorKind::StreamLost { .. })) => true,
                 Some(result) => return result,
-                None => wait.start(),
-            }
-            window = self.restart(stream, size, window)?;
+                None => false,
+            };
+            wait.start();
+            window = self.restart(stream, size, window, lost)?;
         }
     }
 
@@ -293,12 +341,19 @@ impl SharedReader {
         stream: &mut StreamReader,
         size: Option<u64>,
         mut window: retry::RetryWindow,
+        lost: bool,
     ) -> Result<retry::RetryWindow, HttpErrorKind> {
         let cfg = self.cfg.clone();
         let client = self.client.clone();
         let stats = self.stats.clone();
         let cancel = self.cancel.clone();
-        let (resp, window) = self.connect(move || {
+        let mut pending = self.restart.lock().unwrap().take();
+        let result = self.connect(&mut pending, move || {
+            if lost {
+                window
+                    .wait(&cfg.retry, &stats, &cancel, None, None, None)
+                    .map_err(|e| e.kind)?;
+            }
             let agent = client.file_agent(&cfg)?;
             get_with_retry(
                 &agent,
@@ -314,7 +369,13 @@ impl SharedReader {
             )
             .map(|resp| (resp, window))
             .map_err(|e| e.kind)
-        })?;
+        });
+        let mut slot = self.restart.lock().unwrap();
+        if !self.cancel.is_cancelled() {
+            *slot = pending;
+        }
+        drop(slot);
+        let (resp, window) = result?;
         let length = resp
             .headers()
             .get("content-length")
@@ -348,6 +409,7 @@ impl SharedReader {
     /// Cancel outstanding work and release storage. Safe to repeat from any thread.
     pub fn close(&self) {
         self.cancel.cancel();
+        self.restart.lock().unwrap().take();
         let old = std::mem::replace(
             &mut *self.state.lock().unwrap_or_else(|e| e.into_inner()),
             State::Closed,
@@ -384,6 +446,7 @@ impl SharedReader {
     pub fn view(self: &Arc<Self>, position: u64) -> ReaderView {
         ReaderView {
             reader: self.clone(),
+            interrupt: None,
             position,
         }
     }
@@ -399,10 +462,16 @@ impl Drop for SharedReader {
 #[derive(Clone)]
 pub struct ReaderView {
     reader: Arc<SharedReader>,
+    interrupt: Option<Interrupter>,
     position: u64,
 }
 
 impl ReaderView {
+    /// Interrupt this cursor independently of the file and other cursors (HTTP-D95).
+    pub fn with_interrupter(mut self, interrupt: Interrupter) -> Self {
+        self.interrupt = Some(interrupt);
+        self
+    }
     /// Return the next byte position.
     pub fn position(&self) -> u64 {
         self.position
@@ -415,7 +484,9 @@ impl ReaderView {
 
     /// Read at the cursor and advance by the number of bytes returned.
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpErrorKind> {
-        let n = self.reader.read_at(self.position, buf)?;
+        let n = self
+            .reader
+            .read_view(self.position, buf, self.interrupt.as_ref())?;
         self.position += n as u64;
         Ok(n)
     }
@@ -424,7 +495,7 @@ impl ReaderView {
 impl ByteSource for ReaderView {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
         self.reader
-            .read_at(offset, buf)
+            .read_view(offset, buf, self.interrupt.as_ref())
             .map_err(|e| crate::http::HttpFailure::from_kind(e).io)
     }
     fn size(&self) -> Option<u64> {

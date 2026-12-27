@@ -147,6 +147,7 @@ Set initial headers in `cfg.headers`. For login, register `on_login(timeout, cal
 opening. Queue the rejected generation for refresh and return promptly. Use a weak reference
 if the callback needs the reader. Call `set_headers` with the whole set, even when unchanged.
 The reader uses this mechanism in place of `cfg.auth` and handles skips without `cfg.interrupter`.
+Give a cursor its own `reader.view(0).with_interrupter(interrupter.clone())` to stop its reads without closing the shared file. Call `rearm()` to continue. Clones of that cursor share the same interrupter.
 
 Set `cfg.open_retry` for the first GET and `cfg.retry` for playback. Sequential buffering starts
 automatically. Budget cache and stream separately, for example 16 one-MiB cache blocks plus

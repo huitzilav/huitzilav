@@ -605,6 +605,12 @@ impl Pipe {
             if s.closed {
                 return Err(HttpErrorKind::Aborted);
             }
+            if self.file.cancel.view_interrupted() {
+                s.announced.waiting = None;
+                s.demand = None;
+                self.notify();
+                return Err(HttpErrorKind::Interrupted);
+            }
             if s.error == Some(HttpErrorKind::SourceChanged) {
                 return Err(HttpErrorKind::SourceChanged);
             }
@@ -659,7 +665,11 @@ impl Pipe {
                 self.notify();
             }
             self.parked.reads.fetch_add(1, Relaxed);
-            s = self.came.wait(s).unwrap_or_else(|e| e.into_inner());
+            s = self
+                .came
+                .wait_timeout(s, Duration::from_millis(10))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
             self.parked.reads.fetch_sub(1, Relaxed);
         }
     }
