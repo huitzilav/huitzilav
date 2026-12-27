@@ -86,6 +86,10 @@ impl Sound<'_> {
                 self.session.state.lock().unwrap().report.jumps += 1;
                 actual
             }
+            // Ignore container timestamp rounding, but preserve short holes.
+            (Some(expected), Some(actual)) if self.sync_video && actual - expected > 0.002 => {
+                actual
+            }
             (Some(expected), _) => expected,
             (None, t) => t.unwrap_or_default(),
         };

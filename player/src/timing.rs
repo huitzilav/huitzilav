@@ -109,7 +109,7 @@ impl State {
                 }
             }
         }
-        if (fast || self.paused) && self.audio_finished() {
+        if (fast || self.paused) && self.track.is_none() {
             self.report.position = time
         }
         true

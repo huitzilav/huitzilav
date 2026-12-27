@@ -94,7 +94,7 @@ fn seeks() {
         "tests/fixtures/sync.mkv",
         &[
             "--play",
-            "wait 0.2; go 3; wait 0.4; go 1; pause 0.5; wait 0.3",
+            "wait 0.2; go 3; wait 1.2; go 1; pause 1.2; wait 0.3",
         ],
     );
     assert_eq!(
@@ -103,7 +103,7 @@ fn seeks() {
         "{json}"
     );
     assert!(
-        numbers(&json, "picture_ms").last().unwrap() < 500.,
+        numbers(&json, "picture_ms").last().unwrap() < numbers(&json, "sound_ms").last().unwrap(),
         "{json}"
     );
 }
@@ -144,5 +144,27 @@ fn unsupported_sound() {
     }
     let json = run("../test-media/open/hevc.mkv", &["--fast"]);
     assert_eq!(value(&json, "played_seconds"), 0., "{json}");
+    assert!(value(&json, "pictures_shown") > 40., "{json}");
+}
+
+#[test]
+fn short_audio_gap() {
+    if !available() {
+        return;
+    }
+    let json = run("tests/fixtures/gap.mkv", &["--fast"]);
+    assert!((value(&json, "position") - 1.5).abs() < 0.002, "{json}");
+    assert!(
+        (value(&json, "played_seconds") - 1.5).abs() < 0.002,
+        "{json}"
+    );
+}
+
+#[test]
+fn selected_dolby_track() {
+    if !available() {
+        return;
+    }
+    let json = run("../test-media/open/hevc.mkv", &["--fast", "--track", "2"]);
     assert!(value(&json, "pictures_shown") > 40., "{json}");
 }

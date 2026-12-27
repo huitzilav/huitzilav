@@ -187,7 +187,9 @@ pub fn run(session: &Session, o: &Options) -> Result<()> {
         .cloned();
     let audio = match select(input.tracks(), o.track) {
         Ok(t) => Some(t),
-        Err(Failure::Unsupported(codec)) if video.is_some() && o.track.is_none() => {
+        Err(Failure::Unsupported(codec))
+            if video.is_some() && (o.track.is_none() || codec.is_some()) =>
+        {
             match codec {
                 Some(id) => eprintln!("unsupported audio codec {id:?}"),
                 None => eprintln!("no sound track"),
