@@ -18,3 +18,7 @@ huitzil-transport-http = { path = "../crates/huitzil-transport-http", features =
 nix = { version = "0.30", features = ["resource", "term"] }
 sdl3 = "0.24"
 signal-hook = "0.3"
+
+[features]
+# More kinds of AAC, through a library with a licence of its own: ../docs/provenance.md.
+fdk-aac = ["huitzil-audio-adapters/fdk-aac"]

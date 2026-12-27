@@ -32,8 +32,9 @@ shell history and process listings.
 
 The first decodable default audio track wins, then the first decodable audio
 track. Use the track ID shown by `huitzil-probe` with `--track`. The player uses
-the built-in decoders and the Ruaac AAC adapter. See the [codec notes](../docs/known-issues.md)
-before distributing an HE-AAC build. Dolby and DTS tracks have no decoder here.
+the built-in decoders and the Ruaac AAC adapter. Build with `--features fdk-aac` to also play
+AAC in LATM, the low-delay kinds and xHE-AAC. See the [codec notes](../docs/known-issues.md)
+before distributing a build with either. Dolby and DTS tracks have no decoder here.
 
 ## Controls
 

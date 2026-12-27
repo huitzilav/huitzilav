@@ -6,7 +6,10 @@ use huitzil_core::{Packet, Track, TrackKind};
 use std::collections::VecDeque;
 
 pub fn codecs() -> Codecs {
-    Codecs::builtin().fall_back(Ruaac)
+    let codecs = Codecs::builtin().fall_back(Ruaac);
+    #[cfg(feature = "fdk-aac")]
+    let codecs = codecs.fall_back(huitzil_audio_adapters::FdkAac);
+    codecs
 }
 
 pub fn seconds(track: &Track, ticks: i64) -> f64 {
