@@ -99,8 +99,9 @@ fn selection_and_cuts() {
         data: vec![3],
     });
     p.trim_start_samples = 7;
-    assert!(d.decode(&p, &mut out).unwrap().format_changed);
+    assert!(!d.decode(&p, &mut out).unwrap().format_changed);
     assert_eq!(d.codec_name(), "b");
+    assert_eq!(d.format().sample_rate, 4000);
     assert!(out.is_empty());
     p.side_data[0].data[0] = 1;
     p.trim_start_samples = 0;
@@ -121,11 +122,44 @@ fn selection_and_cuts() {
     p.side_data[0].data[0] = 2;
     p.trim_start_samples = 0;
     p.trim_end_samples = 1;
-    assert_eq!(d.decode(&p, &mut out).unwrap().cut_start, 2);
+    let first = d.decode(&p, &mut out).unwrap();
+    assert_eq!((first.cut_start, first.format_changed), (2, true));
     assert_eq!(out, [4., 5.]);
     p.trim_start_samples = u32::MAX;
     d.decode(&p, &mut out).unwrap();
     d.reset();
+    let next = d.decode(&packet(&[4]), &mut out).unwrap();
+    assert_eq!((next.frames, next.format_changed), (4, false));
+}
+/// Refuses the first time after the settings have changed.
+struct Hesitant(std::sync::atomic::AtomicU32);
+impl Codec for Hesitant {
+    fn name(&self) -> &str {
+        "hesitant"
+    }
+    fn supports(&self, _: &Track) -> bool {
+        true
+    }
+    fn decoder(&self, _: &Track) -> Result<Box<dyn Decoder>, Error> {
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+            return Err(Error::Allocation);
+        }
+        Ok(Box::new(Mock("h", 1)))
+    }
+}
+#[test]
+fn new_settings_are_tried_again() {
+    let codecs = Codecs::empty().prefer(Hesitant(0.into()));
+    let mut d = codecs.open(&track(CodecId::Aac)).unwrap();
+    let mut out = vec![];
+    let mut p = packet(&[4]);
+    p.side_data.push(SideData {
+        kind: SideDataKind::NewExtradata,
+        id: 0,
+        mapping_type: 0,
+        data: vec![3],
+    });
+    assert_eq!(d.decode(&p, &mut out), Err(Error::Allocation));
     assert_eq!(d.decode(&packet(&[4]), &mut out).unwrap().frames, 4);
 }
 #[test]

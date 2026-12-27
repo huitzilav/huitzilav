@@ -99,7 +99,8 @@ pub struct Decoded {
     pub frames: usize,
     /// Frames cut off at the front. The first one left is that much later than the packet's time.
     pub cut_start: usize,
-    /// Whether [`AudioDecoder::format`] differs from before this packet.
+    /// Whether the format differs from that of the last samples, or from what the track says if these are the first ones.
+    /// Never without samples.
     pub format_changed: bool,
 }
 
@@ -192,6 +193,7 @@ impl Codecs {
             decoder: Some(decoder),
             track: track.clone(),
             format: AudioFormat::initial(track),
+            heard: AudioFormat::initial(track),
             lead: 0,
         })
     }
@@ -204,6 +206,8 @@ pub struct AudioDecoder {
     decoder: Option<Box<dyn Decoder>>,
     track: Track,
     format: AudioFormat,
+    /// Of the last samples that were given out.
+    heard: AudioFormat,
     lead: u64,
 }
 impl AudioDecoder {
@@ -252,6 +256,8 @@ impl AudioDecoder {
         {
             self.decoder = None;
             self.track.codec.extradata.clone_from(&settings.data);
+        }
+        if self.decoder.is_none() {
             let (i, d) = self.codecs.select(&self.track, Some(self.index))?;
             self.decoder = Some(d);
             self.index = i;
@@ -265,7 +271,6 @@ impl AudioDecoder {
         if channels == 0 || format.sample_rate == 0 || !out.len().is_multiple_of(channels) {
             return Err(Error::Damaged);
         }
-        let format_changed = format != self.format;
         self.format = format;
         let count = out.len() / channels;
         if count == 0 {
@@ -277,6 +282,10 @@ impl AudioDecoder {
         let frames = (count - cut_start).saturating_sub(p.trim_end_samples as usize);
         out.truncate((cut_start + frames) * channels);
         out.drain(..cut_start * channels);
+        let format_changed = frames > 0 && format != self.heard;
+        if frames > 0 {
+            self.heard = format;
+        }
         Ok(Decoded {
             frames,
             cut_start,
