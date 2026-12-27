@@ -1054,7 +1054,9 @@ impl Speed {
         if std::mem::replace(&mut self.probe, Probe::None) == Probe::None || self.many() {
             return;
         }
-        if 2 * took > 3 * usual {
+        // The queue may be short: the film leaves gaps between its answers, or the server's own window
+        // has yet to grow. A few milliseconds can also be a busy computer.
+        if took > usual + (usual / 4).max(SHORTEST).min(usual / 2) {
             self.trend.full = Some(self.trend.mean());
             self.more = now + self.pause;
             self.pause = (2 * self.pause).min(KNOWN / 4);

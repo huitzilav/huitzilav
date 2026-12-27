@@ -201,7 +201,7 @@ fn a_full_line_gets_no_more_connections() {
     s.rests = true;
     s.stock(0, AHEAD, t);
     // One that rests is asked first, and again after two and four seconds.
-    for (rounds, took) in [(11, 151), (20, 200), (40, 150)] {
+    for (rounds, took) in [(11, 126), (20, 200), (40, 125)] {
         assert_eq!(s.width, 1);
         feed(&mut s, &mut t, rounds - 1, CELL);
         assert!(!s.probe(t));
@@ -213,6 +213,31 @@ fn a_full_line_gets_no_more_connections() {
     // What it says later no longer counts.
     s.probed(ROUND, ROUND, t);
     assert_eq!(s.width, BASE);
+}
+
+/// The film's queue is short when the server's own window has yet to grow. Measured at 14.5 Mbit/s.
+#[test]
+fn a_short_queue_shows_a_full_line_too() {
+    for (took, usual, width) in [
+        (72_224, 50_621, 1),
+        (78_060, 53_593, 1),
+        (76_360, 56_383, 1),
+        (51_000, 50_000, BASE),
+        (62_000, 50_000, BASE),
+        // A computer that is busy for a moment is no queue.
+        (14_900, 10_000, BASE),
+        (15_100, 10_000, 1),
+        (5_900, 4_000, BASE),
+    ] {
+        let (mut s, mut t) = start();
+        s.rests = true;
+        s.stock(0, AHEAD, t);
+        feed(&mut s, &mut t, 11, CELL);
+        assert!(s.probe(t));
+        let us = Duration::from_micros;
+        s.probed(us(took), us(usual), t);
+        assert_eq!(s.width, width, "{took} of {usual}");
+    }
 }
 
 #[test]
@@ -240,7 +265,7 @@ fn an_unanswered_question_holds_nothing_up() {
 
 #[test]
 fn a_ping_tells_whether_the_line_is_full() {
-    for (took, width) in [(151, 1), (150, BASE)] {
+    for (took, width) in [(126, 1), (125, BASE)] {
         let (mut s, mut t) = start();
         (s.rests, s.pings) = (true, true);
         s.stock(0, AHEAD, t);
