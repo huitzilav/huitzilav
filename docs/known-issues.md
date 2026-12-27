@@ -12,6 +12,13 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 - A forward-only Matroska reader stages BlockGroups, encoded blocks and laces so an interruption can resume without reading backwards. Ordinary SimpleBlocks go directly into the packet allocation.
 - A forward-only MP4 can still load bytes of tracks the caller ignores because the demuxer may need to reorder samples.
 
+## Audio decoding
+
+- Rust has built-in PCM and FLAC decoders. Other codecs need a host decoder. There is no audio decoding through the C interface yet.
+- Blu-ray PCM packing, signed 8-bit PCM and non-interleaved QuickTime sound are unsupported. Built-in decoders use default speaker masks, ignoring custom channel assignments.
+- The native FLAC reader requires the file signature and STREAMINFO first. The decoder itself can take a complete frame without settings.
+- The probe writes a single WAV format. A change of rate or layout or a file too large for RIFF stops export and leaves the part already decoded.
+
 ## Missing
 
 - **Encrypted streams.** HLS refuses them with "unsupported". Matroska leaves out encrypted tracks. In MP4 there is no check yet: an encrypted track appears with an unknown codec.

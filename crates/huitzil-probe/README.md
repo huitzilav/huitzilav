@@ -4,6 +4,7 @@ Run `cargo run -p huitzil-probe -- [options] <file-or-url>` from the workspace.
 
 ```sh
 cargo run -p huitzil-probe -- crates/huitzil-container/tests/fixtures/tiny_h264_aac.mp4
+cargo run -p huitzil-probe -- --decode excerpt.wav --track 1 --seek 5 --duration 10 concert.mkv
 cargo run -p huitzil-probe -- --seek 1 --packets 5 --json clip.mkv
 cargo run -p huitzil-probe -- --stats --packets --duration 2 https://example.org/index.m3u8
 ```
@@ -14,7 +15,15 @@ An HLS master lists variants in playlist order and selects the first (index 0).
 Media playlists use their existing segments.
 
 By default the probe shows tracks, known duration and opening diagnostics.
-`--packets [N]` streams packets in both text and JSON with no default count cap.
+
+Use `--decode FILE` to write the first audio track to a new 32-bit floating-point WAV file.
+Use `--track ID` with the id from the track listing to choose another. PCM and FLAC are supported.
+The output needs a seekable file for the final sizes. Existing files are refused.
+`--seek` skips earlier audio using packet timestamps when available. `--duration` limits the number of output frames.
+Damaged audio packets become silence for their duration and the probe reports their count on stderr.
+A format change or the RIFF size limit stops export with an error and leaves the completed audio in the file.
+
+Use `--packets` separately from `--decode`. `--packets [N]` streams packets in both text and JSON with no default count cap.
 `--duration SECONDS` stops at the first packet that reaches the limit relative
 to the first timestamp after opening or seeking (PTS, falling back to DTS).
 When a forward-only seek requires reopening, the probe reports the target,
