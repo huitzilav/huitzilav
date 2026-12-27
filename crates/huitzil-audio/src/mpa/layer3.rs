@@ -140,10 +140,10 @@ impl State {
             data: &self.reservoir[..len],
             pos: 0,
         };
-        if have == back {
-            let mut positions = [[0; 40]; 2];
-            for (pair, pcm) in info.iter().zip(out.chunks_exact_mut(576 * h.channels)) {
-                let mut bands = [[0.; 576]; 2];
+        let mut positions = [[0; 40]; 2];
+        for (pair, pcm) in info.iter().zip(out.chunks_exact_mut(576 * h.channels)) {
+            let mut bands = [[0.; 576]; 2];
+            if have == back {
                 for ch in 0..h.channels {
                     let g = &pair[ch];
                     let end = bits.pos + g.length;
@@ -153,18 +153,38 @@ impl State {
                 if let Some(mode) = h.joint {
                     spectral::stereo(&mut bands, pair, &mut positions[1], mode, h.mpeg1)
                 }
-                for ch in 0..h.channels {
-                    transform::apply(&mut bands[ch], &mut self.overlap[ch], &pair[ch]);
-                }
-                filter.apply::<18>(&mut bands, h.channels, pcm);
             }
-        } else {
-            // The output is already silent. Discard overlap across the discontinuity.
-            self.overlap = [[[0.; 9]; 32]; 2];
-            *filter = Filter::default();
+            // Zero input still lets the previous transform and filter tail play out.
+            for ch in 0..h.channels {
+                transform::apply(&mut bands[ch], &mut self.overlap[ch], &pair[ch]);
+            }
+            filter.apply::<18>(&mut bands, h.channels, pcm);
         }
         self.available = (len - bits.pos.div_ceil(8)).min(511);
         self.reservoir.copy_within(len - self.available..len, 0);
         Some(())
     }
+}
+
+#[test]
+fn missing_history() {
+    let data = include_bytes!("../../tests/fixtures/mpa/joint.mp3");
+    let mut state = State::default();
+    let mut filter = Filter::default();
+    let mut pcm = [0.; 2304];
+    let mut rest = &data[..];
+    for i in 0..3 {
+        let h = Header::parse(rest).unwrap();
+        if i == 2 {
+            state.available = 0;
+            assert_ne!(rest[h.start], 0);
+        }
+        pcm.fill(0.);
+        state
+            .decode(h, &rest[h.start..h.len], &mut filter, &mut pcm)
+            .unwrap();
+        rest = &rest[h.len..];
+    }
+    assert!(pcm[..128].iter().any(|x| x.abs() > 0.01));
+    assert!(pcm[2200..].iter().all(|&x| x == 0.));
 }
