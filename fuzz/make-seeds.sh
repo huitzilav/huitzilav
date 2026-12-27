@@ -286,18 +286,21 @@ printf '\x10\x50\x20\x03\xf4\x07\x00\x05\x40\x15\xff\x0b\x00' > "$plan/overlap"
 printf '\x10\x50\x20\x03\xf6\x07\x00\xf6\x00\x00\xd5\x2d\x17\x76\xeb\x07\x0d\x6c\x6c' > "$plan/same_byte"
 
 vorbis=$FUZZ_DIR/audio_vorbis/seeds
-# Each fixture (see src/sound.rs): packets as they are, damaged ones, a reset, changed settings.
-for n in 1 2 3 4 5 6 7; do
-    { printf '%b' "\\x0$n"; printf '\x03\x03\x03\x03\x04\x05\x00\x21\x03\x03\x05\x20\x00\x03\x01\x03\x03'; } > "$vorbis/packets$n"
-    { printf '%b' "\\x0$n"; printf '\x03\x03\x00\x80\x00\x01\x03\x03\x03\x00\x80\x00\x01\x00\x20\x01\x10\x03\x03'; } > "$vorbis/settings$n"
-done
-# Settings and a packet from the input.
-printf '\x00\x04\x00\x02\x01\x01\x01\x02\x03\x00\x01\x02' > "$vorbis/own"
-
 opus=$FUZZ_DIR/audio_opus/seeds
-for n in 1 2 3; do
-    { printf '%b' "\\x0$n"; printf '\x03%.0s' {1..64}; } > "$opus/packets$n"
-    { printf '%b' "\\x0$n"; printf '\x03\x04\x05\x00\x21\x03\x03\x05\x04\x00\x03\x01\x03\x00\x10\x00\x02\x03\x03\x04\x00\x00\x40\x03'; } > "$opus/damaged$n"
-done
-# Settings and two packets from the input: stereo, a frame that is left out and one of random bytes.
-printf '\x00\x13\x00OpusHead\x01\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x01\xfc\x02\x08\x78\x91\x22\x73\x04\x95\xa6\xb7' > "$opus/own"
+# Each fixture (see src/sound.rs), from its start and from later on: packets as they are, damaged ones, a reset, changed
+# settings.
+sound() { # <folder> <number of fixtures>
+    local n start
+    for ((n = 1; n <= $2; n++)); do
+        for start in 00 0b 16 21 2c 37; do
+            { printf '%b' "\\x0$n\\x$start"; printf '\x03%.0s' {1..16}; } > "$1/packets$n-$start"
+            { printf '%b' "\\x0$n\\x$start"; printf '\x03\x04\x05\x00\x21\x03\x03\x05\x20\x00\x03\x01\x03\x03\x04\x00\x00\x40\x03'; } > "$1/damaged$n-$start"
+            { printf '%b' "\\x0$n\\x$start"; printf '\x03\x00\x80\x00\x01\x03\x03\x00\x15\x00\x01\x00\x20\x01\x10\x03\x03'; } > "$1/settings$n-$start"
+        done
+    done
+}
+sound "$vorbis" 7
+sound "$opus" 3
+# Settings and packets from the input.
+printf '\x00\x00\x04\x00\x02\x01\x01\x01\x02\x03\x00\x01\x02' > "$vorbis/own"
+printf '\x00\x00\x13\x00OpusHead\x01\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x01\xfc\x02\x08\x78\x91\x22\x73\x04\x95\xa6\xb7' > "$opus/own"

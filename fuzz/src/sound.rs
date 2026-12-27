@@ -3,7 +3,7 @@
 //!
 //! The first byte chooses the settings: 0 takes them from the input (two bytes for their length, then the settings), any
 //! other value those of a fixture. Random settings are almost never valid, so changes to a fixture get much further.
-//! Then come up to 64 steps, each with a byte that says what it is:
+//! The second byte is the packet of the fixture to start with. Then come up to 16 steps, each with a byte that says what it is:
 //!
 //! - 0: change one byte of the settings (two bytes for the place, one for the change). The decoder is opened again before the
 //!   next packet
@@ -68,6 +68,7 @@ pub fn run(fixtures: &[Fixture], longest: usize, input: &[u8]) {
 fn steps(fixtures: &[Fixture], longest: usize, mut input: Input) -> Option<()> {
     let choice = usize::from(input.byte()?);
     let fixture = &fixtures[choice.saturating_sub(1) % fixtures.len()];
+    let first = usize::from(input.byte()?);
     let mut track = fixture.track.clone();
     if choice == 0 {
         let size = input.number()?;
@@ -75,9 +76,9 @@ fn steps(fixtures: &[Fixture], longest: usize, mut input: Input) -> Option<()> {
     }
     let mut decoder: Option<AudioDecoder> = None;
     let mut changed = true;
-    let mut next = fixture.packets.iter().cycle();
+    let mut next = fixture.packets.iter().cycle().skip(first);
     let mut out = Vec::new();
-    for _ in 0..64 {
+    for _ in 0..16 {
         let data = match input.byte()? % 6 {
             0 => {
                 let (place, by) = (input.number()?, input.byte()?);
