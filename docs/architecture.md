@@ -1,6 +1,6 @@
 # Architecture
 
-HuitzilAV is a media engine for streaming players, written in Rust. It reads media files and streams and hands out packets. It can also decode PCM, FLAC, ALAC and Vorbis sound.
+HuitzilAV is a media engine for streaming players, written in Rust. It reads media files and streams and hands out packets. It can also decode PCM, FLAC, ALAC, MP1, MP2, MP3 and Vorbis sound.
 This page describes what is in the repository today and why it is built that way.
 
 ## Scope
@@ -9,7 +9,7 @@ This page describes what is in the repository today and why it is built that way
 |---|---|---|
 | Format detection | Recognises a format from its first bytes and reads track details from the headers. Never decodes to learn them | Opening costs few requests |
 | Demuxers | MP4 (fragmented and regular), Matroska and WebM, MPEG-TS and M2TS, FLAC, Ogg, WAV, AVI, raw audio | Forward-only sources work, damaged data is skipped |
-| Audio | Decodes PCM, FLAC, ALAC and Vorbis packets into interleaved floating-point samples | Reuses buffers and applies cuts at the output rate |
+| Audio | Decodes PCM, FLAC, ALAC, MP1, MP2, MP3 and Vorbis packets into interleaved floating-point samples | Reuses buffers and applies cuts at the output rate |
 | HLS | Reads playlists, chains TS and fMP4 segments, seeks | One stream across segments, growing lists |
 | HTTP | Ranged reads with a cache, read-ahead, retries, progressive streams | Few requests and short waits |
 | Text subtitles | SRT, WebVTT, ASS and SSA files. Also splits PGS (`.sup`) files into display sets without decoding them | One subtitle path for files and embedded tracks |

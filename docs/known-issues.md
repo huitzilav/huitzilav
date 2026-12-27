@@ -14,7 +14,9 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 
 ## Audio decoding
 
-- Rust has built-in PCM, FLAC, ALAC and Vorbis decoders. Other codecs need a host decoder. There is no audio decoding through the C interface yet.
+- Rust has built-in PCM, FLAC, ALAC, MP1, MP2, MP3 and Vorbis decoders. Other codecs need a host decoder. There is no audio decoding through the C interface yet.
+- MPEG audio uses the layer in each packet. The decoder ignores the optional checksum. After a seek it returns silence for Layer III frames that need earlier bytes. The number of frames depends on the bit rate and how many bytes were borrowed.
+- MP2 in MP4 can be labelled MP3. A negative first timestamp may leave encoder delay at the start when the reader supplies no front cut.
 - Blu-ray PCM packing, signed 8-bit PCM and non-interleaved QuickTime sound are unsupported. Built-in decoders use the usual speaker masks of their format, ignoring custom channel assignments.
 - The native FLAC reader requires the file signature and STREAMINFO first. The decoder itself can take a complete frame without settings.
 - The probe writes a single WAV format. A change of rate or layout or a file too large for RIFF stops export and leaves the part already decoded.
