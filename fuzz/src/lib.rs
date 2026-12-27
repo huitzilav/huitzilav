@@ -3,6 +3,8 @@
 
 //! Shared harness: control header, in-memory `ByteSource`, and the demuxer driver.
 
+pub mod sound;
+
 use std::cell::Cell;
 use std::rc::Rc;
 

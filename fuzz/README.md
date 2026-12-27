@@ -30,6 +30,7 @@ workspace: normal builds never see it.
 | `audio_alac` | ALAC settings, packets, settings changes, cuts and resets |
 | `audio_mp3` | MPEG audio packets for all three layers with resets |
 | `audio_profile` | `dts_profile`, `truehd_profile`, `eac3_profile` on the input, and `audio_profile` with the codec chosen by the first byte |
+| `audio_opus` | The Opus decoder of `huitzil-audio`, with the same steps as `audio_vorbis` |
 | `audio_vorbis` | The Vorbis decoder of `huitzil-audio`: settings from the input or from a fixture, changed byte by byte, then packets, damaged packets and resets |
 
 A demuxer target opens the input, reads packets, seeks up to four times and reads on, with the

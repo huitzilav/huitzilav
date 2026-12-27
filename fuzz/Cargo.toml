@@ -197,5 +197,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "audio_opus"
+path = "fuzz_targets/audio_opus.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 overflow-checks = true
