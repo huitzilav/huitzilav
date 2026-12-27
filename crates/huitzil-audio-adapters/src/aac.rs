@@ -2,15 +2,18 @@
 use crate::foreign;
 use huitzil_audio::{AudioFormat, Codec, Decoder, Error};
 use huitzil_core::{CodecId, Track};
-use ruaac::{AacDecoder, AudioSpecificConfig, ChannelPosition as P};
+use ruaac::{AacDecoder, AudioSpecificConfig, ChannelPosition as P, FrameInfo, SbrStatus};
 
 /// ADA-D04. Samples beyond this come from damaged data. Real ones hardly pass 1.
 const LOUDEST: f32 = 64.0;
 
-/// AAC-LC in any number of channels, with or without ADTS headers in the packets.
+/// ADA-D05. How many packets may bring the first word of parametric stereo: a good second at 48 kHz.
+const PATIENCE: u8 = 32;
+
+/// AAC-LC and HE-AAC (versions 1 and 2) in any number of channels, with or without ADTS headers in the packets.
 ///
-/// It refuses HE-AAC if the settings of the track say so. Where they don't, as always with ADTS headers, it plays
-/// what is in the AAC-LC part: the lower half of the frequencies, at half the rate.
+/// The settings of a track often don't say that it is HE-AAC, and ADTS headers never do. The packets show it then, so
+/// the rate and the number of channels can be higher than those of the track.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Ruaac;
 
@@ -31,6 +34,7 @@ impl Codec for Ruaac {
         let mut aac = Aac {
             adts: config.is_empty().then_some([0; 3]),
             inner: None,
+            patience: PATIENCE,
             planes: Vec::new(),
         };
         if aac.adts.is_none() {
@@ -44,6 +48,8 @@ struct Aac {
     /// What the last ADTS header said, if there are any: the profile, the rate and the channels.
     adts: Option<[u8; 3]>,
     inner: Option<AacDecoder>,
+    /// How many more packets to search for parametric stereo.
+    patience: u8,
     /// The samples of one channel after the other.
     planes: Vec<f32>,
 }
@@ -55,7 +61,15 @@ impl Aac {
         self.inner = None;
         let config = config.map_err(|_| Error::Unsupported)?;
         self.inner = Some(AacDecoder::new(&config).map_err(|_| Error::Unsupported)?);
+        self.patience = PATIENCE;
         Ok(())
+    }
+    /// ADA-D05. A decoder for what the packet has beyond the settings, if there is anything.
+    fn beyond(&self, data: &[u8]) -> Option<AacDecoder> {
+        let known = self.inner.as_ref()?.config();
+        let found = known.detect_sbr([data]).ok()?;
+        let says = |c: &AudioSpecificConfig| (c.output_sample_rate(), c.channels());
+        (says(&found) != says(known)).then(|| AacDecoder::new(&found).ok())?
     }
 }
 impl Decoder for Aac {
@@ -75,13 +89,20 @@ impl Decoder for Aac {
             }
         }
         let d = self.inner.as_mut().ok_or(Error::Unsupported)?;
-        // Without a channel configuration the first packet says how many there are.
-        let length = d.frame_length();
-        let most = d
-            .channels()
-            .max(ruaac::MAX_CHANNELS * usize::from(d.channels() == 0));
-        self.planes.resize(length * most, 0.0);
-        let info = d.decode(data, &mut self.planes).map_err(foreign)?;
+        let mut info = packet(d, data, &mut self.planes)?;
+        let search = match info.sbr {
+            SbrStatus::NotDecoded => true,
+            SbrStatus::Decoded if info.channels == 1 => self.patience > 0,
+            _ => false,
+        };
+        if search {
+            self.patience = self.patience.saturating_sub(1);
+            if let Some(better) = self.beyond(data) {
+                info = packet(self.inner.insert(better), data, &mut self.planes)?;
+            }
+        }
+        let d = self.inner.as_mut().ok_or(Error::Unsupported)?;
+        let length = info.samples;
         let planes = &self.planes[..length * info.channels];
         if !planes.iter().all(|s| s.abs() <= LOUDEST) {
             // The next packet would be mixed with it.
@@ -101,6 +122,16 @@ impl Decoder for Aac {
         }
         Ok(format)
     }
+}
+
+fn packet(d: &mut AacDecoder, data: &[u8], planes: &mut Vec<f32>) -> Result<FrameInfo, Error> {
+    // Without a channel configuration the first packet says how many there are.
+    let most = match d.channels() {
+        0 => ruaac::MAX_CHANNELS,
+        n => n,
+    };
+    planes.resize(d.frame_length() * most, 0.0);
+    d.decode(data, planes).map_err(foreign)
 }
 
 /// ADA-D02. What an ADTS header says about the settings, and the block behind it.

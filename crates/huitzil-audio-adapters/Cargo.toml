@@ -14,7 +14,8 @@ ruaac = { version = "0.2", optional = true, default-features = false }
 
 [features]
 default = []
-aac = ["dep:ruaac"]
+# HE-AAC may still be under patents in the United States until late 2027, see docs/known-issues.md.
+aac = ["dep:ruaac", "ruaac/he-aac"]
 opus = ["dep:opus-pure"]
 
 [dev-dependencies]

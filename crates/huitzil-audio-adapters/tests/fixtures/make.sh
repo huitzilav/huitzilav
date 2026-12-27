@@ -38,3 +38,18 @@ make opus-6.mkv 5.1 3 6 "${surround[@]}" -b:a 192k
 make opus-6.mp4 5.1 3 6 "${surround[@]}" -b:a 192k
 make opus-7.mkv 6.1 3 7 "${surround[@]}" -b:a 224k
 make opus-8.mkv 7.1 3 8 "${surround[@]}" -b:a 256k
+# HE-AAC with libfdk_aac: with settings that say so, with settings that don't, and with ADTS headers in MPEG-TS. The
+# second version (parametric stereo) keeps one channel and how loud each part is on both sides, so its two channels
+# get the same tone, one of them quieter.
+he=(-c:a libfdk_aac -profile:a aac_he)
+make he-2.mkv stereo -1 2 "${he[@]}" -b:a 64k
+make he-2.mp4 stereo -1 2 "${he[@]}" -b:a 64k
+make he-2-unsaid.mp4 stereo -1 2 "${he[@]}" -b:a 64k -signaling implicit
+make he-2.ts stereo -1 2 "${he[@]}" -b:a 64k
+make he-6.mkv 5.1 3 6 "${he[@]}" -b:a 192k
+sides() {
+  ffmpeg -v error -y -f lavfi -i 'aevalsrc=0.4*sin(2*PI*640*t)|0.1*sin(2*PI*640*t):s=48000:c=stereo:d=0.8' \
+    -fflags +bitexact -flags +bitexact -map_metadata -1 -c:a libfdk_aac -profile:a aac_he_v2 -b:a 32k "$@"
+}
+sides he2-2.mkv
+sides he2-2.ts

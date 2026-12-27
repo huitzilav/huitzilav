@@ -17,7 +17,8 @@
 //! # Ok(()) }
 //! ```
 //!
-//! Before you ship a product that decodes AAC, check whether you need a patent licence for it.
+//! Before you ship a product that decodes AAC, check whether you need a patent licence for it. `aac` includes HE-AAC, on
+//! which some US patents may run until late 2027.
 #![forbid(unsafe_code)]
 #[cfg(feature = "aac")]
 mod aac;
