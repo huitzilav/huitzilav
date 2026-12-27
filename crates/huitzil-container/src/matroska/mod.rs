@@ -509,6 +509,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         self.cues.keep_rest(&mut self.reader);
 
         // 3. Reset state and seek to cluster_offset.
+        let at_start = cluster_offset == self.first_cluster_offset;
         self.reader.seek_to(cluster_offset);
         self.reader.reset_sequential_counter();
         self.current_cluster = active;
@@ -517,13 +518,15 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         self.needs_resync = false;
         self.post_seek_min_pts = None;
         for st in self.track_states.values_mut() {
-            st.reset_after_seek();
+            st.reset_after_seek(at_start);
         }
 
         // 4. Advance to the primary track's landing keyframe (Decision 5).
         let mut landed_pts: Option<i64> = None;
         let mut first_cluster_ts: Option<i64> = None;
         let mut first_pkt_pts: Option<i64> = None;
+        // At the start of the file nothing of the other tracks may be lost, as after an open.
+        let mut others_ahead = VecDeque::new();
         let mut guard = 0usize;
         while guard < MAX_SEEK_SCAN_ELEMENTS {
             guard += 1;
@@ -536,6 +539,9 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                     landed_pts = Some(pts);
                     self.pending_packets.push_front(q);
                     break;
+                }
+                if at_start && q.track_id != primary_id {
+                    others_ahead.push_back(q);
                 }
                 continue;
             }
@@ -557,6 +563,8 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         }
 
         let landed_ticks = if let Some(pts) = landed_pts {
+            others_ahead.append(&mut self.pending_packets);
+            self.pending_packets = others_ahead;
             pts
         } else {
             self.reader.seek_to(cluster_offset);
@@ -566,11 +574,11 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             self.eof = false;
             self.needs_resync = false;
             for st in self.track_states.values_mut() {
-                st.reset_after_seek();
+                st.reset_after_seek(at_start);
             }
             first_cluster_ts.or(first_pkt_pts).unwrap_or(0)
         };
-        self.post_seek_min_pts = Some(landed_ticks);
+        self.post_seek_min_pts = (!at_start).then_some(landed_ticks);
         let landed_us = ticks_to_us(landed_ticks, self.timestamp_scale);
         Ok(SeekOutcome::Done { landed_us })
     }
@@ -612,7 +620,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         self.needs_resync = false;
         self.post_seek_min_pts = None;
         for st in self.track_states.values_mut() {
-            st.reset_after_seek();
+            st.reset_after_seek(true);
         }
 
         self.timeline_offset_ticks = match timeline {

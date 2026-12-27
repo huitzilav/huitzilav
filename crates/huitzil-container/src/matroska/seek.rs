@@ -165,6 +165,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                 return Ok(None);
             };
             let mut best = None;
+            let mut first = None;
             let limit = e.end.unwrap_or(ceiling).min(ceiling);
             while self.reader.pos() < limit && elements > 0 && bytes > 0 {
                 elements -= 1;
@@ -188,13 +189,17 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                     && let Some(rel) = self.keyframe_time(primary, &h, next, &mut elements)?
                 {
                     let pts = e.time_ticks.saturating_add(i64::from(rel));
+                    first.get_or_insert(h.header_offset);
                     if pts <= target && best.is_none_or(|(t, _)| pts >= t) {
                         best = Some((pts, h.header_offset));
                     }
                 }
                 self.reader.seek_to(next);
             }
-            if let Some((_, offset)) = best {
+            let at_start = e.cluster_offset == self.first_cluster_offset;
+            if let Some((_, offset)) = best
+                && !(at_start && first == Some(offset))
+            {
                 return Ok(Some((
                     offset,
                     Some(ActiveCluster {
@@ -204,7 +209,8 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                     }),
                 )));
             }
-            if e.cluster_offset == self.first_cluster_offset {
+            // From the beginning of the file, so that nothing ahead of the first keyframe is lost (MKV-D33).
+            if at_start {
                 return Ok(Some((e.cluster_offset, None)));
             }
             ceiling = e.cluster_offset;

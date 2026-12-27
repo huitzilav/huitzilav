@@ -80,7 +80,9 @@ impl TrackState {
         apply_encodings(&self.encodings, 1, input, max_size)
     }
 
-    pub(crate) fn reset_after_seek(&mut self) {
+    /// `at_start`: the first packet of the file comes next.
+    pub(crate) fn reset_after_seek(&mut self, at_start: bool) {
+        self.priming_emitted = !at_start;
         if let Some(v) = &mut self.vorbis {
             v.reset();
         }

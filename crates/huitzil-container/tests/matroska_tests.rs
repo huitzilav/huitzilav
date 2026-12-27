@@ -783,6 +783,32 @@ fn mkv_d27_codec_delay_and_priming() {
 }
 
 #[test]
+fn mkv_d27_lead_in_only_at_the_start_of_the_file() {
+    let mut d = MkvDemuxer::open(
+        SliceSource::from_fixture("webm_vp9_opus.webm", true),
+        HeapAllocator,
+        Limits::default(),
+    )
+    .expect("open webm");
+    let mut first_sound = |target_us| {
+        d.seek(target_us).expect("seek");
+        loop {
+            let p = d.read_packet().expect("read").expect("packet");
+            if p.track_id == 2 {
+                return (p.pts, p.trim_start_samples);
+            }
+        }
+    };
+    // Opened in the middle, nothing is cut. Back at the start it is, each time.
+    let (pts, cut) = first_sound(1_000_000);
+    assert!(pts > Some(0));
+    assert_eq!(cut, 0);
+    assert_eq!(first_sound(0), (Some(-7), 312));
+    assert_eq!(first_sound(1_000_000).1, 0);
+    assert_eq!(first_sound(0), (Some(-7), 312));
+}
+
+#[test]
 fn mkv_d29_inband_extradata_and_pgs() {
     let mut te = Vec::new();
     te.extend_from_slice(&ebml_uint(0xD7, 1));
@@ -855,6 +881,32 @@ fn mkv_d32_seek_without_cues() {
     assert_eq!(first.track_id, 1);
     assert!(first.keyframe);
     assert_eq!(first.pts, Some(800));
+}
+
+/// A seek to the start gives the same packets as an open, with and without cues.
+#[test]
+fn mkv_d33_back_to_the_start() {
+    for name in [
+        "mkv_h264_aac.mkv",
+        "mkv_live_no_cues.mkv",
+        "webm_vp9_opus.webm",
+    ] {
+        let source = SliceSource::from_fixture(name, true);
+        let mut d = MkvDemuxer::open(source, HeapAllocator, Limits::default()).expect("open");
+        let mut packets = || {
+            let read = || d.read_packet().expect("read").expect("packet");
+            let packets = std::iter::repeat_with(read).take(20);
+            let packets: Vec<_> = packets
+                .map(|p| (p.track_id, p.pts, p.trim_start_samples, p.data))
+                .collect();
+            d.seek(800_000).expect("seek");
+            d.read_packet().expect("read").expect("packet");
+            d.seek(0).expect("seek");
+            packets
+        };
+        let opened = packets();
+        assert_eq!(packets(), opened, "{name}");
+    }
 }
 
 #[test]
@@ -1460,7 +1512,12 @@ fn mkv_d43_void_cues_and_compare_packets() {
                 landed_us: expected * 1000
             }
         );
-        assert_eq!(d.read_packet().unwrap().unwrap().pts, Some(expected));
+        let mut first = d.read_packet().unwrap().unwrap();
+        // The sound begins ahead of the first keyframe (MKV-D33).
+        while expected == keys[0] && first.track_id != 1 {
+            first = d.read_packet().unwrap().unwrap();
+        }
+        assert_eq!((first.track_id, first.pts), (1, Some(expected)));
         assert!(
             !d.take_diagnostics()
                 .iter()
