@@ -3,6 +3,7 @@
 
 //! Container format demuxers.
 
+pub mod aac;
 pub mod audio_profile;
 pub use audio_profile::{audio_profile, dts_profile, eac3_profile, truehd_profile};
 /// Result of a demuxer `seek` call.

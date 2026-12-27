@@ -493,7 +493,9 @@ pub struct Packet {
     pub keyframe: bool,
     pub pos: u64,
     pub data: PacketBuf,
+    /// Samples per channel to cut off at the front, counted at the rate of the decoded sound.
     pub trim_start_samples: u32,
+    /// The same at the end.
     pub trim_end_samples: u32,
 }
 

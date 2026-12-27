@@ -2058,7 +2058,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         }
         Ok(packet)
     }
-    /// MP4-D50. How many samples of a sound packet the edit list puts before the start of the film.
+    /// MP4-D50. How many samples of a sound packet the edit list puts before the start of the film, at the decoded rate.
     fn lead_in(&self, p: &Packet) -> u32 {
         let Some(track) = self.tracks.iter().find(|t| t.id == p.track_id) else {
             return 0;
@@ -2066,10 +2066,16 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         let (Some(audio), Some(pts)) = (track.codec.audio, p.pts) else {
             return 0;
         };
+        let config = match track.codec.codec {
+            huitzil_core::CodecId::Aac => track.codec.extradata.as_slice(),
+            _ => &[],
+        };
+        let rate = crate::aac::explicit_sbr_rate(config)
+            .or_else(|| crate::aac::lc_rate(config))
+            .unwrap_or(audio.sample_rate);
         let ticks = pts.saturating_neg().min(p.duration).max(0);
-        let samples =
-            i128::from(ticks) * i128::from(track.time_base.num) * i128::from(audio.sample_rate)
-                / i128::from(track.time_base.den.max(1));
+        let samples = i128::from(ticks) * i128::from(track.time_base.num) * i128::from(rate)
+            / i128::from(track.time_base.den.max(1));
         u32::try_from(samples).unwrap_or(u32::MAX)
     }
 
