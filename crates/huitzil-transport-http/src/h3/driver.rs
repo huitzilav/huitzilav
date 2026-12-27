@@ -382,16 +382,22 @@ impl<'a, W: Wire> Driver<'a, W> {
         flush_tx(conn, &self.udp, self.now, &mut self.out, &self.stats);
     }
 
+    /// When there is something to do again, even if nothing comes.
+    pub(super) fn timer(&self) -> Option<Instant> {
+        let timer = self.quic.borrow_mut().conn.poll_timeout();
+        let alive = sign_of_life(self.alive, self.used);
+        let timers = timer.into_iter().chain(self.idle).chain(alive);
+        timers.chain(self.held).min()
+    }
+
     /// Until something comes or a timer ends. False when a kept connection is too old.
     fn sleep(&mut self) -> bool {
-        let timer = self.quic.borrow_mut().conn.poll_timeout();
+        let timer = self.timer();
         let now = Instant::now();
         if self.idle.is_some_and(|until| until <= now) {
             return false;
         }
-        let alive = sign_of_life(self.alive, self.used);
-        let timers = timer.into_iter().chain(self.idle).chain(alive);
-        match timers.chain(self.held).min() {
+        match timer {
             Some(t) if t <= now => {}
             Some(t) => match nap(t - now, TICK) {
                 Nap::Park(d) => thread::park_timeout(d),

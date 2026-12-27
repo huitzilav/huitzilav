@@ -15,6 +15,7 @@ use quinn_proto::{
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::rc::Rc;
+use std::task::Wake;
 
 /// Errors a server gives, the last one unknown.
 const CODES: [u32; 8] = [0x100, 0x101, 0x102, 0x105, 0x10b, 0x10c, 0x110, 0x3fff];
@@ -31,6 +32,9 @@ const MOST_REQUESTS: usize = 4;
 const MOST_BYTES: usize = 512 << 10;
 /// More rounds than this without coming to rest would be an endless loop.
 const MOST_ROUNDS: usize = 2000;
+/// An answer that didn't move in so many pauses of 30 ms never will. The connection itself lasts for
+/// 30 s, and its end would hide that.
+const MOST_PAUSES: usize = 100;
 
 /// Both sides of a connection, but for the handshake.
 pub struct Http3 {
@@ -82,7 +86,9 @@ impl Http3 {
             batches,
             now,
             moved: now,
-            round: &mut |cx| driver.round(&mut http, cx),
+            round: &mut |cx| (driver.round(&mut http, cx), driver.timer()),
+            timer: None,
+            woken: Arc::default(),
             requests: vec![],
             control: None,
             goaway: None,
@@ -280,7 +286,17 @@ struct Asked {
     cancelled: bool,
 }
 
-type Round<'a> = &'a mut dyn FnMut(&mut Context<'_>) -> Option<StreamError>;
+/// Whether the reader's thread was woken, so that it wouldn't sleep before the next round.
+#[derive(Default)]
+struct Woken(AtomicBool);
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Relaxed);
+    }
+}
+
+/// Why the connection is over, and when the reader does something again by itself.
+type Round<'a> = &'a mut dyn FnMut(&mut Context<'_>) -> (Option<StreamError>, Option<Instant>);
 struct Run<'a> {
     server: Peer,
     shared: &'a Shared,
@@ -290,6 +306,8 @@ struct Run<'a> {
     /// When something last went over the wire.
     moved: Instant,
     round: Round<'a>,
+    timer: Option<Instant>,
+    woken: Arc<Woken>,
     requests: Vec<Asked>,
     control: Option<StreamId>,
     goaway: Option<u8>,
@@ -404,9 +422,15 @@ impl Run<'_> {
             .push_back(c);
     }
 
-    /// Whether anything went over the wire. At most `piece` bytes of each answer leave.
+    /// Whether there is more to do at once. At most `piece` bytes of each answer leave.
     fn turn(&mut self, piece: usize) -> bool {
+        let closed = self.server.inner.conn.is_closed();
         for r in &mut self.requests {
+            if closed || r.stream.is_none() {
+                // It can't leave any more.
+                r.left.clear();
+                r.open = false;
+            }
             // An empty write would send a frame each time.
             let Some(id) = r.stream.filter(|_| r.open) else {
                 continue;
@@ -424,6 +448,11 @@ impl Run<'_> {
                 let _ = stream.finish();
             }
         }
+        self.exchange()
+    }
+
+    /// Both sides send what they have. Returns whether there is more to do at once.
+    fn exchange(&mut self) -> bool {
         let datagrams = self.server.send(self.now);
         let mut moved = !datagrams.is_empty();
         let batch = Batch {
@@ -435,7 +464,8 @@ impl Run<'_> {
             return false;
         }
         self.batches.send(batch).unwrap();
-        self.over = (self.round)(&mut Context::from_waker(Waker::noop()));
+        let waker = Waker::from(self.woken.clone());
+        (self.over, self.timer) = (self.round)(&mut Context::from_waker(&waker));
         self.now += Duration::from_millis(1);
         for data in self.wire.take() {
             moved = true;
@@ -444,13 +474,27 @@ impl Run<'_> {
         if moved {
             self.moved = self.now;
         }
-        moved
+        self.woken.0.swap(false, Relaxed) || moved
+    }
+
+    /// Nobody writes more of an answer for so long, but both sides keep to their timers.
+    fn wait(&mut self, time: Duration) {
+        let until = self.now + time;
+        while self.now < until && self.over.is_none() {
+            if self.exchange() {
+                continue;
+            }
+            let timers = (self.timer.into_iter()).chain(self.server.inner.conn.poll_timeout());
+            self.now = timers.fold(until, Instant::min).max(self.now);
+        }
     }
 
     /// Until everything has arrived. Some acknowledgements wait for a timer.
     fn rest(&mut self) {
+        let mut pauses = 0;
         for _ in 0..MOST_ROUNDS {
             if self.turn(usize::MAX) {
+                pauses = 0;
                 continue;
             }
             if self.over.is_some() {
@@ -460,6 +504,10 @@ impl Run<'_> {
             self.now += Duration::from_millis(30);
             if !self.turn(usize::MAX) && self.requests.iter().all(|r| r.left.is_empty()) {
                 return;
+            }
+            pauses += 1;
+            if pauses > MOST_PAUSES {
+                break;
             }
         }
         panic!(
@@ -505,7 +553,7 @@ impl Run<'_> {
             11..=13 => return self.raw(i, op & 15, arg, rest),
             // The reader would give a sign of life after that, by the real time.
             14 if self.now < self.moved + Duration::from_secs(20) => {
-                self.now += Duration::from_millis(8 * u64::from(arg));
+                self.wait(Duration::from_millis(8 * u64::from(arg)));
             }
             14 => {}
             _ => {

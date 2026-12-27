@@ -475,6 +475,31 @@ fn empty_frames_and_early_answers_are_skipped() {
     assert_eq!(server.log.accepted.load(Relaxed), 1);
 }
 
+/// `h3` only takes some frames at once and then asks for another round. What is behind them must not
+/// wait until something else comes.
+#[test]
+fn many_reserved_frames_hold_nothing_up() {
+    let server = Server::new(|_, mut reply, peer| {
+        Box::pin(async move {
+            head(&mut reply).await;
+            // Type 0x21, without content, then a DATA frame.
+            let frames = [&[0x21, 0].repeat(4000)[..], &[0, 3], b"end"].concat();
+            let id = VarInt::try_from(reply.id().into_inner()).unwrap();
+            {
+                let mut inner = peer.inner.borrow_mut();
+                let sent = inner.conn.send_stream(id.into()).write(&frames);
+                assert_eq!(sent, Ok(frames.len()));
+            }
+            // The answer goes on, so that no end of it helps.
+            until(|| peer.log.go.load(Relaxed)).await;
+        })
+    });
+    let s = server.session();
+    let (_, a) = post(&s, b"");
+    assert_eq!(event(&a), Ok(b"end".to_vec()));
+    server.log.go.store(true, Relaxed);
+}
+
 /// A real server does that in most first bursts. It ends its quick start for good when it hears of
 /// the last packets some time before the others.
 #[test]
