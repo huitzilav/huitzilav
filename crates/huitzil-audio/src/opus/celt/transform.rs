@@ -368,3 +368,41 @@ fn radix5([a, b, c, d, e]: [Complex<4>; 5]) -> [Complex<4>; 5] {
         near + near_turn,
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// libopus has these numbers in celt/static_modes_float.h.
+    #[test]
+    fn has_the_tables_of_libopus() {
+        let sum = |x: &mut dyn Iterator<Item = &f32>| {
+            x.fold(0u32, |sum, x| {
+                sum.wrapping_mul(31).wrapping_add(x.to_bits())
+            })
+        };
+        assert_eq!(sum(&mut WINDOW.iter()), 3_496_771_990);
+        let mut turns = TRANSFORMS
+            .iter()
+            .rev()
+            .flat_map(|t| t.cos.iter().chain(&t.sin));
+        assert_eq!(sum(&mut turns), 2_973_953_008);
+    }
+
+    /// Between the overlaps it is a DCT-IV, negative and backwards.
+    #[test]
+    fn follows_the_definition() {
+        for (log, transform) in TRANSFORMS.iter().enumerate() {
+            let size = SHORT << log;
+            let freq: Vec<f32> = (0..size).map(|i| (i * i % 97) as f32 - 48.).collect();
+            let mut out = vec![0.; size + OVERLAP];
+            transform.run(&mut Work::new(), &freq, 1, &mut out);
+            for i in (OVERLAP..size).step_by(7) {
+                let time = (2 * (size + HALF_OVERLAP - i) - 1) as f64;
+                let angle = |k: usize| PI / (4 * size) as f64 * time * (2 * k + 1) as f64;
+                let sum: f64 = (0..size).map(|k| f64::from(freq[k]) * angle(k).cos()).sum();
+                assert!((f64::from(out[i]) + sum).abs() < 0.02, "{i}");
+            }
+        }
+    }
+}
