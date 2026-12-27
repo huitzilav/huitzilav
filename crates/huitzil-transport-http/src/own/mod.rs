@@ -217,6 +217,11 @@ impl History {
             },
         );
     }
+    /// The server's own time for the first answer.
+    #[cfg(all(test, feature = "http2"))]
+    pub(crate) fn first(&self, key: &Origin) -> Duration {
+        self.get(key).first
+    }
     #[cfg(all(test, feature = "http2"))]
     pub(crate) fn fix(&self, key: Origin, fixed: Fixed) {
         self.put(

@@ -325,10 +325,15 @@ fn small_files() {
 /// HTTP-D93. Nobody dials while the server answers pings, until the film has waited too long.
 #[test]
 fn a_slow_answer_on_a_kept_connection() {
-    for (slow, starts) in [(400, 1), (1500, 2)] {
+    for (usual, slow, starts) in [(0, 400, 1), (0, 1500, 2), (300, 1500, 2)] {
         let s = Server::new(Mode::Opening(Case::Small(SIZE)));
+        s.log.opening.slow.store(usual, Relaxed);
         play(&s).close();
-        s.log.opening.slow.store(slow, Relaxed);
+        // It waits longer for a server that always takes its time, as this one does on a busy computer.
+        let key = (true, s.addr.ip().to_string(), s.addr.port());
+        let think = s.client.history.first(&key).as_millis() as u64;
+        assert!(think >= usual / 2, "{think}");
+        s.log.opening.slow.store(slow + 2 * think, Relaxed);
         thread::sleep(Duration::from_millis(100));
         let before = requests(&s).len();
         let connections = s.log.accepted.load(Relaxed);

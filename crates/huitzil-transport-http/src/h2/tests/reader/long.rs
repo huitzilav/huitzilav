@@ -237,7 +237,9 @@ fn near_and_far_inside_answer() {
             .lock()
             .unwrap()
             .iter()
-            .any(|&(_, a, b)| a == FIRST && b - a == 16 * MIB)
+            .any(|&(_, a, b)| a == FIRST && b - a == 16 * MIB),
+        "{:?}",
+        history.requests.lock().unwrap()
     );
     assert!(!history.cancelled.load(Relaxed));
     check(&r, 12 * MIB, 65536);
