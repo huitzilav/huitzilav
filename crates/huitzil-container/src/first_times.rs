@@ -17,11 +17,9 @@ impl FirstTimes {
         let zero_us = tracks
             .iter()
             .zip(&starts)
+            .filter(|(t, _)| played(t))
             .filter_map(|(t, &start)| {
                 let tb = t.time_base;
-                if !matches!(t.kind, TrackKind::Audio | TrackKind::Video) {
-                    return None;
-                }
                 Some(crate::sat_i64(
                     (i128::from(start?) * i128::from(tb.num) * 1_000_000)
                         .checked_div(i128::from(tb.den))?,
@@ -30,6 +28,18 @@ impl FirstTimes {
             .min();
         Self { starts, zero_us }
     }
+}
+
+#[cfg(any(feature = "matroska", feature = "isobmff"))]
+fn played(t: &Track) -> bool {
+    matches!(t.kind, TrackKind::Audio | TrackKind::Video)
+}
+
+/// Whether some picture or sound track has no time yet. Subtitles may begin much later.
+#[cfg(any(feature = "matroska", feature = "isobmff"))]
+pub(crate) fn incomplete(tracks: &[Track], starts: &[Option<i64>]) -> bool {
+    let mut all = tracks.iter().zip(starts);
+    all.any(|(t, start)| played(t) && start.is_none())
 }
 
 /// A separate cursor borrows the playback buffer. Never advance a forward-only source.

@@ -44,8 +44,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                             *v = v.or_else(|| Self::moof_primary_first_pts(&m, t.id, edit));
                         }
                     }
-                    let played = |t: &Track| matches!(t.kind, TrackKind::Audio | TrackKind::Video);
-                    if !(self.tracks.iter().zip(&starts)).any(|(t, v)| played(t) && v.is_none()) {
+                    if !crate::first_times::incomplete(&self.tracks, &starts) {
                         break;
                     }
                     last = last.min(at.saturating_add(1 << 20));

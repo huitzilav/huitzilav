@@ -217,6 +217,24 @@ fn unlisted_cues() {
     );
 }
 
+/// Subtitles often begin late in the film. The picture and the sound say when it begins.
+#[test]
+fn first_times_without_waiting_for_subtitles() {
+    let film = Arc::new(Film::new(&Layout {
+        subtitles: true,
+        ..long(20)
+    }));
+    let source = Distant::new(film.clone(), SPEED, OPENING);
+    let mut d = open(&source, None);
+    assert_eq!(d.tracks().len(), 3);
+    let opened = source.line.lock().unwrap().reads.len();
+    let times = d.first_times().unwrap();
+    assert_eq!(times.starts, [Some(0), Some(0), None]);
+    let read = source.line.lock().unwrap().reads[opened..].to_vec();
+    let end = read.iter().map(|r| r.end).max().unwrap_or(0);
+    assert!(end <= film.front.len() as u64 + 2 * CLUSTER, "{end}");
+}
+
 /// Packets without their pictures, which follow from the position.
 fn packets(d: &mut Demuxer, n: usize) -> Vec<(u32, Option<i64>, u64, bool, u8)> {
     let next = |d: &mut Demuxer| d.read_packet().unwrap();

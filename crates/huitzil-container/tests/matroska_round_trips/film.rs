@@ -61,6 +61,8 @@ pub struct Layout {
     pub tracks_at_end: bool,
     pub chapters_at_end: bool,
     pub sound_tracks: u8,
+    /// One track of them, without any line.
+    pub subtitles: bool,
 }
 
 impl Default for Layout {
@@ -74,6 +76,7 @@ impl Default for Layout {
             tracks_at_end: false,
             chapters_at_end: false,
             sound_tracks: 1,
+            subtitles: false,
         }
     }
 }
@@ -176,6 +179,9 @@ impl Film {
         let mut tracks = track(1, 1, "V_VP9");
         for id in 0..l.sound_tracks {
             tracks.extend(track(2 + u64::from(id), 2, "A_OPUS"));
+        }
+        if l.subtitles {
+            tracks.extend(track(20, 17, "S_TEXT/UTF8"));
         }
         let first = at(CLUSTERS);
         let points: Vec<_> = (0..clusters).map(|i| cue_point(i, first)).collect();

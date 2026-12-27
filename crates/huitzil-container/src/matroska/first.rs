@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::first_times::incomplete;
 
 /// How much of the first picture is looked at. What it says comes before the first slice.
 const PICTURE_START: u64 = 16 * 1024;
 
 impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
-    /// MKV-D51. Inspect block headers in the first MiB of clusters once.
+    /// MKV-D51. Inspect block headers in the first MiB of clusters once, until every picture
+    /// and sound track has its time.
     /// Colour and brightness that the headers lack come from the film's first picture (MKV-D53).
     /// An interrupted probe leaves playback and the cached answer untouched.
     pub fn first_times(&mut self) -> Result<crate::FirstTimes, Error> {
@@ -18,7 +20,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         r.seek_to(start);
         let mut starts = vec![None; self.tracks.len()];
         let mut timestamp = 0;
-        while r.pos() < end && starts.contains(&None) {
+        while r.pos() < end && incomplete(&self.tracks, &starts) {
             let Some(Ok(h)) = r.read_element_header()? else {
                 break;
             };
