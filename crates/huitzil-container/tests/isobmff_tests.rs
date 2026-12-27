@@ -2025,3 +2025,43 @@ fn keyframe_hdr_fragment() {
         400
     );
 }
+
+#[test]
+fn quicktime_lpcm() {
+    let entry = |bits: u32, flags: u32, stride: u32| {
+        let mut ext = 72u32.to_be_bytes().to_vec();
+        ext.extend(96000f64.to_be_bytes());
+        for word in [6, 0x7f000000, bits, flags, stride, 1] {
+            ext.extend(word.to_be_bytes())
+        }
+        sound_entry(b"lpcm", 16, &ext, &[])
+    };
+    for (bits, flags) in [(8, 10), (16, 12), (24, 12), (32, 14), (32, 9), (64, 11)] {
+        let cfg = entry(bits, flags, bits / 8 * 6);
+        assert_eq!(
+            cfg.codec,
+            CodecId::Pcm {
+                bits: bits as u8,
+                float: flags & 1 != 0,
+                big_endian: flags & 2 != 0
+            }
+        );
+        let audio = cfg.audio.unwrap();
+        assert_eq!((audio.sample_rate, audio.channels), (96000, 6));
+    }
+    for (bits, flags, stride) in [
+        (8, 12, 6),
+        (16, 8, 12),
+        (24, 4, 18),
+        (24, 12, 24),
+        (32, 41, 24),
+        (16, 9, 12),
+        (32, 13, 24),
+    ] {
+        assert_eq!(entry(bits, flags, stride).codec, CodecId::Unknown(*b"lpcm"));
+    }
+    assert_eq!(
+        sound_entry(b"lpcm", 16, &[], &[]).codec,
+        CodecId::Unknown(*b"lpcm")
+    );
+}

@@ -688,6 +688,7 @@ fn parse_sample_entry(fourcc: FourCc, data: &[u8]) -> Option<CodecConfig> {
         b"Opus" => CodecId::Opus,
         b"fLaC" => CodecId::Flac,
         b"alac" => CodecId::Alac,
+        b"lpcm" => lpcm(data).unwrap_or(CodecId::Unknown(fourcc)),
         b"sowt" | b"twos" => match *data.get(18..20)? {
             [0, bits @ (16 | 24 | 32)] => CodecId::Pcm {
                 bits,
@@ -823,6 +824,41 @@ fn parse_visual_sample_entry(codec: CodecId, data: &[u8]) -> Option<CodecConfig>
         audio: None,
         nal_format,
     })
+}
+
+// MP4-D49. QTFF Sound Sample Description Version 2, LPCM flag values.
+fn lpcm(data: &[u8]) -> Option<CodecId> {
+    let mut cur = Cursor::new(data);
+    cur.skip(8)?;
+    if cur.read_u16()? != 2 {
+        return None;
+    }
+    cur.skip(30)?;
+    let channels = cur.read_u32()?;
+    cur.skip(4)?;
+    let bits = u8::try_from(cur.read_u32()?).ok()?;
+    let flags = cur.read_u32()?;
+    let bytes = cur.read_u32()?;
+    let frames = cur.read_u32()?;
+    const FLOAT: u32 = 1;
+    const BIG_ENDIAN: u32 = 2;
+    const SIGNED: u32 = 4;
+    const PACKED: u32 = 8;
+    if !(1..=u16::MAX as u32).contains(&channels)
+        || frames != 1
+        || bytes != channels * u32::from(bits / 8)
+        || flags & !(FLOAT | BIG_ENDIAN | SIGNED) != PACKED
+    {
+        return None;
+    }
+    match (flags & (FLOAT | SIGNED), bits) {
+        (0, 8) | (SIGNED, 16 | 24 | 32) | (FLOAT, 32 | 64) => Some(CodecId::Pcm {
+            bits,
+            float: flags & FLOAT != 0,
+            big_endian: flags & BIG_ENDIAN != 0,
+        }),
+        _ => None,
+    }
 }
 
 fn parse_audio_sample_entry(
