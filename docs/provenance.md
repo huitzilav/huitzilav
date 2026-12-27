@@ -12,6 +12,7 @@ December 2026:
 | encoding_rs | (Apache-2.0 or MIT) and BSD-3-Clause | Older text encodings in subtitles | `srt`, `ass` |
 | memchr | Unlicense or MIT | Fast search in MPEG-TS | `mpegts` |
 | ruaac | MIT | Decoding AAC | `aac` (adapter crate) |
+| fdk-aac-rs and its parts `fdk-aac-rs-…` | FDK-AAC, see [below](#the-licence-of-fdk-aac-rs) | Decoding more kinds of AAC | `fdk-aac` (adapter crate) |
 | opus-pure | BSD-3-Clause | Decoding Opus | `opus` (adapter crate) |
 | miniz_oxide, adler2 | MIT, Zlib or Apache-2.0. adler2 also 0BSD | Compressed Matroska tracks | `matroska` |
 | ureq, ureq-proto, http, httparse, base64, bytes, itoa, log, once_cell, percent-encoding, utf8-zero | MIT or Apache-2.0. bytes: MIT | HTTP/1.1 | always (network crate) |
@@ -30,6 +31,12 @@ For tests and tools only: `rcgen` and its helpers (MIT or Apache-2.0) for test c
 [comparison on Android](../compare/android/README.md) uses Media3 and OkHttp (Apache-2.0), and the [comparison on a PC](../compare/ffmpeg/README.md) FFmpeg (LGPL-2.1 or later) as finished libraries.
 Neither is part of the engine.
 
+### The licence of fdk-aac-rs
+
+This library is a translation of Fraunhofer's decoder for Android and has the same licence, which is not one of the usual open ones. So the feature `fdk-aac` is off by default, and only a build with it has these duties. If you ship a program with
+it, you have to include the full text of the licence, offer the source code of the library free of charge, not charge licence fees for the library, and not advertise with the name of Fraunhofer. The licence grants no patents and
+allows the use only for purposes that the necessary patent licences cover. Read [the text](https://crates.io/crates/fdk-aac-rs) itself before you decide. This is only a summary.
+
 ## Ported code
 
 The [rules](clean-room.md#ported-decoders) name the decoders that may be translated from other projects.
@@ -38,7 +45,7 @@ The [rules](clean-room.md#ported-decoders) name the decoders that may be transla
 |---|---|---|---|---|
 | `crates/huitzil-audio/src/alac/{mod,settings,entropy,prediction,mix}.rs` | `github.com/macosforge/alac` (`codec/ALACDecoder.cpp`, `ALACAudioTypes.h`, `ag_dec.c`, `dp_dec.c`, `matrix_dec.c`) | `c38887c` | Apple Inc. | Apache-2.0 ([LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt)) |
 | `crates/huitzil-audio/src/mpa/`, plus the crc, intensity, both and mixed streams under `tests/fixtures/mpa/` | [minimp3.h](https://github.com/lieff/minimp3/blob/43ca0d8/minimp3.h) | 43ca0d8 | minimp3 contributors | [CC0-1.0](../LICENSES/CC0-1.0.txt) |
-| `crates/huitzil-audio/src/opus/` except `settings.rs` and the tests. The files name the sources of each part | [libopus](https://opus-codec.org/downloads/) (`src`, `celt`, `silk`) | 1.6.1 | Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon, Koen Vos, Arm Limited | BSD-3-Clause ([LICENSES/BSD-3-Clause-Opus.txt](../LICENSES/BSD-3-Clause-Opus.txt)) |
+| `crates/huitzil-audio/src/opus/` except `settings.rs`, `celt/lanes.rs` and the tests. The files name the sources of each part | [libopus](https://opus-codec.org/downloads/) (`src`, `celt`, `silk`) | 1.6.1 | Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon, Koen Vos, Arm Limited | BSD-3-Clause ([LICENSES/BSD-3-Clause-Opus.txt](../LICENSES/BSD-3-Clause-Opus.txt)) |
 
 ## Specifications
 

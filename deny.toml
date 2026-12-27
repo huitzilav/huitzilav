@@ -17,8 +17,20 @@ allow = [
     "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8
-# Only used while building, by the derive macros for the errors of quinn-proto (feature `http3`).
-exceptions = [{ name = "unicode-ident", allow = ["Unicode-3.0"] }]
+exceptions = [
+    # Only used while building, by the derive macros for the errors of quinn-proto (feature `http3`).
+    { name = "unicode-ident", allow = ["Unicode-3.0"] },
+    # Only with the feature `fdk-aac` of huitzil-audio-adapters, which is off by default. See docs/provenance.md.
+    { name = "fdk-aac-rs", allow = ["FDK-AAC"] },
+    { name = "fdk-aac-rs-aacdec", allow = ["FDK-AAC"] },
+    { name = "fdk-aac-rs-arith", allow = ["FDK-AAC"] },
+    { name = "fdk-aac-rs-drc", allow = ["FDK-AAC"] },
+    { name = "fdk-aac-rs-fdk", allow = ["FDK-AAC"] },
+    { name = "fdk-aac-rs-pcmutils", allow = ["FDK-AAC"] },
+    { name = "fdk-aac-rs-sacdec", allow = ["FDK-AAC"] },
+    { name = "fdk-aac-rs-sbrdec", allow = ["FDK-AAC"] },
+    { name = "fdk-aac-rs-tpdec", allow = ["FDK-AAC"] },
+]
 
 [licenses.private]
 # The workspace's own crates (MPL-2.0) are not published and are not dependencies.

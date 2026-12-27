@@ -4,67 +4,18 @@
 #![cfg(all(feature = "aac", feature = "opus"))]
 use huitzil_audio::{AudioFormat, Codecs, Error};
 use huitzil_audio_adapters::{OpusPure, Ruaac};
-use huitzil_container::{any::AnyDemuxer, detect_format};
 use huitzil_core::*;
 
-struct File(&'static [u8]);
-impl ByteSource for File {
-    fn read_at(&mut self, at: u64, buf: &mut [u8]) -> Result<usize, IoError> {
-        let data = self.0.get(at as usize..).unwrap_or_default();
-        let n = buf.len().min(data.len());
-        buf[..n].copy_from_slice(&data[..n]);
-        Ok(n)
-    }
-    fn size(&self) -> Option<u64> {
-        Some(self.0.len() as u64)
-    }
-    fn seekable(&self) -> bool {
-        true
-    }
-}
-fn read(data: &'static [u8]) -> (Track, Vec<Packet>) {
-    let format = detect_format(data).unwrap();
-    let limits = Limits::default();
-    let mut demuxer = AnyDemuxer::open(format, File(data), HeapAllocator, limits).unwrap();
-    let mut packets = vec![];
-    while let Some(packet) = demuxer.read_packet().unwrap() {
-        packets.push(packet);
-    }
-    (demuxer.tracks()[0].clone(), packets)
-}
+#[path = "common/mod.rs"]
+mod common;
+use common::*;
+
 fn codecs() -> Codecs {
     Codecs::empty().fall_back(Ruaac).fall_back(OpusPure)
 }
 fn decode(track: &Track, packets: &[Packet]) -> (AudioFormat, Vec<f32>) {
     decode_with(&codecs(), track, packets)
 }
-fn decode_with(codecs: &Codecs, track: &Track, packets: &[Packet]) -> (AudioFormat, Vec<f32>) {
-    let mut decoder = codecs.open(track).unwrap();
-    let (mut out, mut all) = (vec![], vec![]);
-    for packet in packets {
-        decoder.decode(packet, &mut out).unwrap();
-        all.extend_from_slice(&out);
-    }
-    (decoder.format(), all)
-}
-/// How strong the tone of `hz` is in 0.2 s of one channel.
-fn strength(samples: &[f32], format: AudioFormat, channel: usize, hz: usize) -> f64 {
-    let frames = samples.chunks_exact(format.channels.into());
-    let (mut re, mut im) = (0.0, 0.0);
-    for (i, frame) in frames.skip(4800).take(9600).enumerate() {
-        let angle = std::f64::consts::TAU * (i * hz) as f64 / 48000.0;
-        re += f64::from(frame[channel]) * angle.cos();
-        im += f64::from(frame[channel]) * angle.sin();
-    }
-    re.hypot(im) / 4800.0
-}
-
-macro_rules! files {
-    ($($name:literal $channels:literal $layout:literal $frames:literal,)*) => {
-        [$(($name, include_bytes!(concat!("fixtures/", $name)).as_slice(), $channels, $layout, $frames)),*]
-    };
-}
-
 // The tones last 19200 samples. The MP4 reader doesn't cut the padding at the end yet, and MPEG-TS can't say what to cut.
 #[test]
 fn every_channel_in_its_place() {
@@ -78,6 +29,7 @@ fn every_channel_in_its_place() {
         "aac-6.mp4" 6 0x3f 19456,
         "aac-6.ts" 6 0x3f 20480,
         "aac-8.mkv" 8 0xff 19456,
+        "aac-8-side.mkv" 8 0x63f 19456,
         "opus-1.mkv" 1 0x4 19200,
         "opus-2.mp4" 2 0x3 19848,
         "opus-3.mkv" 3 0x7 19200,
@@ -189,21 +141,10 @@ fn built_in_opus_agrees() {
 
 #[test]
 fn a_reset_starts_afresh() {
-    for (_, data, ..) in
+    for (name, data, ..) in
         files! { "aac-6.mp4" 6 0 0, "aac-2.ts" 2 0 0, "opus-2.mp4" 2 0 0, "opus-6.mkv" 6 0 0, }
     {
-        let (track, packets) = read(data);
-        let mut decoder = codecs().open(&track).unwrap();
-        let mut rounds = [vec![], vec![]];
-        for round in &mut rounds {
-            let mut out = vec![];
-            for packet in &packets {
-                decoder.decode(packet, &mut out).unwrap();
-                round.extend_from_slice(&out);
-            }
-            decoder.reset();
-        }
-        assert!(rounds[0] == rounds[1]);
+        assert_eq!(change_after_reset(&codecs(), data), 0.0, "{name}");
     }
 }
 
@@ -211,34 +152,7 @@ fn a_reset_starts_afresh() {
 fn damaged_packets_do_no_harm() {
     for (_, data, ..) in files! { "aac-6.mp4" 6 0 0, "aac-2.ts" 2 0 0, "he-6.mkv" 6 0 0, "he2-2.ts" 2 0 0, "opus-1.mkv" 1 0 0, "opus-8.mkv" 8 0 0, }
     {
-        let (track, packets) = read(data);
-        let mut decoder = codecs().open(&track).unwrap();
-        let mut out = vec![];
-        let mut state = 1u32;
-        for round in 0..20 {
-            for packet in &packets {
-                let mut p = packet.clone();
-                let mut bytes = p.data.to_vec();
-                for _ in 0..=round % 4 {
-                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-                    let at = (state >> 8) as usize % bytes.len();
-                    bytes[at] ^= 1 << (state >> 29);
-                }
-                bytes.truncate(bytes.len() - round % 3 * (bytes.len() / 7));
-                p.data = PacketBuf::from_vec(bytes);
-                if decoder.decode(&p, &mut out).is_err() {
-                    assert!(out.is_empty());
-                }
-            }
-            let mut p = packets[0].clone();
-            p.data = PacketBuf::from_vec(vec![]);
-            assert!(decoder.decode(&p, &mut out).is_err());
-        }
-        // Good packets work again.
-        decoder.reset();
-        for packet in &packets {
-            decoder.decode(packet, &mut out).unwrap();
-        }
+        damage(&codecs(), data);
     }
 }
 

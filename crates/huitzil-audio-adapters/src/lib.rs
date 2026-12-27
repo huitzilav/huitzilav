@@ -6,6 +6,7 @@
 //! | Feature | Type | Library | Its licence |
 //! |---|---|---|---|
 //! | `aac` | `Ruaac` | `ruaac` | MIT |
+//! | `fdk-aac` | `FdkAac` | `fdk-aac-rs` | FDK-AAC, see `docs/provenance.md` |
 //! | `opus` | `OpusPure` | `opus-pure` | BSD-3-Clause |
 //!
 //! ```no_run
@@ -17,19 +18,26 @@
 //! # Ok(()) }
 //! ```
 //!
+//! With both libraries for AAC, put `Ruaac` first: it is faster and `FdkAac` plays what it refuses, such as AAC in LATM
+//! and xHE-AAC.
+//!
 //! Before you ship a product that decodes AAC, check whether you need a patent licence for it. `aac` includes HE-AAC, on
-//! which some US patents may run until late 2027.
+//! which some US patents may run until late 2027. Those on what only `fdk-aac` plays can be newer.
 #![forbid(unsafe_code)]
 #[cfg(feature = "aac")]
 mod aac;
+#[cfg(feature = "fdk-aac")]
+mod fdk;
 #[cfg(feature = "opus")]
 mod opus;
 #[cfg(feature = "aac")]
 pub use aac::Ruaac;
+#[cfg(feature = "fdk-aac")]
+pub use fdk::FdkAac;
 #[cfg(feature = "opus")]
 pub use opus::OpusPure;
 
-#[cfg(any(feature = "aac", feature = "opus"))]
+#[cfg(any(feature = "aac", feature = "fdk-aac", feature = "opus"))]
 fn foreign(error: impl std::fmt::Display) -> huitzil_audio::Error {
     huitzil_audio::Error::Foreign(error.to_string())
 }

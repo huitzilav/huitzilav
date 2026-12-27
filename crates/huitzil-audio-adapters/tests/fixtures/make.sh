@@ -26,7 +26,9 @@ make aac-4.mp4 4.0 -1 4 "${aac[@]}"
 make aac-5.mkv 5.0 -1 5 "${aac[@]}"
 make aac-6.mp4 5.1 3 6 "${aac[@]}"
 make aac-6.ts 5.1 3 6 "${aac[@]}"
+make aac-7.mkv 6.1 3 7 "${aac[@]}"
 make aac-8.mkv '7.1(wide)' 3 8 "${aac[@]}"
+make aac-8-side.mkv 7.1 3 8 "${aac[@]}"
 opus=(-c:a libopus -vbr off)
 make opus-1.mkv mono -1 1 "${opus[@]}" -b:a 48k
 make opus-2.mp4 stereo -1 2 "${opus[@]}" -b:a 64k
@@ -53,3 +55,9 @@ sides() {
 }
 sides he2-2.mkv
 sides he2-2.ts
+# Kinds of AAC that only the Fraunhofer library plays: in LATM as European television sends it, and with low delay.
+make latm-2.ts stereo -1 2 "${aac[@]}" -mpegts_flags latm
+make latm-6.ts 5.1 3 6 "${aac[@]}" -mpegts_flags latm
+fdk=(-c:a libfdk_aac -b:a 128k)
+make ld-2.mkv stereo -1 2 "${fdk[@]}" -profile:a aac_ld
+make eld-2.mkv stereo -1 2 "${fdk[@]}" -profile:a aac_eld
