@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{
-    tracks::{Media, aac, explicit_sbr_rate},
+    tracks::{Media, aac, explicit_sbr_rate, lc_rate},
     types::*,
 };
 use huitzil_core::{CodecId as C, FieldOrder, NalFormat, TrackKind as K, VideoParams};
@@ -82,6 +82,9 @@ pub fn describe(
                         o.sample_rate = rate;
                     } else if a.sample_rate <= 24000 {
                         return Err(UNSUPPORTED);
+                    } else if let Some(rate) = lc_rate(&extra) {
+                        // The sample entry has no room for 96 kHz.
+                        o.sample_rate = rate;
                     }
                     16
                 }

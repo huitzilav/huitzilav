@@ -82,6 +82,27 @@ fn normalized_setup() {
         assert_eq!(one.extra, two.extra);
     }
 }
+// A sample entry has no room for 96 kHz, so files name another rate there.
+#[test]
+fn aac_rate_from_the_setup() {
+    let mut t = tracks().remove(1);
+    t.codec.audio.as_mut().unwrap().sample_rate = 48_000;
+    for (setup, rate) in [
+        (&[0x10, 0x10][..], 96_000),
+        (&[0x11, 0x90], 48_000),
+        // Index 15, then 24 bits
+        (&[0x17, 0x80, 0xbb, 0x80, 0x10], 96_000),
+    ] {
+        t.codec.extradata = setup.to_vec();
+        assert_eq!(
+            describe(&t, 0, None, None, true)
+                .unwrap()
+                .fields
+                .sample_rate,
+            rate
+        );
+    }
+}
 #[test]
 fn rgb_order() {
     let mut t = tracks().remove(0);

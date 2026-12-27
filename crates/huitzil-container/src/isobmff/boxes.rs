@@ -688,16 +688,24 @@ fn parse_sample_entry(fourcc: FourCc, data: &[u8]) -> Option<CodecConfig> {
         b"Opus" => CodecId::Opus,
         b"fLaC" => CodecId::Flac,
         b"alac" => CodecId::Alac,
-        b"sowt" | b"twos" | b"in24" | b"in32" | b"fl32" | b"fl64" | b"raw " => CodecId::Pcm {
+        b"sowt" | b"twos" => match *data.get(18..20)? {
+            [0, bits @ (16 | 24 | 32)] => CodecId::Pcm {
+                bits,
+                float: false,
+                big_endian: &fourcc == b"twos",
+            },
+            // Eight bits are signed here (MP4-D47), which CodecId::Pcm can't say.
+            _ => CodecId::Unknown(fourcc),
+        },
+        b"in24" | b"in32" | b"fl32" | b"fl64" | b"raw " => CodecId::Pcm {
             bits: match &fourcc {
                 b"in24" => 24,
-                b"in32" | b"fl32" => 32,
                 b"fl64" => 64,
                 b"raw " => 8,
-                _ => u8::try_from(u16::from_be_bytes(data.get(18..20)?.try_into().ok()?)).ok()?,
+                _ => 32,
             },
             float: matches!(&fourcc, b"fl32" | b"fl64"),
-            big_endian: &fourcc != b"sowt",
+            big_endian: true, // unless enda says otherwise
         },
         _ => CodecId::Unknown(fourcc),
     };
@@ -852,13 +860,24 @@ fn parse_audio_sample_entry(
     if version == 1 {
         cur.skip(16)?;
     } else if version == 2 {
-        cur.skip(36)?;
+        // MP4-D47. The fields above only hold placeholders.
+        cur.skip(4)?;
+        sample_rate = f64::from_bits(cur.read_u64()?) as u32;
+        channels = u16::try_from(cur.read_u32()?).unwrap_or(0);
+        cur.skip(20)?;
     }
 
     let mut extradata = Vec::new();
 
-    while let Some((bt, bd)) = cur.next_box() {
+    // QuickTime puts the boxes inside wave (MP4-D47).
+    let mut open = vec![cur];
+    while let Some(cur) = open.last_mut() {
+        let Some((bt, bd)) = cur.next_box() else {
+            open.pop();
+            continue;
+        };
         match &bt {
+            b"wave" => open.push(Cursor::new(bd)),
             // MP4-D32. Only mp4a starts as AAC. An explicit unknown OTI
             // must not turn arbitrary decoder data into AudioSpecificConfig.
             b"esds" if codec == CodecId::Aac => {
@@ -889,6 +908,14 @@ fn parse_audio_sample_entry(
                 if codec == CodecId::Eac3 && &bt == b"dec3" {
                     profile = crate::audio_profile::dec3_profile(bd);
                 }
+                if matches!(
+                    (codec, &bt),
+                    (CodecId::Ac3, b"dac3") | (CodecId::Eac3, b"dec3")
+                ) && let Some(n) =
+                    crate::audio_profile::dolby_channels(bd, codec == CodecId::Eac3)
+                {
+                    channels = n;
+                }
                 if codec == CodecId::Dts && &bt == b"ddts" && bd.len() >= 20 {
                     // TS 102 114 Table E-2, StreamConstruction.
                     profile = match bd[13] >> 1 & 31 {
@@ -903,8 +930,13 @@ fn parse_audio_sample_entry(
                 }
                 extradata = bd.to_vec();
             }
+            b"enda" if matches!(&fourcc, b"in24" | b"in32" | b"fl32" | b"fl64") => {
+                if let CodecId::Pcm { big_endian, .. } = &mut codec {
+                    *big_endian = bd.get(..2) != Some(&[0, 1]);
+                }
+            }
             b"alac" if codec == CodecId::Alac => {
-                extradata.extend_from_slice(&u32::try_from(bd.len() + 8).ok()?.to_be_bytes());
+                extradata = u32::try_from(bd.len() + 8).ok()?.to_be_bytes().to_vec();
                 extradata.extend_from_slice(b"alac");
                 extradata.extend_from_slice(bd);
             }

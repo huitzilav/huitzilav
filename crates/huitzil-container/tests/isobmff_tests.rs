@@ -7,7 +7,7 @@ use huitzil_container::isobmff::boxes::{
     parse_mdcv, parse_mdhd, parse_mfhd, parse_moof, parse_mvhd_timescale, parse_stsd, parse_tfdt,
     parse_tfhd, parse_tkhd, parse_trex,
 };
-use huitzil_core::{ByteSource, CodecId, HeapAllocator, IoError, Limits, TrackKind};
+use huitzil_core::{ByteSource, CodecConfig, CodecId, HeapAllocator, IoError, Limits, TrackKind};
 
 /// A non-seekable `ByteSource` that panics if any read requests an offset
 /// below the end of what has already been consumed.
@@ -159,6 +159,99 @@ fn parse_stsd_video_and_hdr_boxes() {
     assert_eq!(v.width, 1920);
     assert_eq!(v.height, 1080);
     assert_eq!(v.dolby_vision_config, Some(vec![0x01, 0x00, 0x08, 0x00]));
+}
+
+// Sound entry with a QTFF version 1 or 2 extension and boxes after it.
+fn sound_entry(kind: &[u8; 4], bits: u16, extension: &[u8], boxes: &[u8]) -> CodecConfig {
+    let mut entry = vec![0u8; 28];
+    entry[9] = match extension.len() {
+        0 => 0,
+        16 => 1,
+        _ => 2,
+    };
+    entry[17] = if entry[9] == 2 { 3 } else { 2 };
+    entry[18..20].copy_from_slice(&bits.to_be_bytes());
+    let rate: u32 = if entry[9] == 2 { 1 } else { 48_000 };
+    entry[24..28].copy_from_slice(&(rate << 16).to_be_bytes());
+    entry.extend_from_slice(extension);
+    entry.extend_from_slice(boxes);
+    let mut stsd = vec![0u8; 8];
+    stsd[7] = 1;
+    stsd.extend_from_slice(&make_box(kind, &entry));
+    parse_stsd(&stsd).unwrap()
+}
+
+#[test]
+fn quicktime_pcm_byte_order() {
+    let enda = |v: u8| make_box(b"wave", &make_box(b"enda", &[0, v]));
+    for (kind, bits, float) in [
+        (b"in24", 24, false),
+        (b"in32", 32, false),
+        (b"fl32", 32, true),
+        (b"fl64", 64, true),
+    ] {
+        for (boxes, big_endian) in [(Vec::new(), true), (enda(0), true), (enda(1), false)] {
+            assert_eq!(
+                sound_entry(kind, 16, &[0; 16], &boxes).codec,
+                CodecId::Pcm {
+                    bits,
+                    float,
+                    big_endian
+                }
+            );
+        }
+    }
+    let pcm = |bits, big_endian| CodecId::Pcm {
+        bits,
+        float: false,
+        big_endian,
+    };
+    assert_eq!(sound_entry(b"sowt", 16, &[], &[]).codec, pcm(16, false));
+    assert_eq!(sound_entry(b"twos", 16, &[], &[]).codec, pcm(16, true));
+    assert_eq!(sound_entry(b"raw ", 8, &[], &[]).codec, pcm(8, true));
+    // Eight bits are signed here, unlike anywhere else.
+    for kind in [b"sowt", b"twos"] {
+        for bits in [0, 8, 12] {
+            assert_eq!(
+                sound_entry(kind, bits, &[], &[]).codec,
+                CodecId::Unknown(*kind)
+            );
+        }
+    }
+}
+
+#[test]
+fn quicktime_setup_inside_wave() {
+    let mut esds = vec![0, 0, 0, 0, 3, 22, 0, 1, 0, 4, 17, 0x40, 0x15];
+    esds.extend([0; 11]);
+    esds.extend([5, 2, 0x11, 0x90]);
+    let wave = [
+        make_box(b"frma", b"mp4a"),
+        make_box(b"esds", &esds),
+        make_box(&[0; 4], &[]),
+    ]
+    .concat();
+    let cfg = sound_entry(b"mp4a", 16, &[0; 16], &make_box(b"wave", &wave));
+    assert_eq!((cfg.codec, cfg.extradata), (CodecId::Aac, vec![0x11, 0x90]));
+    let cookie = make_box(b"alac", &[7; 28]);
+    let cfg = sound_entry(b"alac", 16, &[0; 16], &make_box(b"wave", &cookie));
+    assert_eq!((cfg.codec, cfg.extradata), (CodecId::Alac, cookie));
+}
+
+#[test]
+fn quicktime_version_2_sound() {
+    let mut extension = 72u32.to_be_bytes().to_vec();
+    extension.extend(96_000f64.to_be_bytes());
+    extension.extend(6u32.to_be_bytes());
+    extension.resize(36, 0);
+    for kind in [b"alac", b"mp4a"] {
+        let audio = sound_entry(kind, 16, &extension, &[]).audio.unwrap();
+        assert_eq!((audio.sample_rate, audio.channels), (96_000, 6));
+    }
+    extension[4..12].copy_from_slice(&f64::NAN.to_be_bytes());
+    extension[12..16].copy_from_slice(&u32::MAX.to_be_bytes());
+    let audio = sound_entry(b"alac", 16, &extension, &[]).audio.unwrap();
+    assert_eq!((audio.sample_rate, audio.channels), (0, 0));
 }
 
 #[test]

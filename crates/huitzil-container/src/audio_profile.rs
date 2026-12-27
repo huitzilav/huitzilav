@@ -58,6 +58,31 @@ pub(crate) fn dec3_profile(data: &[u8]) -> Option<AudioProfile> {
     }
 }
 
+/// Channels of the main programme from dac3 or dec3 (MP4-D48).
+pub(crate) fn dolby_channels(data: &[u8], eac3: bool) -> Option<u16> {
+    let bsid = data.get(if eac3 { 2 } else { 0 })? >> 1 & 31;
+    let (mode, extra) = if eac3 {
+        // TS 102 366 F.6, first independent substream.
+        let sub = data.get(2..5)?;
+        let extra = if sub[2] & 0x1e == 0 {
+            0
+        } else {
+            // Table F.6.1. Bits 0, 1, 4, 5 and 6 stand for two channels each.
+            let places = u16::from(sub[2] & 1) << 8 | u16::from(*data.get(5)?);
+            places.count_ones() + (places & 0x73).count_ones()
+        };
+        (sub[1], extra as u16)
+    } else {
+        // TS 102 366 F.4.
+        (data.get(1)? >> 2, 0)
+    };
+    let known = if eac3 { 11..=16 } else { 0..=10 };
+    let channels = [2, 1, 2, 3, 3, 4, 4, 5][usize::from(mode >> 1 & 7)];
+    known
+        .contains(&bsid)
+        .then_some(channels + u16::from(mode & 1) + extra)
+}
+
 impl Bits<'_> {
     // TS 102 366 H.2.1.2.1 variable_bits.
     fn variable(&mut self, n: usize) -> Option<usize> {
@@ -422,6 +447,25 @@ mod tests {
         assert_eq!(dec3_profile(&data), Some(Eac3));
         for n in 0..9 {
             assert_eq!(dec3_profile(&data[..n]), None);
+        }
+    }
+
+    #[test]
+    fn dolby_box_channels() {
+        // 5.1 and stereo at 48 kHz, then a reserved bsid.
+        assert_eq!(dolby_channels(&[0x10, 0x3d, 0xe0], false), Some(6));
+        assert_eq!(dolby_channels(&[0x10, 0x11, 0x40], false), Some(2));
+        assert_eq!(dolby_channels(&[0x3e, 0x3d, 0xe0], false), None);
+        // 5.1, then 5.1 with a dependent substream for the rear pair, then LFE2.
+        assert_eq!(dolby_channels(&[0, 0, 32, 15, 0], true), Some(6));
+        assert_eq!(dolby_channels(&[0, 0, 32, 15, 2, 2], true), Some(8));
+        assert_eq!(dolby_channels(&[0, 0, 32, 15, 3, 0], true), Some(7));
+        for (data, eac3) in [
+            (&[0x10, 0x3d][..1], false),
+            (&[0, 0, 32, 15], true),
+            (&[0, 0, 32, 15, 2], true),
+        ] {
+            assert_eq!(dolby_channels(data, eac3), None);
         }
     }
 
