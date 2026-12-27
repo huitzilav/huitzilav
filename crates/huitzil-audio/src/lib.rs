@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 use huitzil_core::{Packet, SideDataKind, Track};
 use std::{fmt, sync::Arc};
+#[cfg(feature = "flac")]
+mod flac;
 #[cfg(feature = "pcm")]
 mod pcm;
 #[cfg(test)]
@@ -35,7 +37,8 @@ pub struct AudioFormat {
     pub layout: u32,
 }
 impl AudioFormat {
-    fn new(sample_rate: u32, channels: u16) -> Self {
+    /// Use the default WAVE speaker mask for one to eight channels, or zero otherwise.
+    pub fn new(sample_rate: u32, channels: u16) -> Self {
         // AUD-D01, RFC 9639 §9.1.3.
         let layout = [0, 4, 3, 7, 0x33, 0x37, 0x3f, 0x70f, 0x63f]
             .get(channels as usize)
@@ -86,6 +89,8 @@ impl Codecs {
         let codecs = Self::empty();
         #[cfg(feature = "pcm")]
         let codecs = codecs.fall_back(pcm::Pcm);
+        #[cfg(feature = "flac")]
+        let codecs = codecs.fall_back(flac::Flac);
         codecs
     }
     pub fn empty() -> Self {
