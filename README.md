@@ -96,6 +96,7 @@ the sound of a film, and [the C interface](docs/capi.md) explains the rules. The
 | `crates/huitzil-capi` | The C library |
 | `crates/huitzil-packet-source` | HLS, MKV and MP4 for apps whose player is built on FFmpeg |
 | `crates/huitzil-probe`, `crates/huitzil-bench` | Tools |
+| [`player`](player/README.md) | Linux command-line audio player and scripted playback tests |
 | `fuzz`, `testing`, `compare` | Fuzz targets, tests against real web servers, comparisons with other players |
 
 Good places to start reading:
