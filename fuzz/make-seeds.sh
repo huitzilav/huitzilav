@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 container=$repo/crates/huitzil-container/tests/fixtures
 hls=$repo/crates/huitzil-hls/tests/fixtures
 
-for t in mp4 ts mkv capi hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup; do
+for t in mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup; do
     mkdir -p "$FUZZ_DIR/$t/seeds" "$FUZZ_DIR/$t/corpus" "$FUZZ_DIR/$t/artifacts"
 done
 
@@ -40,6 +40,8 @@ head_seed() {
 }
 
 seeds capi additions "$container/mkv/cues.mkv"
+# This target takes plain files.
+cp "$container"/*.mp4 "$container"/mkv/*.mkv "$FUZZ_DIR/file_source/seeds/"
 seeds mp4 tiny "$container/tiny_h264_aac.mp4"
 # The MP4 fixtures are fragmented: remux others for files with full sample tables.
 for f in mkv_h264_aac.mkv mkv_hevc_ac3_flac_vorbis.mkv mkv_av1_opus.mkv webm_vp9_opus.webm; do
