@@ -6,7 +6,7 @@
 </p>
 
 HuitzilAV opens, streams and seeks video files. It is written in Rust and made for apps that play films from a media server over the internet, where every
-extra request is a wait. It hands out compressed packets with exact times, and your app passes them to the device's own decoder.
+extra request is a wait. It hands out compressed packets with exact times, and your app passes them to the device's own decoder. For sound it is getting decoders of its own.
 
 *Huitzilin* is Nahuatl for hummingbird.
 
@@ -17,12 +17,13 @@ extra request is a wait. It hands out compressed packets with exact times, and y
 
 - **Reads** MP4 (also fragmented), Matroska and WebM, MPEG-TS, HLS, AVI, WAV, Ogg, FLAC and raw audio streams.
 - **Subtitles:** SRT, WebVTT, ASS and SSA, and PGS (`.sup`), as separate files or inside a film.
+- **Sound:** turns PCM and FLAC into samples, bit for bit the same as FFmpeg. ALAC, Vorbis, MP2, MP3 and Opus are being worked on. You can plug in a decoder of your own for the rest.
 - **Network:** HTTP/1.1, with reading ahead, retries and logins that expire. The fast reader adapts to the line and the server and can also use HTTP/2 and, as a build option, HTTP/3. All three
   are off by default.
 - **Damaged files:** it leaves out what is broken, reports it and goes on.
 - **For Rust,** and for every language that can call C.
 
-**What it doesn't do:** decode, convert, edit or display. It has no DRM, no live TV and no switching between HLS qualities. If you need any of these,
+**What it doesn't do:** decode pictures, convert, edit, play sound or display anything. It has no DRM, no live TV and no switching between HLS qualities. If you need any of these,
 FFmpeg or your platform's player is the better choice.
 
 ## How fast is it?
@@ -44,6 +45,8 @@ cd huitzilav
 cargo run --release -p huitzil-probe -- film.mkv
 # 20 packets, starting at ten minutes
 cargo run --release -p huitzil-probe -- --seek 600 --packets 20 film.mkv
+# The first minute of a PCM or FLAC track as a WAV file
+cargo run --release -p huitzil-probe -- --duration 60 --decode sound.wav film.mkv
 # From a server, with the number of requests
 cargo run --release -p huitzil-probe -- --stats https://example.org/index.m3u8
 ```
@@ -85,6 +88,7 @@ supplies the bytes through a callback, so it keeps its own files and network cod
 |---|---|
 | `crates/huitzil-core` | The types everything shares: byte sources, tracks, packets, limits |
 | `crates/huitzil-container` | All file formats and subtitles |
+| `crates/huitzil-audio` | Sound decoders |
 | `crates/huitzil-hls` | HLS playlists and segments |
 | `crates/huitzil-transport-http` | The network readers |
 | `crates/huitzil-capi` | The C library |

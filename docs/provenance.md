@@ -40,11 +40,12 @@ The code and the [rule tables](rules/) cite them by section. Their text isn't co
 |---|---|
 | Matroska, WebM | RFC 8794 (EBML), RFC 9559, the IETF drafts on codecs and tags |
 | MPEG-TS | ITU-T H.222.0 (the free edition of August 2023), ETSI EN 300 468, EN 300 743, TS 101 154 |
-| MP4 | Apple's QuickTime File Format, Microsoft's MS-SSTR, the W3C byte stream formats for Media Source Extensions, the MP4RA registry, the box syntax in MPEG's file format conformance repository (BSD-3-Clause-Clear) |
+| MP4 | Apple's QuickTime File Format and its page on version 2 of the sound description, Microsoft's MS-SSTR, the W3C byte stream formats for Media Source Extensions, the MP4RA registry, the box syntax in MPEG's file format conformance repository (BSD-3-Clause-Clear) |
 | HLS | RFC 8216 and its successor draft |
 | AVI, WAV, Ogg, FLAC | Microsoft's RIFF pages, OpenDML, EBU documents on RF64 and BWF, RFC 2361, RFC 3533, RFC 9639, Vorbis I |
 | Video headers | ITU-T H.262, H.264, H.265 and H.273, SMPTE ST 2084, 2086 and 2094-40, ITU-T T.35 |
 | Audio headers | ETSI TS 102 366 and ATSC A/52 (AC-3), TS 103 420 (Atmos in E-AC-3), TS 102 114 and TS 103 491 (DTS), Dolby's TrueHD bitstream description, RFC 6716 and 7845 (Opus) |
+| Sound decoders | RFC 9639 (FLAC) |
 | Subtitles | W3C WebVTT, the Matroska pages on subtitles, for PGS see [below](#sup-files). SRT has no specification |
 | Network | RFC 9110 to 9114 and the RFCs on TLS, TCP, QUIC and congestion control that the rules name |
 
