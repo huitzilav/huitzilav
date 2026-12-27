@@ -364,23 +364,6 @@ impl<S: ByteSource> Playback<S> {
             {
                 continue;
             }
-            let mut s = s;
-            // MP4 edit lists can put all or part of an audio sample before zero.
-            if matches!(self.demux, AnyDemuxer::Mp4(_))
-                && m.fields.kind == 2
-                && let Some(pts) = s.pts
-                && pts < 0
-                && s.duration > 0
-            {
-                let ticks = pts.saturating_neg().min(s.duration);
-                let samples = i128::from(ticks)
-                    * i128::from(m.fields.tb_num)
-                    * i128::from(m.fields.sample_rate)
-                    / i128::from(m.fields.tb_den);
-                s.trim_start_samples = s
-                    .trim_start_samples
-                    .max(u32::try_from(samples).unwrap_or(u32::MAX));
-            }
             return Ok((i, s));
         }
     }

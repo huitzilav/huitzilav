@@ -2049,11 +2049,28 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         self.read_bounded(usize::MAX)
     }
     pub(crate) fn read_bounded(&mut self, budget: usize) -> Result<Option<Packet>, Error> {
-        let packet = self.next_packet(budget)?;
-        if let Some(p) = &packet {
+        let mut packet = self.next_packet(budget)?;
+        if let Some(p) = &mut packet {
             self.pending_keyframes.observe(&mut self.tracks, p);
+            if p.pts.is_some_and(|pts| pts < 0) {
+                p.trim_start_samples = self.lead_in(p);
+            }
         }
         Ok(packet)
+    }
+    /// MP4-D50. How many samples of a sound packet the edit list puts before the start of the film.
+    fn lead_in(&self, p: &Packet) -> u32 {
+        let Some(track) = self.tracks.iter().find(|t| t.id == p.track_id) else {
+            return 0;
+        };
+        let (Some(audio), Some(pts)) = (track.codec.audio, p.pts) else {
+            return 0;
+        };
+        let ticks = pts.saturating_neg().min(p.duration).max(0);
+        let samples =
+            i128::from(ticks) * i128::from(track.time_base.num) * i128::from(audio.sample_rate)
+                / i128::from(track.time_base.den.max(1));
+        u32::try_from(samples).unwrap_or(u32::MAX)
     }
 
     fn next_packet(&mut self, budget: usize) -> Result<Option<Packet>, Error> {

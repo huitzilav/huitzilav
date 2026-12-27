@@ -436,3 +436,19 @@ fn c_file_contract() {
     }
     std::fs::remove_file(path).unwrap();
 }
+#[test]
+fn sound_before_the_start_of_an_mp4_file() {
+    let s = Session::new(MP4, 0, 0, 0);
+    s.open().unwrap();
+    let mut cuts = vec![];
+    let mut p = Packet::new();
+    // SAFETY: one reference, initialized output, each token returned once.
+    while unsafe { ((*api()).read)(s.0, &mut p) } == OK {
+        if p.track == 1 {
+            cuts.push((p.pts, p.trim_start));
+        }
+        // SAFETY: as above.
+        unsafe { ((*api()).free_packet)(p.token) };
+    }
+    assert_eq!(cuts[..2], [(-1024, 1024), (0, 0)]);
+}

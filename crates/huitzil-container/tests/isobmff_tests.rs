@@ -337,6 +337,44 @@ fn find_top_level_boxes(data: &[u8]) -> Vec<(usize, usize, [u8; 4])> {
     out
 }
 
+fn cuts_of_sound(source: impl ByteSource) -> Vec<u32> {
+    use huitzil_container::isobmff::Mp4Demuxer;
+    let mut d = Mp4Demuxer::open(source, HeapAllocator, Limits::default()).unwrap();
+    let mut found = vec![];
+    while let Some(p) = d.read_packet().unwrap() {
+        let track = d.tracks().iter().find(|t| t.id == p.track_id).unwrap();
+        if track.kind == TrackKind::Audio {
+            found.push(p.trim_start_samples);
+        } else {
+            assert_eq!(p.trim_start_samples, 0);
+        }
+    }
+    found
+}
+
+/// As many samples as in ffprobe's `skip_samples`, which has them all at the first packet, even if that one is shorter.
+#[test]
+fn sound_before_the_start_is_to_be_cut() {
+    for (media_time, cuts) in [
+        (1024, [1024, 0]),
+        (1500, [1024, 476]),
+        (312, [312, 0]),
+        (0, [0, 0]),
+    ] {
+        let mut data = load_tiny_fixture().to_vec();
+        // The edit list of the sound track is the last one.
+        let list = data.windows(4).rposition(|w| w == b"elst").unwrap();
+        data[list + 16..list + 20].copy_from_slice(&i32::to_be_bytes(media_time));
+        for found in [
+            cuts_of_sound(ForwardOnlyPanickingSource::new(&data)),
+            cuts_of_sound(SeekableMemSource { data: &data }),
+        ] {
+            assert_eq!(found[..2], cuts, "{media_time}");
+            assert!(found[2..].iter().all(|&n| n == 0));
+        }
+    }
+}
+
 #[test]
 fn committed_fixture_forward_only_no_backwards_reads() {
     let data = load_tiny_fixture();
