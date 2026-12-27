@@ -2,3 +2,4 @@
 //! Opus, ported from libopus.
 mod celt;
 mod range;
+mod silk;
