@@ -119,7 +119,11 @@ and can cost extra HTTP traffic. The next seek returns to one cursor.
 At most four finished pictures wait for presentation.
 The main thread feeds SDL in chunks of at most
 50 ms while its queue contains at most 200 ms. The clock counts frames SDL takes
-from the stream, before any extra latency in the hardware.
+from the stream, before any extra latency in the hardware. For picture timing
+only, the player advances between device updates by at most the length of the
+last block consumed. This clock never moves backwards between seeks and stops
+on pause or an empty audio buffer. Audio position and drift measurements still
+use the actual frames taken by SDL.
 
 Exit codes are 0 for success, 1 for invalid arguments, 2 for an input or audio
 device that cannot open, 3 for a playback or read error and 4 for no playable

@@ -265,6 +265,7 @@ impl Device {
             self.generation = s.generation;
         }
         self.output.pause(s.paused)?;
+        s.video.running = false;
         if s.paused {
             self.output.end_dry(&mut s.report);
             return Ok(());
@@ -317,6 +318,7 @@ impl Device {
                 skip.sound = Some((time, skip.elapsed()));
             }
         }
+        s.video.running = self.output.frames > 0;
         Ok(())
     }
 

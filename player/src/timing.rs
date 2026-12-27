@@ -4,8 +4,36 @@ use huitzil_core::Track;
 use std::{collections::VecDeque, time::Instant};
 
 #[derive(Default)]
+struct PictureClock {
+    anchor: Option<Instant>,
+    played: Option<f64>,
+    block: f64,
+    last: f64,
+}
+impl PictureClock {
+    fn sample(&mut self, now: Instant, position: f64, played: f64, running: bool) -> f64 {
+        if let Some(last) = self.played.replace(played)
+            && played != last
+        {
+            self.block = played - last;
+            self.anchor = Some(now);
+        }
+        let elapsed = if running {
+            (now - *self.anchor.get_or_insert(now)).as_secs_f64()
+        } else {
+            self.anchor = None;
+            0.
+        };
+        self.last = self.last.max(position + elapsed.min(self.block));
+        self.last
+    }
+}
+
+#[derive(Default)]
 pub struct Video {
     pub ready: bool,
+    pub running: bool,
+    device: PictureClock,
     pub track: Option<Track>,
     pub queue: Queue,
     pub frames: VecDeque<Frame>,
@@ -26,6 +54,8 @@ impl Video {
         self.shown = false;
         self.last_time = None;
         self.clock = None;
+        self.device = PictureClock::default();
+        self.running = false;
     }
     pub fn finished(&self) -> bool {
         self.track.is_none() || (self.drained && self.frames.is_empty())
@@ -52,10 +82,7 @@ impl State {
         }
     }
 
-    fn due(&mut self, now: Instant, fast: bool) -> bool {
-        if !fast {
-            self.advance(now)
-        }
+    fn due(&self, clock: f64, fast: bool) -> bool {
         let Some(frame) = self.video.frames.front() else {
             return false;
         };
@@ -68,14 +95,21 @@ impl State {
         if !self.audio_finished() && (self.report.first_ms.is_none() || self.requested.is_some()) {
             return false;
         }
-        frame.time <= self.report.position + 0.000_001
+        frame.time <= clock + 0.000_001
     }
 
-    fn record(&mut self, time: f64, now: Instant, session: &Session, fast: bool) -> bool {
+    fn record(
+        &mut self,
+        time: f64,
+        now: Instant,
+        session: &Session,
+        fast: bool,
+        clock: f64,
+    ) -> bool {
         let offset = if fast || self.paused {
             0.
         } else {
-            time - self.report.position
+            time - clock
         };
         let interval = self
             .video
@@ -119,12 +153,27 @@ impl State {
 pub fn next(session: &Session, fast: bool) -> Option<Frame> {
     let mut s = session.state.lock().unwrap();
     let now = Instant::now();
-    while s.due(now, fast) {
+    if !fast {
+        s.advance(now)
+    }
+    let position = s.report.position;
+    let played = s.report.played;
+    let running = s.video.running && !s.paused;
+    let clock = if fast || s.audio_finished() {
+        position
+    } else {
+        s.video.device.sample(now, position, played, running)
+    };
+    while s.due(clock, fast) {
         let frame = s.video.frames.pop_front()?;
         session.changed.notify_all();
-        if s.record(frame.time, now, session, fast) {
+        if s.record(frame.time, now, session, fast, clock) {
             return Some(frame);
         }
     }
     None
 }
+
+#[cfg(test)]
+#[path = "../tests/support/timing.rs"]
+mod tests;
