@@ -16,7 +16,7 @@
 //! # Ok(()) }
 //! ```
 //!
-//! PCM, FLAC and Vorbis are built in, each behind a feature of the same name. For anything else, or to use the decoder
+//! PCM, FLAC, ALAC and Vorbis are built in, each behind a feature of the same name. For anything else, or to use the decoder
 //! of the platform, implement [`Codec`] and [`Decoder`] and hand it to [`Codecs`].
 //!
 //! Samples are 32-bit floats with full scale 1, interleaved in the channel order of WAVE files. That is exact for
@@ -24,7 +24,9 @@
 #![forbid(unsafe_code)]
 use huitzil_core::{Packet, SideDataKind, Track};
 use std::{fmt, sync::Arc};
-#[cfg(feature = "flac")]
+#[cfg(feature = "alac")]
+mod alac;
+#[cfg(any(feature = "flac", feature = "alac"))]
 mod bits;
 #[cfg(feature = "flac")]
 mod flac;
@@ -127,6 +129,8 @@ impl Codecs {
         let codecs = codecs.fall_back(pcm::Pcm);
         #[cfg(feature = "flac")]
         let codecs = codecs.fall_back(flac::Flac);
+        #[cfg(feature = "alac")]
+        let codecs = codecs.fall_back(alac::Alac);
         #[cfg(feature = "vorbis")]
         let codecs = codecs.fall_back(vorbis::Vorbis);
         codecs

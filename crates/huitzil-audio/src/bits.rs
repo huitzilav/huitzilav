@@ -3,8 +3,8 @@
 #[derive(Clone, Copy)]
 pub struct Bits<'a> {
     data: &'a [u8],
-    word: u64,
-    available: u32,
+    pub(crate) word: u64,
+    pub(crate) available: u32,
 }
 impl<'a> Bits<'a> {
     pub fn new(data: &'a [u8]) -> Self {
@@ -18,7 +18,7 @@ impl<'a> Bits<'a> {
     // Only advance past whole bytes that fit. Reloading the partial byte ORs
     // the same bits into the next word.
     #[inline]
-    fn refill(&mut self) {
+    pub(crate) fn refill(&mut self) {
         let fit = (63 - self.available) as usize / 8;
         if let Some(bytes) = self.data.first_chunk() {
             self.word |= u64::from_be_bytes(*bytes) >> self.available;
@@ -54,12 +54,42 @@ impl<'a> Bits<'a> {
         self.available -= n;
         Some(value)
     }
+    #[cfg(feature = "flac")]
     pub fn signed(&mut self, n: u32) -> Option<i64> {
         if n == 0 {
             return Some(0);
         }
         Some(((self.read(n)? << (64 - n)) as i64) >> (64 - n))
     }
+    #[cfg(feature = "alac")]
+    pub fn skip(&mut self, n: usize) -> Option<()> {
+        let avail = self.available as usize;
+        if n <= avail {
+            let bits = n as u32;
+            self.word = if bits == 64 { 0 } else { self.word << bits };
+            self.available -= bits;
+            return Some(());
+        }
+        let rem = n - avail;
+        let bytes = rem / 8;
+        if bytes > self.data.len() {
+            return None;
+        }
+        self.data = &self.data[bytes..];
+        self.word = 0;
+        self.available = 0;
+        self.read((rem % 8) as u32)?;
+        Some(())
+    }
+    #[cfg(feature = "alac")]
+    pub fn byte_align(&mut self) {
+        let rem = self.available % 8;
+        if rem != 0 {
+            self.word <<= rem;
+            self.available -= rem;
+        }
+    }
+    #[cfg(feature = "flac")]
     #[inline]
     pub fn unary(&mut self) -> Option<u32> {
         let mut total = 0u32;
@@ -85,6 +115,7 @@ impl<'a> Bits<'a> {
         }
     }
     /// Fills `out` with Rice codes: zeros up to the next one, then `k` bits, at most 30.
+    #[cfg(feature = "flac")]
     pub fn rice<T>(
         &mut self,
         k: u32,
@@ -116,11 +147,13 @@ impl<'a> Bits<'a> {
         *self = b;
         Some(())
     }
+    #[cfg(feature = "flac")]
     #[cold]
     fn long_rice(mut self, k: u32) -> Option<(u64, Self)> {
         let zeros = self.unary()?;
         Some((u64::from(zeros) << k | self.read(k)?, self))
     }
+    #[cfg(feature = "flac")]
     pub fn footer(&mut self) -> Option<usize> {
         (self.read(self.available % 8)? == 0)
             .then_some(self.data.len() + self.available as usize / 8)
