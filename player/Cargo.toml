@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "huitzil-player"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+huitzil-audio = { path = "../crates/huitzil-audio" }
+huitzil-audio-adapters = { path = "../crates/huitzil-audio-adapters", features = ["aac"] }
+huitzil-container = { path = "../crates/huitzil-container" }
+huitzil-core = { path = "../crates/huitzil-core" }
+huitzil-hls = { path = "../crates/huitzil-hls" }
+huitzil-transport-http = { path = "../crates/huitzil-transport-http", features = ["tls", "http2", "http3"] }
+nix = { version = "0.30", features = ["resource", "term"] }
+sdl3 = "0.24"
+signal-hook = "0.3"
