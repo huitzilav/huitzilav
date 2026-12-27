@@ -47,9 +47,10 @@ The first video track plays through VA-API on hardware supporting its format
 access to its render node. The window needs OpenGL ES 3 and EGL DMA-BUF import
 with modifiers. Use `--no-picture` for audio alone. This needs no working VA
 driver at runtime. If decoding or importing the picture fails, audio continues.
-Some 4K HEVC streams with many entry points per slice trigger
-[cros-codecs issue 108](https://github.com/chromeos/cros-codecs/issues/108).
-After a decode error or panic, the player discards dependent pictures and
+Most 4K HEVC films made with x265 have more entry points per slice than the
+published `cros-codecs` 0.0.6 has room for
+([issue 108](https://github.com/chromeos/cros-codecs/issues/108)). They play
+without a picture. After a decode error or panic, the player discards dependent pictures and
 starts a new decoder at the next key frame. Three consecutive failures without
 a decoded picture stop video. A stream that ends before producing a picture
 after an error also fails. The diagnostic distinguishes an unsupported codec
@@ -58,7 +59,8 @@ from a decoder failure.
 SDL displays the film in a resizable window with the track's pixel aspect ratio.
 The shader handles BT.601, BT.709 and BT.2020, limited or full range. It uses
 a first approximation for HDR10 and HLG on an SDR screen, with 203 cd/m²
-reference white and a soft highlight roll-off. It ignores Dolby Vision metadata.
+reference white and a soft highlight roll-off. It ignores Dolby Vision metadata,
+so films in profile 5 show wrong colours.
 
 Sound drives the clock. With video enabled, leading gaps and forward timestamp
 jumps in sound are filled with silence. The player treats differences of up to

@@ -29,7 +29,8 @@ December 2026:
 
 For tests and tools only: `rcgen` and its helpers (MIT or Apache-2.0) for test certificates, and `libfuzzer-sys` (MIT or Apache-2.0, and NCSA) for the fuzz targets. The
 [comparison on Android](../compare/android/README.md) uses Media3 and OkHttp (Apache-2.0), and the [comparison on a PC](../compare/ffmpeg/README.md) FFmpeg (LGPL-2.1 or later) as finished libraries.
-Neither is part of the engine.
+The [Linux player](../player/README.md) for tests uses SDL (Zlib, through `sdl3`, MIT), `cros-codecs` and `cros-libva` (BSD-3-Clause) with the system's VA-API driver, and `glow` (MIT, Apache-2.0 or Zlib).
+None of them is part of the engine.
 
 ### The licence of fdk-aac-rs
 
