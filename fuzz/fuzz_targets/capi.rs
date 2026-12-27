@@ -74,5 +74,6 @@ fuzz_target!(|input: &[u8]| {
         control.start_hint(),
         control.seeks_first(),
         interrupt,
+        control.decodes_sound(),
     );
 });

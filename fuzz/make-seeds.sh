@@ -76,6 +76,9 @@ head_seed() {
 }
 
 seeds capi additions "$container/mkv/cues.mkv"
+for f in "$repo"/test-media/open/{tone.opus,tone.flac,vorbis.ogg,pcm.wav} "$repo"/crates/huitzil-audio/tests/fixtures/{1-16.mp4,mpa/tones.mkv,alac/*.mkv}; do
+    { printf '\x40\x00\x00\x03\x05\x32\xff\x00'; cat "$f"; } > "$FUZZ_DIR/capi/seeds/sound_$(basename "$f")"
+done
 # This target takes plain files.
 cp "$container"/*.mp4 "$container"/mkv/*.mkv "$FUZZ_DIR/file_source/seeds/"
 seeds mp4 tiny "$container/tiny_h264_aac.mp4"

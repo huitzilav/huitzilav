@@ -28,7 +28,8 @@ const MAX_ERRORS: usize = 8;
 /// - byte 0: bit 0 forward-only, bit 1 size unknown, bit 2 claimed size larger than the data
 ///   (with bit 1: smaller),
 ///   bit 3 occasional `Interrupted`, bit 4 short reads, bit 5 interrupts also during `open`,
-///   bit 6 (HLS) the last part is the reloaded playlist, bit 7 the data repeats [`REPEATS`] times
+///   bit 6 (HLS) the last part is the reloaded playlist, (files through the C interface) sound is decoded,
+///   bit 7 the data repeats [`REPEATS`] times
 ///   (long files take other seek paths, such as the MPEG-TS bisection)
 /// - byte 1: short reads return at most this many bytes plus one
 /// - byte 2: every (n + 2)th read is interrupted
@@ -49,6 +50,11 @@ impl Control {
     }
 
     pub fn has_reload(&self) -> bool {
+        self.flag(6)
+    }
+
+    /// The same bit, for files.
+    pub fn decodes_sound(&self) -> bool {
         self.flag(6)
     }
 
