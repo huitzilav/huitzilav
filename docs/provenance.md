@@ -30,7 +30,11 @@ Neither is part of the engine.
 
 ## Ported code
 
-None so far. The [rules](clean-room.md#ported-decoders) name the decoders that may be translated from other projects. Each one will be listed here with its version, authors and licence.
+The [rules](clean-room.md#ported-decoders) name the decoders that may be translated from other projects.
+
+| Files | From | Version | Authors | Licence |
+|---|---|---|---|---|
+| `crates/huitzil-audio/src/alac/{mod,settings,entropy,prediction,mix}.rs` | `github.com/macosforge/alac` (`codec/ALACDecoder.cpp`, `ALACAudioTypes.h`, `ag_dec.c`, `dp_dec.c`, `matrix_dec.c`) | `c38887c` | Apple Inc. | Apache-2.0 ([LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt)) |
 
 ## Specifications
 

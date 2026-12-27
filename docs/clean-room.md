@@ -28,7 +28,7 @@ may be translated to Rust from code whose licence allows it: BSD, Apache-2.0 or 
 | Format | How it is written |
 |---|---|
 | PCM, FLAC, Vorbis | From the specification alone. Their authors read no decoder for the format, although the reference programs are under a BSD licence |
-| ALAC | To be ported from Apple's reference code (Apache-2.0) |
+| ALAC | Ported from Apple's reference code (Apache-2.0) |
 | MP2, MP3 | To be ported from minimp3 (CC0) |
 | Opus | To be ported from the reference code, which is the binding part of RFC 6716 (BSD-3-Clause) |
 
