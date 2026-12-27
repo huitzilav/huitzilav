@@ -21,6 +21,7 @@ pub struct Output {
     pending: VecDeque<Span>,
     frames: usize,
     dry: Option<Instant>,
+    wall_at: Option<Instant>,
     paused: bool,
     dummy: Option<Dummy>,
 }
@@ -105,6 +106,7 @@ impl Output {
             if let Some(dummy) = &mut self.dummy {
                 dummy.anchor = None;
             }
+            self.wall_at = (!paused && self.frames > 0).then(Instant::now);
             self.paused = paused;
         }
         Ok(())
@@ -117,6 +119,8 @@ impl Output {
         if let Some(dummy) = &mut self.dummy {
             dummy.anchor = None;
         }
+        self.wall_at = None;
+        r.wall = 0.;
         self.frames = 0;
         self.pending.clear();
         #[cfg(test)]
@@ -140,6 +144,11 @@ impl Output {
         let Some(format) = self.format else {
             return Ok(0.);
         };
+        if let Some(previous) = self.wall_at {
+            let now = Instant::now();
+            r.wall += (now - previous).as_secs_f64();
+            self.wall_at = Some(now);
+        }
         let rate = f64::from(format.sample_rate);
         let queued = match &mut self.stream {
             None => 0,
@@ -180,6 +189,7 @@ impl Output {
             if let Some(dummy) = &mut self.dummy {
                 dummy.anchor = None;
             }
+            self.wall_at = None;
             self.dry = Some(Instant::now());
             r.dry_count += 1;
         }
@@ -200,6 +210,10 @@ impl Output {
     ) -> Result<()> {
         if let Some(stream) = &self.stream {
             stream.put_data_f32(samples).map_err(|_| Read)?;
+            let now = *self.wall_at.get_or_insert_with(Instant::now);
+            if let Some(dummy) = &mut self.dummy {
+                dummy.anchor.get_or_insert((now, r.played));
+            }
             #[cfg(test)]
             if r.submitted.is_none() {
                 r.submitted = Some(samples[0]);

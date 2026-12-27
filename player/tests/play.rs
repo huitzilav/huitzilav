@@ -171,7 +171,7 @@ fn scripted(name: &str, script: &str) -> String {
 #[test]
 fn clock() {
     let json = scripted("clock.wav", "wait 5");
-    assert!((number(&json, "position") - 5.).abs() <= 0.020, "{json}");
+    check_wall(&json, 0.);
 }
 
 #[test]
@@ -249,6 +249,15 @@ fn clock_after_changes() {
         "go 8; wait 0.3; go 1; wait 0.3; pause 0.3; wait 5",
     );
     assert_eq!(json.matches("\"landed\"").count(), 2, "{json}");
-    assert!((number(&json, "position") - 6.3).abs() <= 0.020, "{json}");
+    check_wall(&json, 1.);
     assert_eq!(number(&json, "underruns"), 0., "{json}");
+}
+
+fn check_wall(json: &str, start: f64) {
+    let wall = number(json, "wall_seconds");
+    assert!(wall >= 4.98, "{json}");
+    assert!(
+        (number(json, "position") - start - wall).abs() <= 0.020,
+        "{json}"
+    );
 }

@@ -13,6 +13,7 @@ pub struct Report {
     pub rate: u32,
     pub channels: u16,
     pub first_ms: Option<f64>,
+    pub wall: f64,
     pub played: f64,
     pub position: f64,
     pub dry_count: u64,
@@ -40,7 +41,7 @@ impl Report {
         format!(
             concat!(
                 r#"{{"codec":"{}","rate":{},"channels":{},"first_sound_ms":{},"#,
-                r#""played_seconds":{:.6},"position":{:.6},"underruns":{},"underrun_seconds":{:.6},"#,
+                r#""wall_seconds":{:.6},"played_seconds":{:.6},"position":{:.6},"underruns":{},"underrun_seconds":{:.6},"#,
                 r#""jumps":{},"damaged_packets":{},"skips":[{}],"queue_bytes":{},"queue_seconds":{:.6},"#,
                 r#""cpu_seconds":{:.6},"peak_kib":{}}}"#
             ),
@@ -48,6 +49,7 @@ impl Report {
             self.rate,
             self.channels,
             first,
+            self.wall,
             self.played,
             self.position,
             self.dry_count,
