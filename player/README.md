@@ -107,7 +107,7 @@ On playback failure some fields may still be zero or empty.
 | `damaged_pictures` | Video decode failures, including caught decoder panics. Packets skipped until the next key frame do not count |
 | `pictures_shown` | Pictures presented, including simulated presentations in hidden mode |
 | `pictures_dropped` | Pictures more than one frame behind the clock skipped because a newer picture was already due |
-| `pictures_late` | Presented pictures more than 1 ms behind the clock |
+| `pictures_late` | Presented pictures more than half a frame behind the clock |
 | `longest_gap_ms` | Longest wall-time gap between presentations within one seek generation, including pauses |
 | `offset_ms` | Picture timestamp minus clock at presentation, in milliseconds. `median`, `p95` and `worst` rank by absolute offset and retain the sign. Fast mode has zero offset |
 | `queue_bytes`, `queue_seconds` | High-water marks for queued packet bytes (including 256 bytes per packet for overhead) and buffered seconds on the fuller track |

@@ -137,7 +137,7 @@ impl State {
             .first_ms
             .get_or_insert_with(|| session.start.elapsed().as_secs_f64() * 1000.);
         stats.offsets.push(offset * 1000.);
-        if offset < -0.001 {
+        if offset < -interval / 2. {
             stats.late += 1
         }
         if let Some(prev) = stats.last.replace(now) {

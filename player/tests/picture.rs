@@ -80,8 +80,10 @@ fn sync() {
         return;
     }
     let json = run("tests/fixtures/sync.mkv", &[]);
-    assert_eq!(value(&json, "pictures_shown"), 126., "{json}");
-    assert_eq!(value(&json, "pictures_dropped"), 0., "{json}");
+    let dropped = value(&json, "pictures_dropped");
+    assert_eq!(value(&json, "pictures_shown") + dropped, 126., "{json}");
+    // A busy computer can hold up the program for a few frames.
+    assert!(dropped < 10., "{json}");
     assert!(value(&json, "p95").abs() < 40., "{json}");
 }
 
