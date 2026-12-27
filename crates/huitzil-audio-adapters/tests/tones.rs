@@ -36,7 +36,10 @@ fn codecs() -> Codecs {
     Codecs::empty().fall_back(Ruaac).fall_back(OpusPure)
 }
 fn decode(track: &Track, packets: &[Packet]) -> (AudioFormat, Vec<f32>) {
-    let mut decoder = codecs().open(track).unwrap();
+    decode_with(&codecs(), track, packets)
+}
+fn decode_with(codecs: &Codecs, track: &Track, packets: &[Packet]) -> (AudioFormat, Vec<f32>) {
+    let mut decoder = codecs.open(track).unwrap();
     let (mut out, mut all) = (vec![], vec![]);
     for packet in packets {
         decoder.decode(packet, &mut out).unwrap();
@@ -111,6 +114,23 @@ fn every_channel_in_its_place() {
                 );
             }
         }
+    }
+}
+
+/// The decoder that comes with the engine, from the same files.
+#[test]
+fn built_in_opus_agrees() {
+    for (name, data, ..) in files! {
+        "opus-1.mkv" 1 0 0, "opus-2.mp4" 2 0 0, "opus-3.mkv" 3 0 0, "opus-4.mp4" 4 0 0, "opus-5.mkv" 5 0 0,
+        "opus-6.mkv" 6 0 0, "opus-6.mp4" 6 0 0, "opus-7.mkv" 7 0 0, "opus-8.mkv" 8 0 0,
+    } {
+        let (track, packets) = read(data);
+        let (format, samples) = decode_with(&Codecs::builtin(), &track, &packets);
+        let (expected_format, expected) = decode(&track, &packets);
+        assert_eq!(format, expected_format, "{name}");
+        assert_eq!(samples.len(), expected.len(), "{name}");
+        let differences = samples.iter().zip(&expected).map(|(a, b)| (a - b).abs());
+        assert!(differences.fold(0.0, f32::max) < 1e-5, "{name}");
     }
 }
 

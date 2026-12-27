@@ -18,4 +18,5 @@ aac = ["dep:ruaac"]
 opus = ["dep:opus-pure"]
 
 [dev-dependencies]
+huitzil-audio = { path = "../huitzil-audio" }
 huitzil-container = { path = "../huitzil-container" }
