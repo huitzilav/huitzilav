@@ -293,3 +293,56 @@ fn ignores_proxy_environment() {
     );
     server.join().unwrap();
 }
+
+#[test]
+fn decode_wav() {
+    let output = std::env::temp_dir().join(format!("decoded-{}.wav", std::process::id()));
+    let input = "../huitzil-audio/tests/fixtures/6-24.flac";
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_huitzil-probe"))
+            .args([
+                "--decode",
+                output.to_str().unwrap(),
+                "--seek",
+                "0.01",
+                "--duration",
+                "0.005",
+                input,
+            ])
+            .output()
+            .unwrap()
+    };
+    let r = run();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let wav = fs::read(&output).unwrap();
+    assert_eq!(wav.len(), 80 + 240 * 6 * 4);
+    assert_eq!(&wav[40..44], &63u32.to_le_bytes());
+    assert_eq!(&wav[68..72], &240u32.to_le_bytes());
+    assert!(!run().status.success());
+    assert_eq!(fs::read(&output).unwrap(), wav);
+    fs::remove_file(output).unwrap();
+}
+
+#[test]
+fn damaged_audio() {
+    let dir = std::env::temp_dir().join(format!("damaged-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let input = dir.join("bad.mp4");
+    let output = dir.join("out.wav");
+    let mut data = fs::read("../huitzil-audio/tests/fixtures/1-16.mp4").unwrap();
+    data[277] ^= 1; // first frame CRC
+    fs::write(&input, data).unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_huitzil-probe"))
+        .args(["--track", "1", "--decode"])
+        .arg(&output)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("1 damaged"));
+    let wav = fs::read(output).unwrap();
+    assert_eq!(wav.len(), 80 + 1680 * 4);
+    assert!(wav[80..80 + 384 * 4].iter().all(|&v| v == 0));
+    assert!(wav[80 + 384 * 4..].iter().any(|&v| v != 0));
+    fs::remove_dir_all(dir).unwrap();
+}

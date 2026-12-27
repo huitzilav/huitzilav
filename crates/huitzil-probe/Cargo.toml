@@ -7,6 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+huitzil-audio = { path = "../huitzil-audio" }
 huitzil-core = { path = "../huitzil-core" }
 huitzil-container = { path = "../huitzil-container" }
 huitzil-transport-http = { path = "../huitzil-transport-http" }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
+mod decode;
 mod input;
 mod output;
 use huitzil_container::{SeekOutcome, Timeline, any::AnyDemuxer};
@@ -24,9 +25,11 @@ const HELP: &str = "huitzil-probe [options] <file-or-url>
   --format mp4|mkv|ts|hls|rawaudio|flac|ogg|wav|avi|srt|webvtt|ass|sup  Override detection
   --text-code-page N  SRT fallback Windows code page (default 1252)
   --packets [N]            List up to N packets (default all)
-  --duration SECONDS       Limit packet listing by media time
+  --decode FILE            Write a new 32-bit float WAV file (first audio track)
+  --track ID               Select an audio track by id for --decode
+  --duration SECONDS       Limit packet listing or decoded audio
   --exact-duration         Scan seekable raw audio for exact duration
-  --seek SECONDS           Seek before listing
+  --seek SECONDS           Seek before listing or decoding
   --reopen-url TEMPLATE    Follow forward-only seeks (except HLS) with HTTP
                            {us} microseconds, {ms} whole milliseconds,
                            {s} seconds, {ticks} 100 ns ticks
@@ -49,6 +52,8 @@ struct Options {
     format: Option<String>,
     text_code_page: Option<u32>,
     packets: Option<usize>,
+    decode: Option<String>,
+    track: Option<u32>,
     duration: Option<i64>,
     exact_duration: bool,
     seek: Option<i64>,
@@ -193,6 +198,8 @@ fn run() -> Result<()> {
                 }
                 o.format = Some(f)
             }
+            "--decode" => o.decode = Some(args.next().filter(|p| p != "-").ok_or(USAGE)?),
+            "--track" => o.track = Some(args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?),
             "--packets" => {
                 o.packets = Some(
                     if args
@@ -217,7 +224,10 @@ fn run() -> Result<()> {
             _ => return Err(USAGE),
         }
     }
-    if o.input.is_empty() || o.duration.is_some() && o.packets.is_none() {
+    if o.input.is_empty()
+        || o.decode.is_none() && (o.track.is_some() || o.duration.is_some() && o.packets.is_none())
+        || o.decode.is_some() && o.packets.is_some()
+    {
         return Err(USAGE);
     }
     probe(&o)
@@ -397,7 +407,7 @@ fn probe(o: &Options) -> Result<()> {
     use huitzil_core::{AudioProfile, CodecId};
     let mut pending = std::collections::BTreeMap::new();
     let mut profiles = std::collections::BTreeMap::new();
-    if !o.no_refine {
+    if !o.no_refine && o.decode.is_none() {
         for t in d.tracks() {
             let codec = t.codec.codec;
             let limit = match (codec, t.codec.audio.and_then(|a| a.profile)) {
@@ -546,7 +556,13 @@ fn probe(o: &Options) -> Result<()> {
         line.pop();
         print!("{line}");
     }
-    let result = if let Some(n) = o.packets {
+    let result = if let Some(path) = &o.decode {
+        if skip_packets {
+            Err((3, "seek needs a new input"))
+        } else {
+            decode::write(&mut *d, o, path)
+        }
+    } else if let Some(n) = o.packets {
         if o.json {
             print!(",\"packets\":[")
         }
