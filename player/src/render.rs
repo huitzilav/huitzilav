@@ -204,7 +204,7 @@ fn fit(ratio: f64, width: u32, height: u32) -> (u32, u32) {
 }
 
 impl Renderer {
-    pub fn new(video: &VideoSubsystem, params: VideoParams) -> Result<Self> {
+    pub fn new(video: &VideoSubsystem, params: VideoParams, subtitles: bool) -> Result<Self> {
         let screen = video
             .get_primary_display()
             .and_then(|d| d.get_usable_bounds())
@@ -238,6 +238,10 @@ impl Renderer {
         };
         let egl = Egl::load(video)?;
         let program = program(&gl, include_str!("picture.frag"))?;
+        let mut overlay = overlay::Overlay::default();
+        if subtitles {
+            overlay.prepare(&gl, program)?;
+        }
         Ok(Self {
             gl,
             egl,
@@ -249,7 +253,7 @@ impl Renderer {
             window,
             params,
             fullscreen: false,
-            overlay: Default::default(),
+            overlay,
         })
     }
 

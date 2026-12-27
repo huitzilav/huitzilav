@@ -26,6 +26,30 @@ impl Overlay {
         self.size = (0, 0);
     }
 
+    pub fn prepare(&mut self, gl: &Context, picture: NativeProgram) -> Result<()> {
+        if self.fonts.get().is_some() {
+            return Ok(());
+        }
+        if self.fonts.get_or_init(Fonts::new).is_none() {
+            eprintln!("No subtitle font found. Continuing without text.");
+            return Ok(());
+        }
+        // SAFETY: the renderer owns both programs in the current GLES context.
+        unsafe {
+            let program = super::program(gl, FRAGMENT)?;
+            let texture = gl.create_texture().map_err(|_| Open)?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::LINEAR as i32,
+            );
+            self.texture = Some((program, texture));
+            gl.use_program(Some(picture));
+        }
+        Ok(())
+    }
+
     pub fn draw(
         &mut self,
         gl: &Context,
@@ -38,13 +62,7 @@ impl Overlay {
         if self.text.is_empty() {
             return Ok(());
         }
-        self.fonts.get_or_init(|| {
-            let fonts = Fonts::new();
-            if fonts.is_none() {
-                eprintln!("No subtitle font found. Continuing without text.")
-            }
-            fonts
-        });
+        self.prepare(gl, picture)?;
         let Some(Some(fonts)) = self.fonts.get_mut() else {
             return Ok(());
         };
@@ -52,17 +70,6 @@ impl Overlay {
         // exactly four bytes per pixel and lives through the upload.
         unsafe {
             gl.active_texture(glow::TEXTURE0);
-            if self.texture.is_none() {
-                let program = super::program(gl, FRAGMENT)?;
-                let texture = gl.create_texture().map_err(|_| Open)?;
-                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                gl.tex_parameter_i32(
-                    glow::TEXTURE_2D,
-                    glow::TEXTURE_MIN_FILTER,
-                    glow::LINEAR as i32,
-                );
-                self.texture = Some((program, texture));
-            }
             let (program, texture) = self.texture.unwrap();
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             if self.size != (w, h) {

@@ -68,7 +68,11 @@ impl Window {
         let video = sdl.video().map_err(|_| Failure::Open)?;
         self.events = Some(sdl.event_pump().map_err(|_| Failure::Open)?);
         if !o.hidden {
-            self.renderer = Some(Renderer::new(&video, params.ok_or(Failure::Open)?)?)
+            self.renderer = Some(Renderer::new(
+                &video,
+                params.ok_or(Failure::Open)?,
+                o.subtitle.is_some(),
+            )?)
         }
         self.video = Some(video);
         let mut s = session.state.lock().unwrap();
