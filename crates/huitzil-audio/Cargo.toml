@@ -16,6 +16,8 @@ pcm = []
 flac = []
 alac = []
 mp3 = []
+# Being written, does nothing yet.
+opus = []
 vorbis = []
 
 [dev-dependencies]

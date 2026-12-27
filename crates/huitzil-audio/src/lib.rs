@@ -32,6 +32,9 @@ mod bits;
 mod flac;
 #[cfg(feature = "mp3")]
 mod mpa;
+#[cfg(feature = "opus")]
+#[allow(dead_code)]
+mod opus;
 #[cfg(feature = "pcm")]
 mod pcm;
 #[cfg(test)]
