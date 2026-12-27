@@ -94,3 +94,19 @@ cargo clippy --all-targets -- -D warnings
 cargo nextest run
 cargo deny --config ../deny.toml check
 ```
+
+## Picture comparisons
+
+`--hidden --fast --pictures FILE` creates a new text file. Each line has the
+picture time in seconds and a 64-bit FNV-1a checksum in hexadecimal, in display
+order. The checksum covers the visible Y rows followed by interleaved UV rows
+in NV12 for 8 bits or P010LE for 10 bits. It excludes pitch padding. Only this
+comparison mode reads decoded pixels back from the driver.
+
+The short comparison fixtures use FFmpeg's `testsrc2=s=160x96:r=12:d=1`,
+a six-frame GOP and bitexact flags. The encoders are libx264, libx265 (8-bit
+and 10-bit) and libvpx-vp9. To make each reference, decode the stored clip
+with `ffmpeg -i INPUT -pix_fmt nv12 -f rawvideo -` (use `p010le` for Main 10)
+and hash each 23,040-byte or 46,080-byte frame separately. The sync clip
+uses 5.25 seconds of blue at 1920×1080 and 24 fps with a 48 kHz sine wave,
+encoded as H.264 and FLAC.

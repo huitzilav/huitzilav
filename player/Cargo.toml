@@ -9,6 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
+cros-codecs = { version = "0.0.6", features = ["vaapi"] }
 huitzil-audio = { path = "../crates/huitzil-audio" }
 huitzil-audio-adapters = { path = "../crates/huitzil-audio-adapters", features = ["aac"] }
 huitzil-container = { path = "../crates/huitzil-container" }

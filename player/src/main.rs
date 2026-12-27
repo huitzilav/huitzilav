@@ -7,6 +7,7 @@ mod output;
 mod playback;
 mod reader;
 mod report;
+mod video;
 
 use huitzil_core::CodecId;
 use huitzil_transport_http::Interrupter;
@@ -35,6 +36,7 @@ struct Options {
     track: Option<u32>,
     hidden: bool,
     fast: bool,
+    pictures: Option<String>,
     report: bool,
     script: Option<Vec<controls::Action>>,
 }
@@ -50,6 +52,7 @@ fn options() -> Result<Options> {
             "--play" => o.script = Some(controls::parse(&args.next().ok_or(Usage)??)?),
             "--hidden" => o.hidden = true,
             "--fast" => o.fast = true,
+            "--pictures" => o.pictures = Some(args.next().ok_or(Usage)??),
             "--report" => o.report = true,
             "--track" => o.track = Some(args.next().ok_or(Usage)??.parse().map_err(|_| Usage)?),
             "-H" => {
@@ -64,7 +67,10 @@ fn options() -> Result<Options> {
             _ => return Err(Usage),
         }
     }
-    if o.input.is_empty() || (o.fast && (!o.hidden || o.script.is_some())) {
+    if (o.pictures.is_some() && !o.fast)
+        || o.input.is_empty()
+        || (o.fast && (!o.hidden || o.script.is_some()))
+    {
         return Err(Usage);
     }
     Ok(o)
@@ -144,7 +150,13 @@ fn play(o: &Options) -> Result<Report> {
 }
 
 fn main() -> ExitCode {
-    let failure = match options().and_then(|o| play(&o)) {
+    let failure = match options().and_then(|o| {
+        if let Some(path) = &o.pictures {
+            video::guarded(|| video::dump(&o, path))
+        } else {
+            play(&o).map(|_| ())
+        }
+    }) {
         Ok(_) => return ExitCode::SUCCESS,
         Err(e) => e,
     };
