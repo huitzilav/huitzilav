@@ -152,6 +152,31 @@ cargo nextest run
 cargo deny --config ../deny.toml check
 ```
 
+## Playback over slowed lines
+
+`lines.py` plays films from a real nginx over the kernel's own TCP with a set delay and speed, and checks
+the player's numbers. It uses [testing/servers](../testing/servers/README.md), which lists what has to be
+installed and the folders `WWW`, `WORK` and `CERT`. It also needs `ffmpeg` with `libx264`, `ffprobe` and VA-API.
+
+```sh
+cargo build --release
+./lines.py make    # two films of one minute, 1080p with 7 Mbit/s, about 110 MB in $WWW
+./lines.py play    # about 40 s
+```
+
+Each film plays, skips to two places, skips on twice at once, and plays again, on three lines:
+
+| Line | Round trip | Speed |
+| --- | --- | --- |
+| `near` | 10 ms | 100 Mbit/s |
+| `far` | 120 ms | 100 Mbit/s |
+| `tight` | 50 ms | twice what the film needs |
+
+A run fails if the sound runs dry, a picture takes too long after the start or a skip, no new picture comes for
+250 ms, sound and picture drift apart, or anything is damaged or missing. The exit code is then 1. Other films in
+`$WWW`, lines, speeds and scripts can be given: `./lines.py play --help`. On a line slower than the film every run has to
+fail, which shows that the checks work: `./lines.py play --lines tight --rate 6`.
+
 ## Picture comparisons
 
 `--hidden --fast --pictures FILE` creates a new text file. Each line has the
