@@ -645,10 +645,17 @@ fn reuse_after_readahead() {
     let client = HttpClient::new(&Default::default()).unwrap();
     let mut cfg = HttpConfig::new(s.url());
     cfg.own_connections = true;
-    // Hold exactly one extra cell after all three opening answers.
-    cfg.stream_buffer = 704 << 10;
+    // The opening answers fill the buffer. Reading one cell makes room for the next one, which is asked for
+    // after a pause (`REST`). Without a read that would depend on how fast the opening went.
+    cfg.stream_buffer = 640 << 10;
     let r = SharedReader::new(&client, cfg.clone());
     r.open().unwrap();
+    let mut cell = vec![0; 64 << 10];
+    let (most, rest) = cell.split_at_mut((64 << 10) - 16);
+    wait_for_cache(|| r.stats().bytes_received == (896 << 10) + 1);
+    assert_eq!(r.read_at(0, most), Ok(most.len()));
+    thread::sleep(Duration::from_millis(250));
+    assert_eq!(r.read_at(most.len() as u64, rest), Ok(16));
     wait_for_cache(|| r.stats().bytes_received == (896 << 10) + 1 + b.gate_prefix as u64);
     finish(r);
     gate.store(true, Ordering::Release);
