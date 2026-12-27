@@ -2,6 +2,7 @@
 //! ISOBMFF (MP4 and fragmented MP4) demuxer with sample table support and seeking.
 
 pub mod boxes;
+mod first;
 mod fragment_seek;
 mod moov_walk;
 mod packed_runs;
@@ -1092,6 +1093,7 @@ pub struct Mp4Demuxer<S, A> {
     /// File offset where fragment (`moof`/`sidx`) scanning starts (right after `moov` if
     /// `moov` is at the start, or 0 if `moov` was at the end).
     first_fragment_offset: u64,
+    first_times: Option<crate::FirstTimes>,
     /// Cached `sidx` box if found.
     sidx_checked: bool,
     sidx: Option<SidxBox>,
@@ -1201,6 +1203,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             last_good_seq: None,
             stbl_done: !any_stbl_samples,
             first_fragment_offset,
+            first_times: None,
             sidx_checked: false,
             sidx: None,
             mfra_checked: false,
@@ -1221,6 +1224,9 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
 
         demuxer.predict_seek();
         demuxer.emit_post_open_hints(has_mvex || !any_stbl_samples, opened.seen_sidx);
+        if !demuxer.reader.seekable() {
+            demuxer.first_times()?;
+        }
         Ok(demuxer)
     }
 

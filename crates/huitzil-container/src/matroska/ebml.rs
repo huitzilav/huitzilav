@@ -397,6 +397,14 @@ impl<S: ByteSource> StreamReader<S> {
         self.source.size()
     }
 
+    pub(super) fn head(&mut self, end: u64) -> crate::first_times::Head<'_, S> {
+        crate::first_times::Head {
+            source: &mut self.source,
+            offset: self.buf_offset,
+            bytes: &self.buf[..self.buf_len],
+            end,
+        }
+    }
     pub(crate) fn seekable(&self) -> bool {
         self.source.seekable()
     }

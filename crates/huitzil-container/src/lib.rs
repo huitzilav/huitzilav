@@ -166,6 +166,8 @@ pub use detect::{detect_format, id3_end};
     feature = "isobmff"
 ))]
 pub mod any;
+mod first_times;
+pub use first_times::FirstTimes;
 #[cfg(feature = "ass")]
 pub mod ass {
     pub use crate::subtitles::{

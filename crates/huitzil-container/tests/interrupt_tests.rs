@@ -681,3 +681,44 @@ fn mkv_interrupt_in_addition() {
         b"align:end line:1\nfirst\n"
     );
 }
+
+#[test]
+fn first_times_preserve_position() {
+    use huitzil_container::any::AnyDemuxer;
+    for (format, bytes) in [
+        (
+            "mkv",
+            std::fs::read(fixture_path("mkv/mkv_live_no_cues.mkv")).unwrap(),
+        ),
+        (
+            "mp4",
+            std::fs::read(fixture_path("tiny_h264_aac.mp4")).unwrap(),
+        ),
+        ("mp4", fmp4_fixture_bytes()),
+    ] {
+        let data = Arc::new(bytes);
+        let open = || {
+            AnyDemuxer::open(
+                format,
+                InterruptOnceSource::new(data.clone()).0,
+                HeapAllocator,
+                Limits::default(),
+            )
+            .unwrap()
+        };
+        let mut reference = open();
+        let mut d = open();
+        let times = d.first_times().unwrap();
+        assert_eq!(times.starts.len(), d.tracks().len());
+        assert!(times.zero_us.is_some(), "{format}");
+        assert_eq!(reference.read_packet().unwrap(), d.read_packet().unwrap());
+        let mut after = open();
+        after.seek(500_000).unwrap();
+        reference.seek(500_000).unwrap();
+        assert_eq!(times, after.first_times().unwrap());
+        assert_eq!(
+            reference.read_packet().unwrap(),
+            after.read_packet().unwrap()
+        );
+    }
+}

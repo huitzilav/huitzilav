@@ -7,6 +7,7 @@
 mod cues;
 mod duration;
 mod ebml;
+mod first;
 mod opening;
 mod seek;
 mod tracks;
@@ -164,6 +165,7 @@ pub struct MkvDemuxer<S, A> {
     segment_data_offset: u64,
     segment_end: Option<u64>,
     first_cluster_offset: u64,
+    first_times: Option<crate::FirstTimes>,
     tracks: Vec<Track>,
     pending_keyframes: crate::video_stream::PendingKeyframes,
     track_states: HashMap<u32, TrackState>,
@@ -293,6 +295,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             segment_data_offset,
             segment_end,
             first_cluster_offset: first_cluster_pos,
+            first_times: None,
             pending_keyframes: crate::video_stream::PendingKeyframes::new(&tracks),
             tracks,
             track_states,
@@ -322,6 +325,9 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             });
         }
 
+        if !demuxer.reader.seekable() {
+            demuxer.first_times()?;
+        }
         Ok(demuxer)
     }
 

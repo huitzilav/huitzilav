@@ -142,6 +142,17 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
+    /// First packet times in track ticks and the audio/video origin in microseconds.
+    pub fn first_times(&mut self) -> Result<crate::FirstTimes, Error> {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => Ok(d.first_times()?),
+            #[cfg(feature = "isobmff")]
+            Self::Mp4(d) => Ok(d.first_times()?),
+            _ => Err(Error::Unsupported("first times".into())),
+        }
+    }
     /// Embedded files in source order, without loading their decoded payloads.
     pub fn attachments(&self) -> &[huitzil_core::Attachment] {
         #[allow(unreachable_patterns)]
