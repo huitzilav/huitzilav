@@ -18,6 +18,24 @@ impl Header {
     pub fn format(self) -> AudioFormat {
         AudioFormat::new(self.rate as u32, self.channels as u16)
     }
+    // When skipping a prefix, prefer a header confirmed by the next boundary.
+    // A single complete frame may also have padding or a tag after it.
+    pub fn first(data: &[u8]) -> Option<(Self, &[u8])> {
+        let mut fallback = None;
+        for (i, _) in data.iter().enumerate().filter(|&(_, &byte)| byte == 255) {
+            let rest = &data[i..];
+            if let Some(h) = Self::parse(rest) {
+                if h.kbps == 0 && fallback.is_some() {
+                    continue;
+                }
+                if i == 0 || rest.len() == h.len || Self::parse(&rest[h.len..]).is_some() {
+                    return Some((h, rest));
+                }
+                fallback.get_or_insert((h, rest));
+            }
+        }
+        fallback
+    }
     pub fn parse(data: &[u8]) -> Option<Self> {
         let &[sync, flags, code, mode] = data.first_chunk()?;
         let version = flags >> 3 & 3;

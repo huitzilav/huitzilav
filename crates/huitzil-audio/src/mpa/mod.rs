@@ -46,48 +46,44 @@ impl Decoder for Frames {
     }
 }
 impl Frames {
-    fn packet(&mut self, mut data: &[u8], out: &mut Vec<f32>) -> Result<AudioFormat, Error> {
-        let mut format = None;
-        let mut scanning = false;
-        while !data.is_empty() {
-            let Some(h) = Header::parse(data) else {
-                if format.is_some() {
-                    return Err(Error::Damaged);
-                }
-                scanning = true;
-                data = &data[1..];
-                continue;
-            };
-            // Inside a prefix, a sync word alone can be accidental. Check where
-            // the next frame should begin before touching the decoder history.
-            if scanning && h.len < data.len() && Header::parse(&data[h.len..]).is_none() {
-                data = &data[1..];
-                continue;
-            }
-            scanning = false;
-            if format.is_some_and(|f| f != h.format()) {
-                return Err(Error::Damaged);
-            }
-            if self.previous != Some((h.format(), h.layer)) {
-                self.reset();
-                self.previous = Some((h.format(), h.layer))
-            }
+    fn packet(&mut self, data: &[u8], out: &mut Vec<f32>) -> Result<AudioFormat, Error> {
+        let (mut h, mut data) = Header::first(data).ok_or(Error::Damaged)?;
+        let stream = (h.format(), h.layer);
+        if self.previous != Some(stream) {
+            self.reset();
+            self.previous = Some(stream);
+        }
+        loop {
             let len = h.samples * h.channels;
             out.try_reserve(len).map_err(|_| Error::Allocation)?;
             let offset = out.len();
             out.resize(offset + len, 0.);
             let payload = &data[h.start..h.len];
-            if h.layer == 3 {
+            let decoded = if h.layer == 3 {
                 self.layer3
                     .decode(h, payload, &mut self.filter, &mut out[offset..])
             } else {
                 layer12::decode(h, payload, &mut self.filter, &mut out[offset..])
+            };
+            if decoded.is_none() {
+                out.truncate(offset);
+                self.reset();
+                break;
             }
-            .ok_or(Error::Damaged)?;
-            format = Some(h.format());
             data = &data[h.len..];
+            let Some(next) = Header::parse(data) else {
+                break;
+            };
+            if (next.format(), next.layer) != stream {
+                break;
+            }
+            h = next;
         }
-        format.ok_or(Error::Damaged)
+        if out.is_empty() {
+            Err(Error::Damaged)
+        } else {
+            Ok(stream.0)
+        }
     }
 }
 // A frame bounds every read. Keep an eight-byte lookahead for Huffman codes.

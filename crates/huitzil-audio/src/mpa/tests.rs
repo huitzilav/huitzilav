@@ -110,13 +110,7 @@ fn framing() {
         decoder.decode(mono, &mut out),
         Ok(AudioFormat::new(24000, 1))
     );
-    for bad in [
-        &data[..3],
-        &data[..80],
-        &data[..data.len() - 1],
-        &[255, 251, 252, 0],
-        &[],
-    ] {
+    for bad in [&data[..3], &data[..80], &[255, 251, 252, 0], &[]] {
         assert_eq!(decoder.decode(bad, &mut out), Err(Error::Damaged));
         assert!(out.is_empty());
     }
@@ -212,4 +206,38 @@ fn damaged_container_audio() {
         data.extend_from_slice(&mkv[start..start + 384]);
     }
     recovery(&data);
+}
+
+#[test]
+fn trailing_bytes() {
+    let frames = packets(include_bytes!("../../tests/fixtures/mpa/joint.mp3"));
+    let mut expected = vec![];
+    let mut decoder = Frames::default();
+    let format = decoder.decode(frames[0], &mut expected).unwrap();
+    let mut broken = frames[1].to_vec();
+    broken[4..36].fill(255);
+    let mut out = vec![];
+    for tail in [
+        &b"TAG..."[..],
+        &[0; 8],
+        &frames[1][..20],
+        &broken,
+        include_bytes!("../../tests/fixtures/mpa/noise.mp2"),
+    ] {
+        decoder.reset();
+        let packet = [frames[0], tail].concat();
+        decoder
+            .decode(&[&b"junk"[..], &packet].concat(), &mut out)
+            .unwrap();
+        assert_eq!(out, expected);
+        decoder.reset();
+        assert_eq!(decoder.decode(&packet, &mut out), Ok(format));
+        assert_eq!(out, expected);
+    }
+    decoder.reset();
+    decoder
+        .decode(&[frames[0], &broken].concat(), &mut out)
+        .unwrap();
+    decoder.decode(frames[1], &mut out).unwrap();
+    assert!(out.iter().all(|&v| v == 0.));
 }
