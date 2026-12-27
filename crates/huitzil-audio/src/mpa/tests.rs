@@ -241,3 +241,18 @@ fn trailing_bytes() {
     decoder.decode(frames[1], &mut out).unwrap();
     assert!(out.iter().all(|&v| v == 0.));
 }
+
+#[test]
+fn packet_limit() {
+    let frames = packets(include_bytes!("../../tests/fixtures/mpa/tones.mp2"));
+    let mut decoder = Frames::default();
+    let mut packet = frames[0].to_vec();
+    packet.resize(65_536, 0);
+    let mut out = vec![];
+    decoder.decode(&packet, &mut out).unwrap();
+    assert_eq!(out.len(), 2304);
+    packet.push(0);
+    assert_eq!(decoder.decode(&packet, &mut out), Err(Error::Damaged));
+    assert!(out.is_empty());
+    decoder.decode(frames[0], &mut out).unwrap();
+}

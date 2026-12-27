@@ -24,6 +24,8 @@ impl Codec for Mpeg {
         Ok(Box::<Frames>::default())
     }
 }
+// AUD-D46. Bound the header search and the number of frames in one packet.
+const MAX_PACKET_BYTES: usize = 65_536;
 type Bands = [[f32; 576]; 2];
 #[derive(Default)]
 struct Frames {
@@ -47,6 +49,9 @@ impl Decoder for Frames {
 }
 impl Frames {
     fn packet(&mut self, data: &[u8], out: &mut Vec<f32>) -> Result<AudioFormat, Error> {
+        if data.len() > MAX_PACKET_BYTES {
+            return Err(Error::Damaged);
+        }
         let (mut h, mut data) = Header::first(data).ok_or(Error::Damaged)?;
         let stream = (h.format(), h.layer);
         if self.previous != Some(stream) {
