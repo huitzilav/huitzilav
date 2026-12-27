@@ -25,7 +25,7 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-pub use surface::Picture;
+pub use surface::{Picture, Storage};
 
 pub struct Frame {
     pub time: f64,

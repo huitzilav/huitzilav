@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod controls;
 mod input;
 mod output;
 mod playback;
 mod reader;
+mod render;
 mod report;
 mod timing;
 mod video;
+mod window;
 
 use huitzil_core::CodecId;
 use huitzil_transport_http::Interrupter;
@@ -84,6 +86,8 @@ struct State {
     opened: bool,
     video: timing::Video,
     audio_done: bool,
+    decoded: bool,
+    pcm: std::collections::VecDeque<(huitzil_audio::AudioFormat, f64, Vec<f32>)>,
     queue: Queue,
     tracks: Vec<huitzil_core::Track>,
     paused: bool,
@@ -124,6 +128,8 @@ fn play(o: &Options) -> Result<Report> {
         interrupt: Interrupter::new(),
     };
     let mut controls = controls::Controls::new(o)?;
+    let mut device = output::Device::default();
+    let mut window = window::Window::default();
     std::thread::scope(|scope| {
         let read = scope.spawn(|| {
             if let Err(e) = reader::run(&session, o) {
@@ -131,7 +137,7 @@ fn play(o: &Options) -> Result<Report> {
             }
         });
         let audio = scope.spawn(|| {
-            if let Err(e) = playback::run(&session, o) {
+            if let Err(e) = playback::run(&session) {
                 session.finish(Err(e))
             }
         });
@@ -159,12 +165,24 @@ fn play(o: &Options) -> Result<Report> {
                 session.finish(Ok(()));
                 break;
             }
-            match controls.poll(&session) {
+            if window.open(&session, o).is_err() {
+                window.disable(&session)
+            }
+            if let Err(e) = device.pump(&session, o) {
+                session.finish(Err(e));
+                break;
+            }
+            match controls.poll(&session, &mut window) {
                 Ok(true) => session.finish(Ok(())),
                 Err(e) => session.finish(Err(e)),
                 _ => {}
             }
-            if timing::next(&session, o.fast).is_none() {
+            let frame = timing::next(&session, o.fast);
+            let wait = frame.is_none();
+            if window.show(frame).is_err() {
+                window.disable(&session)
+            }
+            if wait {
                 let state = session.state.lock().unwrap();
                 drop(
                     session
@@ -175,7 +193,8 @@ fn play(o: &Options) -> Result<Report> {
             }
         }
     });
-    let s = session.state.into_inner().unwrap();
+    let mut s = session.state.into_inner().unwrap();
+    device.finish(&mut s.report);
     if o.report {
         println!("{}", s.report.json())
     }

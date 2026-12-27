@@ -244,3 +244,83 @@ impl Output {
         Ok(())
     }
 }
+
+// SDL requires one initialization thread for both the window and audio.
+// The audio worker delivers bounded chunks, leaving this pump nonblocking.
+#[derive(Default)]
+pub struct Device {
+    output: Output,
+    audio: Option<sdl3::AudioSubsystem>,
+    generation: u64,
+}
+
+impl Device {
+    pub fn pump(&mut self, session: &Session, options: &crate::Options) -> Result<()> {
+        let mut s = session.state.lock().unwrap();
+        if s.track.is_none() || s.audio_done {
+            return Ok(());
+        }
+        if self.generation != s.generation {
+            self.output.clear(&mut s.report)?;
+            self.generation = s.generation;
+        }
+        self.output.pause(s.paused)?;
+        if s.paused {
+            self.output.end_dry(&mut s.report);
+            return Ok(());
+        }
+        if !options.fast && self.audio.is_none() {
+            if options.hidden
+                && !sdl3::hint::set_with_priority(
+                    "SDL_AUDIO_DRIVER",
+                    "dummy",
+                    &sdl3::hint::Hint::Override,
+                )
+            {
+                return Err(Open);
+            }
+            self.audio = Some(sdl3::init().and_then(|s| s.audio()).map_err(|_| Open)?);
+        }
+        if !options.fast
+            && !s.video.finished()
+            && !s.video.shown
+            && (s.video.frames.is_empty() || !s.video.ready)
+        {
+            return Ok(());
+        }
+        while self.output.update(&mut s.report)? <= 0.2 {
+            let Some((format, _, _)) = s.pcm.front() else {
+                if s.decoded {
+                    self.output.flush()?;
+                    if self.output.frames == 0 {
+                        self.output.end_dry(&mut s.report);
+                        s.audio_done = true;
+                        s.requested = None;
+                        session.changed.notify_all();
+                    }
+                } else if s.requested.is_none() {
+                    self.output.starved(&mut s.report)
+                }
+                break;
+            };
+            if self.output.changing(*format) && self.output.frames > 0 {
+                self.output.flush()?;
+                break;
+            }
+            let (format, time, samples) = s.pcm.pop_front().unwrap();
+            session.changed.notify_all();
+            self.output.configure(self.audio.as_ref(), format)?;
+            self.output.put(session, &mut s.report, time, &samples)?;
+            if s.requested.take().is_some()
+                && let Some(skip) = s.report.skips.last_mut()
+            {
+                skip.sound = Some((time, skip.elapsed()));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish(&mut self, r: &mut Report) {
+        self.output.end_dry(r)
+    }
+}

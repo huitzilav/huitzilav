@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{
-    Failure, Options, Result, Session,
-    output::Output,
+    Failure, Result, Session,
     reader::{codecs, seconds},
 };
 use huitzil_audio::{AudioDecoder, AudioFormat};
 use huitzil_core::{Packet, Track};
-use std::time::Duration;
 
-const POLL: Duration = Duration::from_millis(2);
 /// How much sound in seconds a decoder needs ahead of a target to be right again.
 pub const PREROLL: f64 = 0.1;
 
 struct Sound<'a> {
     session: &'a Session,
-    audio: Option<sdl3::AudioSubsystem>,
-    output: Output,
+
     next: Option<f64>,
     generation: u64,
     target: Option<f64>,
@@ -25,51 +21,20 @@ struct Sound<'a> {
 }
 
 impl Sound<'_> {
-    fn ready(&mut self, limit: f64) -> Result<bool> {
-        let mut state = self.session.state.lock().unwrap();
-        loop {
-            let queued = self.output.update(&mut state.report)?;
-            if state.done.is_some() || self.generation != state.generation {
-                return Ok(false);
-            }
-            self.output.pause(state.paused)?;
-            let waiting = self.sync_video
-                && !state.video.finished()
-                && !state.video.shown
-                && state.video.frames.is_empty();
-            if !waiting && !state.paused && queued <= limit {
-                return Ok(true);
-            }
-            state = self.session.changed.wait_timeout(state, POLL).unwrap().0;
-        }
-    }
-
     fn submit(&mut self, format: AudioFormat, start: f64, samples: &[f32]) -> Result<()> {
-        if self.output.changing(format) {
-            self.output.flush()?;
-            if !self.ready(0.)? {
-                return Ok(());
-            }
-        }
-        self.output.configure(self.audio.as_ref(), format)?;
         let channels = format.channels as usize;
         let block = (format.sample_rate as usize / 20).max(1) * channels;
         for (i, chunk) in samples.chunks(block).enumerate() {
-            if !self.ready(0.2)? {
-                return Ok(());
+            let mut s = self.session.state.lock().unwrap();
+            while s.pcm.len() >= 4 && self.generation == s.generation && s.done.is_none() {
+                s = self.session.changed.wait(s).unwrap()
             }
-            let mut state = self.session.state.lock().unwrap();
-            if state.generation != self.generation || state.done.is_some() {
+            if s.done.is_some() || s.generation != self.generation {
                 return Ok(());
             }
             let time = start + (i * block / channels) as f64 / f64::from(format.sample_rate);
-            self.output
-                .put(self.session, &mut state.report, time, chunk)?;
-            if state.requested.take().is_some()
-                && let Some(skip) = state.report.skips.last_mut()
-            {
-                skip.sound = Some((time, skip.elapsed()));
-            }
+            s.pcm.push_back((format, time, chunk.to_vec()));
+            self.session.changed.notify_all();
         }
         Ok(())
     }
@@ -133,9 +98,11 @@ impl Sound<'_> {
                 let silence = vec![0.; (format.sample_rate as usize / 20).max(1) * channels];
                 let mut remaining = ((start - from) * rate).round() as usize;
                 while remaining > 0 {
-                    if !self.ready(0.2)? {
+                    let s = self.session.state.lock().unwrap();
+                    if self.generation != s.generation || s.done.is_some() {
                         return Ok(());
                     }
+                    drop(s);
                     let frames = remaining.min(silence.len() / channels);
                     self.submit(format, from, &silence[..frames * channels])?;
                     remaining -= frames;
@@ -158,7 +125,7 @@ impl Sound<'_> {
     }
 }
 
-pub fn run(session: &Session, options: &Options) -> Result<()> {
+pub fn run(session: &Session) -> Result<()> {
     let mut s = session.state.lock().unwrap();
     while !s.opened && s.done.is_none() {
         s = session.changed.wait(s).unwrap()
@@ -172,28 +139,8 @@ pub fn run(session: &Session, options: &Options) -> Result<()> {
     let mut decoder = codecs()
         .open(&track)
         .map_err(|_| Failure::Unsupported(Some(track.codec.codec)))?;
-    let audio = if options.fast {
-        None
-    } else {
-        if options.hidden
-            && !sdl3::hint::set_with_priority(
-                "SDL_AUDIO_DRIVER",
-                "dummy",
-                &sdl3::hint::Hint::Override,
-            )
-        {
-            return Err(Failure::Open);
-        }
-        Some(
-            sdl3::init()
-                .and_then(|s| s.audio())
-                .map_err(|_| Failure::Open)?,
-        )
-    };
     let mut sound = Sound {
         session,
-        audio,
-        output: Output::default(),
         next: None,
         generation: 0,
         target: None,
@@ -204,13 +151,10 @@ pub fn run(session: &Session, options: &Options) -> Result<()> {
     let mut pcm = vec![];
     loop {
         let mut state = session.state.lock().unwrap();
-        sound.output.update(&mut state.report)?;
         if state.done.is_some() {
-            sound.output.end_dry(&mut state.report);
             return Ok(());
         }
         if sound.generation != state.generation {
-            sound.output.clear(&mut state.report)?;
             sound.generation = state.generation;
             sound.target = Some(state.target);
             sound.next = None;
@@ -222,9 +166,8 @@ pub fn run(session: &Session, options: &Options) -> Result<()> {
                 .map_err(|_| Failure::Unsupported(Some(track.codec.codec)))?;
             decoder.reset();
         }
-        sound.output.pause(state.paused)?;
-        if state.paused || state.audio_done {
-            sound.output.end_dry(&mut state.report);
+
+        if state.paused || state.decoded {
             drop(session.changed.wait(state).unwrap());
             continue;
         }
@@ -234,21 +177,10 @@ pub fn run(session: &Session, options: &Options) -> Result<()> {
             drop(state);
             sound.packet(&mut decoder, &track, &packet, &mut pcm)?;
         } else if state.eof {
-            drop(state);
-            sound.output.flush()?;
-            if sound.ready(0.)? {
-                let mut state = session.state.lock().unwrap();
-                if state.generation == sound.generation {
-                    state.audio_done = true;
-                    state.requested = None;
-                    session.changed.notify_all();
-                }
-            }
+            state.decoded = true;
+            session.changed.notify_all();
         } else {
-            if sound.target.is_none() {
-                sound.output.starved(&mut state.report);
-            }
-            drop(session.changed.wait_timeout(state, POLL).unwrap());
+            drop(session.changed.wait(state).unwrap());
         }
     }
 }

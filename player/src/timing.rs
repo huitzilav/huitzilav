@@ -5,6 +5,7 @@ use std::{collections::VecDeque, time::Instant};
 
 #[derive(Default)]
 pub struct Video {
+    pub ready: bool,
     pub track: Option<Track>,
     pub queue: Queue,
     pub frames: VecDeque<Frame>,
@@ -37,7 +38,10 @@ impl State {
     }
 
     fn advance(&mut self, now: Instant) {
-        if !self.audio_finished() || self.paused {
+        if !self.audio_finished()
+            || self.paused
+            || (!self.video.shown && self.video.frames.is_empty())
+        {
             self.video.clock = None;
         } else if let Some(last) = self.video.clock.replace(now) {
             self.report.position += (now - last).as_secs_f64();

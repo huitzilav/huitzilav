@@ -18,6 +18,7 @@ pub enum Action {
     Next,
     Toggle,
     Info,
+    Fullscreen,
     Quit,
 }
 
@@ -108,6 +109,7 @@ impl<'a> Controls<'a> {
             (2, b'C') => Action::Skip(10.),
             (2, b'D') => Action::Skip(-10.),
             (_, b' ') => Action::Toggle,
+            (_, b'f') => Action::Fullscreen,
             (_, b'a') => Action::Next,
             (_, b'i') => Action::Info,
             (_, b'q' | 3) => Action::Quit,
@@ -115,24 +117,32 @@ impl<'a> Controls<'a> {
         })
     }
 
-    pub fn poll(&mut self, session: &Session) -> Result<bool> {
+    pub fn poll(&mut self, session: &Session, window: &mut crate::window::Window) -> Result<bool> {
         let mut keys = [0; 128];
         let n = if self.terminal.is_some() {
             io::stdin().read(&mut keys).unwrap_or(0)
         } else {
             0
         };
+        let mut actions = window.poll();
+        actions.extend(keys[..n].iter().filter_map(|b| self.key(*b)));
+        let changed = !actions.is_empty();
         let mut s = session.state.lock().unwrap();
         let mut target = None;
-        for &byte in &keys[..n] {
-            if let Some(action) = self.key(byte) {
-                if matches!(action, Action::Quit) {
-                    return Ok(true);
-                }
-                if s.opened {
-                    apply(&mut s, action, &mut target)?;
-                }
+        for action in actions {
+            if matches!(action, Action::Quit) {
+                return Ok(true);
             }
+            if matches!(action, Action::Fullscreen) {
+                window.toggle();
+                continue;
+            }
+            if s.opened {
+                apply(&mut s, action, &mut target)?;
+            }
+        }
+        if changed {
+            session.changed.notify_all();
         }
         if (s.report.first_ms.is_some() || s.report.video.first_ms.is_some())
             && !self.script.is_empty()
@@ -173,11 +183,13 @@ impl<'a> Controls<'a> {
             s.report.video.last = None;
             s.video.seek();
             s.audio_done = false;
+            s.decoded = false;
+            s.pcm.clear();
             s.report.position = time;
             s.queue = Default::default();
             s.eof = false;
         }
-        if n > 0 || target.is_some() || self.until.is_some() {
+        if changed || target.is_some() || self.until.is_some() {
             session.changed.notify_all()
         }
         Ok(false)
