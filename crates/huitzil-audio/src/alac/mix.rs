@@ -56,7 +56,7 @@ pub fn unmix_pair(
             for ((((&su, &sv), lows), dl), dr) in u
                 .iter()
                 .zip(v)
-                .zip(shift_buf.chunks_exact(2))
+                .zip(shift_buf.as_chunks::<2>().0)
                 .zip(dst_l)
                 .zip(dst_r)
             {
@@ -78,7 +78,7 @@ pub fn unmix_pair(
             for ((((&su, &sv), lows), dl), dr) in u
                 .iter()
                 .zip(v)
-                .zip(shift_buf.chunks_exact(2))
+                .zip(shift_buf.as_chunks::<2>().0)
                 .zip(dst_l)
                 .zip(dst_r)
             {
@@ -141,7 +141,7 @@ pub fn write_stereo_f32(
     match (mix_res != 0, bytes_shifted != 0) {
         (true, true) => {
             for (((&su, &sv), lows), dst) in
-                u.iter().zip(v).zip(shift_buf.chunks_exact(2)).zip(pairs)
+                u.iter().zip(v).zip(shift_buf.as_chunks::<2>().0).zip(pairs)
             {
                 let l = su.wrapping_add(sv).wrapping_sub(res.wrapping_mul(sv) >> mb);
                 let r = l.wrapping_sub(sv);
@@ -162,7 +162,7 @@ pub fn write_stereo_f32(
         }
         (false, true) => {
             for (((&su, &sv), lows), dst) in
-                u.iter().zip(v).zip(shift_buf.chunks_exact(2)).zip(pairs)
+                u.iter().zip(v).zip(shift_buf.as_chunks::<2>().0).zip(pairs)
             {
                 let l = clip_bits(su.wrapping_shl(shift) | i32::from(lows[0]), bit_shift);
                 let r = clip_bits(sv.wrapping_shl(shift) | i32::from(lows[1]), bit_shift);

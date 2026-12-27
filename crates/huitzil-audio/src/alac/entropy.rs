@@ -59,7 +59,7 @@ pub fn decode_residuals(
         }
 
         zmode = 0;
-        if mb.wrapping_shl(MMUL_SHIFT) < QB && i < len {
+        if mb < (QB >> MMUL_SHIFT) && i < len {
             if b.available < 26 {
                 b.refill();
             }
