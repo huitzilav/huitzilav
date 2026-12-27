@@ -5,8 +5,8 @@ use std::{fs, path::Path, process::Command};
 // -t 0.42 -c:a ENCODER -b:a BITRATE tones.EXT
 // mp4: 32000 mp2 128k, mkv: 48000 libmp3lame 128k, ts: 48000 mp2 192k.
 // Store the length, sum of squares and 384 sample pairs from ffmpeg -c:a mpNfloat
-// -i FILE -f f32le -. MP4 uses -flags2 +skip_manual so the reference includes
-// all 481 samples before timestamp zero. TS carries the tones.mp2 stream.
+// -i FILE -f f32le -. The 481 samples that the MP4 file puts before its start are
+// cut in both. TS carries the tones.mp2 stream.
 #[test]
 fn mpeg_containers() {
     let dir = Path::new("../huitzil-audio/tests/fixtures/mpa");

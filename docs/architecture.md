@@ -41,6 +41,7 @@ behind the same interface.
 | `huitzil-capi` | The C interface with its header `huitzil.h`. See [capi.md](capi.md) | core, container, HLS |
 | `huitzil-packet-source` | An HLS worker thread with a packet queue behind a small C table. See [its rules](rules/packet-source.md) | `huitzil-capi` |
 | `huitzil-audio` | `AudioDecoder`, the `Codec` and `Decoder` traits and the default features `pcm`, `flac`, `alac`, `mp3`, `vorbis` and `opus` | core |
+| `huitzil-audio-adapters` | `Ruaac` for AAC and `OpusPure` for Opus, each behind a feature that is off by default. See [its rules](rules/audio-adapters.md) | core, audio |
 | `huitzil-probe` | Command line tool that shows tracks and packets and exports sound to WAV | core, audio, container, HLS, HTTP |
 | `huitzil-bench` | Benchmarks against FFmpeg's programs over a local test server | core, container, HLS, HTTP, C interface as an option |
 
