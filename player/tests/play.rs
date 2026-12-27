@@ -133,6 +133,22 @@ fn gap_follows_packet_time() {
     );
 }
 
+/// The position counts from the first picture, 0.6 s before the first sound. Made with FFmpeg 9.0.2:
+/// `ffmpeg -f lavfi -i color=black:s=32x32:r=10:d=1.5 -itsoffset 0.6 -f lavfi -i sine=d=0.8:r=8000 -fflags +bitexact
+/// -flags +bitexact -c:v libx264 -c:a flac late-sound.mkv`
+#[test]
+fn position_counts_from_the_start_of_the_film() {
+    let file = "tests/fixtures/late-sound.mkv";
+    let json = report(player().args(["--fast", file]));
+    assert!(
+        (number(&json, "played_seconds") - 0.8).abs() < 0.01,
+        "{json}"
+    );
+    assert!((number(&json, "position") - 1.4).abs() < 0.01, "{json}");
+    let json = report(player().args(["--play", "go 1; wait 0.1", file]));
+    assert!((number(&json, "landed") - 1.).abs() < 0.001, "{json}");
+}
+
 mod support;
 
 #[test]

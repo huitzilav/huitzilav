@@ -64,7 +64,7 @@ On playback failure some fields may still be zero or empty.
 | `first_sound_ms` | Milliseconds from starting the session until the first samples reach the output, or null if none did |
 | `wall_seconds` | Monotonic wall time since the first submission after the last seek or start, excluding pauses and empty waits. Zero in fast mode |
 | `played_seconds` | Total sample time consumed, including replacement silence, excluding pauses, discarded pre-roll and queued audio |
-| `position` | Current media time in seconds, measured from the end of submitted audio minus frames still queued in SDL, respecting timestamp changes |
+| `position` | Seconds since the start of the film, measured from the end of submitted audio minus frames still queued in SDL, respecting timestamp changes |
 | `underruns`, `underrun_seconds` | Number and total duration of empty audio waits during playback |
 | `jumps` | Packet timestamps more than 100 ms from the expected sample time. Playback follows the new timestamp |
 | `damaged_packets` | Decode failures. Silence replaces the packet duration, using the previous frame count if duration is missing |

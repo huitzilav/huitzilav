@@ -210,11 +210,15 @@ impl Source {
 pub trait Input {
     fn tracks(&self) -> &[Track];
     fn packet(&mut self) -> Result<Option<Packet>>;
+    /// The time in seconds at which the film starts, if the container says so.
+    fn origin(&mut self) -> Option<f64> {
+        None
+    }
     fn seek_to(&mut self, time: i64) -> Result<bool>;
 }
 
 macro_rules! input {
-    ($ty:ty) => {
+    ($ty:ty $(, $origin:item)?) => {
         impl Input for $ty {
             fn tracks(&self) -> &[Track] {
                 self.tracks()
@@ -227,10 +231,13 @@ macro_rules! input {
             fn packet(&mut self) -> Result<Option<Packet>> {
                 self.read_packet().map_err(|_| Failed)
             }
+            $($origin)?
         }
     };
 }
-input!(AnyDemuxer<Source,HeapAllocator>);
+input!(AnyDemuxer<Source, HeapAllocator>, fn origin(&mut self) -> Option<f64> {
+    Some(self.first_times().ok()?.zero_us? as f64 / 1e6)
+});
 input!(HlsDemuxer<Fetcher<'_>, HeapAllocator>);
 
 pub fn open(options: &Options, interrupt: Interrupter) -> Result<Box<dyn Input + '_>> {

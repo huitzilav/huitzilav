@@ -50,7 +50,9 @@ pub fn select(tracks: &[Track], requested: Option<u32>) -> Result<Track> {
 pub fn run(session: &Session, options: &Options) -> Result<()> {
     let mut input = input::open(options, session.interrupt.clone())?;
     let mut track = select(input.tracks(), options.track)?;
+    let origin = input.origin();
     let mut s = session.state.lock().unwrap();
+    s.origin = origin;
     s.tracks = input
         .tracks()
         .iter()
@@ -102,11 +104,15 @@ pub fn run(session: &Session, options: &Options) -> Result<()> {
             session.changed.notify_all();
             continue;
         };
+        if s.origin.is_none() {
+            // The first packet of the film, also if it belongs to a picture ahead of the sound.
+            let from = input.tracks().iter().find(|t| t.id == packet.track_id);
+            s.origin = from
+                .filter(|t| matches!(t.kind, TrackKind::Audio | TrackKind::Video))
+                .and_then(|t| Some(seconds(t, packet.pts?).max(0.)));
+        }
         if packet.track_id != track.id {
             continue;
-        }
-        if s.origin.is_none() {
-            s.origin = Some(seconds(&track, packet.pts.unwrap_or(0)).max(0.));
         }
         drop(s);
         enqueue(session, generation, &track, packet);
