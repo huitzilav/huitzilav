@@ -92,7 +92,7 @@ pub fn apply(x: &mut [f32; 576], overlap: &mut [[f32; 9]; 32], g: &Granule) {
         .sum::<usize>();
     let long_count = offset / 18;
     let mut scratch = [0.; 198];
-    for widths in g.widths[g.long..].chunks_exact(3) {
+    for widths in g.widths[g.long..].as_chunks::<3>().0 {
         let n = widths[0] as usize;
         let band = &mut x[offset..offset + 3 * n];
         scratch[..band.len()].copy_from_slice(band);
