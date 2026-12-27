@@ -162,3 +162,49 @@ fn read_failure() {
     });
     assert_eq!(out.status.code(), Some(3), "{out:?}");
 }
+
+fn scripted(name: &str, script: &str) -> String {
+    let file = Fixture::new(name, &support::wave(48000, 1, 14));
+    report(player().args(["--play", script]).arg(&file.0))
+}
+
+#[test]
+fn clock() {
+    let json = scripted("clock.wav", "wait 5");
+    assert!((number(&json, "position") - 5.).abs() <= 0.020, "{json}");
+}
+
+#[test]
+fn pause_and_seek() {
+    let json = scripted(
+        "pause.wav",
+        "wait 0.3; pause 0.4; skip 3; wait 0.3; skip -2; wait 0.5",
+    );
+    assert_eq!(json.matches("\"landed\"").count(), 2, "{json}");
+    assert!((number(&json, "position") - 2.1).abs() < 0.05, "{json}");
+    assert!(
+        (number(&json, "played_seconds") - 1.1).abs() < 0.05,
+        "{json}"
+    );
+}
+
+#[test]
+fn coalesce() {
+    let json = scripted(
+        "burst.wav",
+        "go 2; skip 1; go 1; go 4; skip -1; go 6; go 3; go 1; skip 5; go 2.123; wait 0.25",
+    );
+    assert_eq!(json.matches("\"landed\"").count(), 1, "{json}");
+    assert_eq!(number(&json, "landed"), 2.123);
+}
+
+#[test]
+fn change_track() {
+    let json = report(player().args([
+        "--play",
+        "wait 0.1; track 3; wait 0.25",
+        "../test-media/open/languages.mkv",
+    ]));
+    assert!(json.contains("\"codec\":\"Opus\""), "{json}");
+    assert!(json.contains("\"landed\""), "{json}");
+}

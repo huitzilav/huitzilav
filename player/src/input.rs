@@ -210,6 +210,7 @@ impl Source {
 pub trait Input {
     fn tracks(&self) -> &[Track];
     fn packet(&mut self) -> Result<Option<Packet>>;
+    fn seek_to(&mut self, time: i64) -> Result<bool>;
 }
 
 macro_rules! input {
@@ -217,6 +218,11 @@ macro_rules! input {
         impl Input for $ty {
             fn tracks(&self) -> &[Track] {
                 self.tracks()
+            }
+            fn seek_to(&mut self, time: i64) -> Result<bool> {
+                self.seek(time)
+                    .map(|outcome| matches!(outcome, huitzil_container::SeekOutcome::Done { .. }))
+                    .map_err(|_| Failed)
             }
             fn packet(&mut self) -> Result<Option<Packet>> {
                 self.read_packet().map_err(|_| Failed)

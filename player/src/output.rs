@@ -21,6 +21,43 @@ pub struct Output {
     pending: VecDeque<Span>,
     frames: usize,
     dry: Option<Instant>,
+    paused: bool,
+    dummy: Option<Dummy>,
+}
+
+// SDL's dummy device sleeps for each buffer. Scheduler delays accumulate on busy
+// machines, so also drain overdue frames through SDL's converter in silent mode.
+// The clock still measures only bytes actually removed from the stream.
+struct Dummy {
+    anchor: Option<(Instant, f64)>,
+    rate: f64,
+    frame_bytes: usize,
+}
+
+impl Dummy {
+    fn new(stream: &AudioStreamOwner) -> Result<Self> {
+        let spec = stream.get_format().map_err(|_| Open)?.1.ok_or(Open)?;
+        let bits = spec.format.ok_or(Open)? as usize & 0xff;
+        Ok(Self {
+            anchor: None,
+            rate: spec.freq.ok_or(Open)? as f64,
+            frame_bytes: spec.channels.ok_or(Open)? as usize * bits / 8,
+        })
+    }
+
+    fn catch_up(&self, stream: &mut AudioStreamOwner, played: f64) -> Result<()> {
+        let Some((when, base)) = self.anchor else {
+            return Ok(());
+        };
+        let late = when.elapsed().as_secs_f64() - (played - base);
+        if late > 0.012 {
+            let mut buf = [0; 16384];
+            let frames = (((late - 0.006) * self.rate) as usize).min(buf.len() / self.frame_bytes);
+            std::io::Read::read(&mut **stream, &mut buf[..frames * self.frame_bytes])
+                .map_err(|_| Read)?;
+        }
+        Ok(())
+    }
 }
 
 impl Output {
@@ -43,13 +80,51 @@ impl Output {
                 .default_playback_device()
                 .open_device_stream(Some(&spec))
                 .map_err(|_| Open)?;
-            stream.resume().map_err(|_| Open)?;
+            if !self.paused {
+                stream.resume().map_err(|_| Open)?;
+            }
+            if audio.current_audio_driver() == "dummy" {
+                self.dummy = Some(Dummy::new(&stream)?);
+            }
             self.stream = Some(stream);
         }
         self.format = Some(format);
         Ok(())
     }
 
+    pub fn pause(&mut self, paused: bool) -> Result<()> {
+        if paused != self.paused {
+            if let Some(stream) = &self.stream {
+                if paused {
+                    stream.pause()
+                } else {
+                    stream.resume()
+                }
+                .map_err(|_| Read)?;
+            }
+            if let Some(dummy) = &mut self.dummy {
+                dummy.anchor = None;
+            }
+            self.paused = paused;
+        }
+        Ok(())
+    }
+    pub fn clear(&mut self, r: &mut Report) -> Result<()> {
+        self.end_dry(r);
+        if let Some(stream) = &self.stream {
+            stream.clear().map_err(|_| Read)?
+        }
+        if let Some(dummy) = &mut self.dummy {
+            dummy.anchor = None;
+        }
+        self.frames = 0;
+        self.pending.clear();
+        #[cfg(test)]
+        {
+            r.submitted = None;
+        }
+        Ok(())
+    }
     pub fn changing(&self, format: AudioFormat) -> bool {
         self.format.is_some_and(|f| f != format)
     }
@@ -66,10 +141,21 @@ impl Output {
             return Ok(0.);
         };
         let rate = f64::from(format.sample_rate);
-        let queued = match &self.stream {
+        let queued = match &mut self.stream {
             None => 0,
             Some(stream) => {
-                stream.queued_bytes().map_err(|_| Read)? as usize / (4 * format.channels as usize)
+                let bytes = 4 * format.channels as usize;
+                let mut queued = stream.queued_bytes().map_err(|_| Read)? as usize / bytes;
+                if let Some(dummy) = &mut self.dummy
+                    && !self.paused
+                    && queued > 0
+                {
+                    let played = r.played + self.frames.saturating_sub(queued) as f64 / rate;
+                    dummy.anchor.get_or_insert_with(|| (Instant::now(), played));
+                    dummy.catch_up(stream, played)?;
+                    queued = stream.queued_bytes().map_err(|_| Read)? as usize / bytes;
+                }
+                queued
             }
         };
         let mut taken = self.frames.saturating_sub(queued);
@@ -91,6 +177,9 @@ impl Output {
 
     pub fn starved(&mut self, r: &mut Report) {
         if self.stream.is_some() && self.frames == 0 && r.first_ms.is_some() && self.dry.is_none() {
+            if let Some(dummy) = &mut self.dummy {
+                dummy.anchor = None;
+            }
             self.dry = Some(Instant::now());
             r.dry_count += 1;
         }
@@ -110,7 +199,11 @@ impl Output {
         samples: &[f32],
     ) -> Result<()> {
         if let Some(stream) = &self.stream {
-            stream.put_data_f32(samples).map_err(|_| Read)?
+            stream.put_data_f32(samples).map_err(|_| Read)?;
+            #[cfg(test)]
+            if r.submitted.is_none() {
+                r.submitted = Some(samples[0]);
+            }
         }
         self.end_dry(r);
         let format = self.format.unwrap();

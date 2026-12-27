@@ -6,6 +6,9 @@ use nix::sys::{
 
 #[derive(Default)]
 pub struct Report {
+    #[cfg(test)]
+    pub submitted: Option<f32>,
+    pub skips: Vec<(f64, f64, f64)>,
     pub codec: String,
     pub rate: u32,
     pub channels: u16,
@@ -26,11 +29,19 @@ impl Report {
         let cpu = (usage.user_time() + usage.system_time()).num_microseconds() as f64 / 1e6;
         let memory = usage.max_rss();
         let first = self.first_ms.map_or("null".into(), |t| format!("{t:.3}"));
+        let skips = self
+            .skips
+            .iter()
+            .map(|(asked, landed, ms)| {
+                format!(r#"{{"asked":{asked:.9},"landed":{landed:.9},"sound_ms":{ms:.3}}}"#)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         format!(
             concat!(
                 r#"{{"codec":"{}","rate":{},"channels":{},"first_sound_ms":{},"#,
                 r#""played_seconds":{:.6},"position":{:.6},"underruns":{},"underrun_seconds":{:.6},"#,
-                r#""jumps":{},"damaged_packets":{},"skips":[],"queue_bytes":{},"queue_seconds":{:.6},"#,
+                r#""jumps":{},"damaged_packets":{},"skips":[{}],"queue_bytes":{},"queue_seconds":{:.6},"#,
                 r#""cpu_seconds":{:.6},"peak_kib":{}}}"#
             ),
             self.codec,
@@ -43,6 +54,7 @@ impl Report {
             self.dry_seconds,
             self.jumps,
             self.damaged,
+            skips,
             self.queue_bytes,
             self.queue_seconds,
             cpu,

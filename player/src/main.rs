@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 
+mod controls;
 mod input;
 mod output;
 mod playback;
@@ -35,6 +36,7 @@ struct Options {
     hidden: bool,
     fast: bool,
     report: bool,
+    script: Option<Vec<controls::Action>>,
 }
 
 fn options() -> Result<Options> {
@@ -45,6 +47,7 @@ fn options() -> Result<Options> {
         .map(|s| s.into_string().map_err(|_| Usage));
     while let Some(arg) = args.next() {
         match arg?.as_str() {
+            "--play" => o.script = Some(controls::parse(&args.next().ok_or(Usage)??)?),
             "--hidden" => o.hidden = true,
             "--fast" => o.fast = true,
             "--report" => o.report = true,
@@ -61,7 +64,7 @@ fn options() -> Result<Options> {
             _ => return Err(Usage),
         }
     }
-    if o.input.is_empty() || (o.fast && !o.hidden) {
+    if o.input.is_empty() || (o.fast && (!o.hidden || o.script.is_some())) {
         return Err(Usage);
     }
     Ok(o)
@@ -70,6 +73,12 @@ fn options() -> Result<Options> {
 #[derive(Default)]
 struct State {
     queue: Queue,
+    tracks: Vec<huitzil_core::Track>,
+    paused: bool,
+    generation: u64,
+    target: f64,
+    origin: Option<f64>,
+    requested: Option<Instant>,
     track: Option<huitzil_core::Track>,
     report: Report,
     eof: bool,
@@ -92,7 +101,7 @@ impl Session {
     }
 }
 
-fn play(o: &Options) -> Result<()> {
+fn play(o: &Options) -> Result<Report> {
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGINT, stop.clone())
         .map_err(|_| Failure::Open)?;
@@ -102,6 +111,7 @@ fn play(o: &Options) -> Result<()> {
         changed: Condvar::new(),
         interrupt: Interrupter::new(),
     };
+    let mut controls = controls::Controls::new(o)?;
     std::thread::scope(|scope| {
         let read = scope.spawn(|| {
             if let Err(e) = reader::run(&session, o) {
@@ -114,6 +124,11 @@ fn play(o: &Options) -> Result<()> {
                 session.finish(Ok(()));
                 break;
             }
+            match controls.poll(&session) {
+                Ok(true) => session.finish(Ok(())),
+                Err(e) => session.finish(Err(e)),
+                _ => {}
+            }
             if read.is_finished() && !session.state.lock().unwrap().eof {
                 session.finish(Err(Failure::Open));
             }
@@ -121,22 +136,22 @@ fn play(o: &Options) -> Result<()> {
         }
         session.finish(Err(Failure::Read));
     });
-    let s = session.state.lock().unwrap();
+    let s = session.state.into_inner().unwrap();
     if o.report {
         println!("{}", s.report.json())
     }
-    s.done.unwrap()
+    s.done.unwrap().map(|_| s.report)
 }
 
 fn main() -> ExitCode {
     let failure = match options().and_then(|o| play(&o)) {
-        Ok(()) => return ExitCode::SUCCESS,
+        Ok(_) => return ExitCode::SUCCESS,
         Err(e) => e,
     };
     let (code, message) = match failure {
         Failure::Usage => (
             1,
-            "usage: huitzil-player [--hidden [--fast]] [--report] [--track ID] [-H HEADER] INPUT",
+            "usage: huitzil-player [--hidden [--fast]] [--report] [--play SCRIPT] [--track ID] [-H HEADER] INPUT",
         ),
         Failure::Open => (2, "cannot open input or audio device"),
         Failure::Read => (3, "playback failed"),
@@ -150,3 +165,7 @@ fn main() -> ExitCode {
     eprintln!("{message}");
     ExitCode::from(code)
 }
+
+#[cfg(test)]
+#[path = "../tests/support/capture.rs"]
+mod capture;
