@@ -20,10 +20,13 @@ line() {
 	ip link set lo mtu 1500 up
 	ip link set lo gso_max_segs 1
 	ethtool -K lo tso off gso off gro off 2> /dev/null
+	# Requests travel up in the first band. The film comes down in the second, with a queue of its own and the loss.
 	"$TC" qdisc add dev lo root handle 1: prio bands 2 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
-	"$TC" qdisc add dev lo parent 1:1 netem delay "${MS}ms" rate "${MBIT}mbit" limit "$QUEUE"
+	"$TC" qdisc add dev lo parent 1:1 netem delay "${MS}ms" rate "${MBIT}mbit"
 	"$TC" qdisc add dev lo parent 1:2 netem delay "${MS}ms" rate "${MBIT}mbit" limit "$QUEUE" loss "${LOSS}%"
-	"$TC" filter add dev lo parent 1: protocol ip u32 match u16 1 1 at 20 flowid 1:2
+	for port in 8080 "$PORT"; do
+		"$TC" filter add dev lo parent 1: protocol ip u32 match ip sport "$port" 0xffff flowid 1:2
+	done
 }
 
 # Every log line: client port, protocol, status, bytes, range.

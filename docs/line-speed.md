@@ -496,27 +496,26 @@ load 460 MB as fast as the line allows, three runs each.
 
 ### A line that is hardly faster than the film
 
-2026-12-27, a film with 7.2 Mbit/s over 50 ms and 14.5 Mbit/s, nginx, HTTP/1.1. Half of the MP4 runs ended with 12 to 27 connections, and their skips took up to 2.5 instead of 1.1 s.
+2026-12-27, a film with 7.2 Mbit/s over 50 ms and 14 Mbit/s, nginx, HTTP/1.1. Nine of twelve MP4 runs ended with 12 to 27 connections, and their skips took up to 2.5 instead of 1.1 s.
 
 - About one second after the start the reader asks whether the line is full. The connection has left its quick start early by then and gains one packet per round trip, so its queue is still short. The
   answer took 72 instead of 51 ms, 1.43 times as long, and that counted as "not full".
 - Three connections then brought 1.3 times as much, because three windows of the server grow faster than one. The film still lived from hand to mouth, so eight followed.
-- How long the answer took, compared with an idle line: 1.00 to 1.03 times with 1 % loss or a limit for each connection (9 questions), 1.35 to 2.77 times on full lines (78 questions). The limit
-  of 1.25 lies between them.
+- How long the answer took on this full line, compared with an idle one, in 48 runs: at least 1.5 times for 138 questions, 1.44 to 1.5 times for five and 1.23 times for one. The five were the first
+  question of their run, so with the old limit one run in ten would have started its trial for nothing. With 1 % loss or a limit for each connection, where more connections do help, it was 1.00 to
+  1.03 times (9 questions).
+- **The new limit of 1.25 is wrong a little more often on a line that is not full.** Ten real servers, 38 to 193 ms away, were asked for one byte 109 times each with nothing else under way. An answer
+  above the old limit came in 0 to 18 % of cases, above the new one in 0 to 27 %, on average 2.9 points more. That costs two seconds until the next question. The other mistake costs up to 24
+  connections too many.
+- With the new limit the reader reaches 98 to 100 % of `curl` with 11, 14 and 20 Mbit/s and 10, 50 and 130 ms, always with three connections. With the old one it was 97 to 100 %, once with seven.
+- **It still happens, but seldom:** in 64 runs one ended with six connections, after the answer with 1.23 times, and one with 27, for a reason that is not known. Skips took 1.2 to 1.6 s in that one
+  and 0.8 to 1.1 s in all others. The sound never ran dry.
+- A smallest window of 256 instead of 128 KiB was tried on the test line of that day and dropped: no gain for skips, and one of four runs opened 26 connections.
 
-Before and now, MP4 with three skips, kernel TCP over the line of `testing/servers`:
-
-| | Before (12 runs) | Now (16 runs) |
-|---|---|---|
-| Connections | 3 in three runs, 12 to 27 in nine | 3 in 15 runs, 4 in one |
-| Runs in which the sound ran dry | 7 | 0 |
-| Slowest skip | 2,472 ms | 1,394 ms |
-| Median of all skips | 1,304 ms | 1,076 ms |
-
-- **That line is stricter than a real one.** Requests wait in the same queue as the film, so two of them often reach the server together and the line is idle in between: one connection brings 10
-  of 14.5 Mbit/s there. With a queue for each direction the same reader reaches 97 to 100 % of `curl` with 11, 14 and 20 Mbit/s and 10, 50 and 130 ms. One of 34 such readings opened 14
-  connections and reached 92 %, for a reason that is not known.
-- A smallest window of 256 instead of 128 KiB was tried and dropped: no gain for skips, and one of four runs opened 26 connections.
+**The test line made it look worse at first.** Over plain HTTP the requests waited in the same queue as the film, and the sound ran dry in seven of those twelve runs. On a real line
+each direction has a queue of its own, and so it has in `testing/servers` now. There even the old limit went wrong in only one of 16 runs, with five connections. The loss that a test asks for now
+applies to plain HTTP too. The [comparison with FFmpeg](benchmarks.md#ffmpeg) uses that line, and its numbers hold: with 50 ms and 100 Mbit/s, resumes and skips of an MKV take as long on the
+corrected line, for both programs.
 
 ## What the real line taught
 

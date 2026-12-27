@@ -17,6 +17,7 @@ its report has to be as large as `mib=`, otherwise a part came over TCP. nginx, 
 nginx also serves the same files over plain HTTP on `http://localhost:8080`, with the same options. [compare/ffmpeg](../../compare/ffmpeg/README.md) uses this.
 
 The numbers are the one-way time in ms, Mbit/s, the queue in packets and the loss in percent.
+Requests and answers have a queue each, like on a real line. The queue size and the loss apply to what the server sends.
 
 | Variable | |
 |---|---|
