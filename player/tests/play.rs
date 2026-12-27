@@ -180,7 +180,10 @@ fn read_failure() {
 }
 
 fn scripted(name: &str, script: &str) -> String {
-    let file = Fixture::new(name, &support::wave(48000, 1, 14));
+    scripted_at(48000, name, script)
+}
+fn scripted_at(rate: u32, name: &str, script: &str) -> String {
+    let file = Fixture::new(name, &support::wave(rate, 1, 14));
     report(player().args(["--play", script]).arg(&file.0))
 }
 
@@ -188,6 +191,19 @@ fn scripted(name: &str, script: &str) -> String {
 fn clock() {
     let json = scripted("clock.wav", "wait 5");
     check_wall(&json, 0.);
+}
+
+/// SDL's silent device waits whole milliseconds for each block.
+#[test]
+fn clock_at_other_rates() {
+    std::thread::scope(|scope| {
+        for rate in [11025, 44100, 96000] {
+            scope.spawn(move || {
+                let json = scripted_at(rate, &format!("clock-{rate}.wav"), "wait 5");
+                check_wall(&json, 0.);
+            });
+        }
+    });
 }
 
 #[test]

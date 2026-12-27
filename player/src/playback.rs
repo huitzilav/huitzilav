@@ -152,9 +152,6 @@ pub fn run(session: &Session, options: &Options) -> Result<()> {
     let audio = if options.fast {
         None
     } else {
-        if options.hidden {
-            sdl3::hint::set("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "480");
-        }
         if options.hidden
             && !sdl3::hint::set_with_priority(
                 "SDL_AUDIO_DRIVER",

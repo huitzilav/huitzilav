@@ -61,6 +61,14 @@ impl Dummy {
     }
 }
 
+/// The shortest block of at least 10 ms that lasts whole milliseconds. The dummy device cuts off the
+/// rest and would run too fast.
+fn whole_milliseconds(rate: u32) -> u64 {
+    let rate = u64::from(rate);
+    let lasts = (10..=1000).find(|ms| rate * ms % 1000 == 0);
+    rate * lasts.unwrap_or(1000) / 1000
+}
+
 impl Output {
     pub fn configure(
         &mut self,
@@ -72,6 +80,11 @@ impl Output {
         }
         self.stream = None;
         if let Some(audio) = audio {
+            let dummy = audio.current_audio_driver() == "dummy";
+            if dummy {
+                let frames = whole_milliseconds(format.sample_rate).to_string();
+                sdl3::hint::set("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", &frames);
+            }
             let spec = AudioSpec::new(
                 Some(format.sample_rate as i32),
                 Some(format.channels.into()),
@@ -84,7 +97,7 @@ impl Output {
             if !self.paused {
                 stream.resume().map_err(|_| Open)?;
             }
-            if audio.current_audio_driver() == "dummy" {
+            if dummy {
                 self.dummy = Some(Dummy::new(&stream)?);
             }
             self.stream = Some(stream);
