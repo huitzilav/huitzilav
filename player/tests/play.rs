@@ -208,3 +208,47 @@ fn change_track() {
     assert!(json.contains("\"codec\":\"Opus\""), "{json}");
     assert!(json.contains("\"landed\""), "{json}");
 }
+
+#[test]
+fn other_decoders_and_hls() {
+    for file in [
+        "huitzil-audio/tests/fixtures/mpa/joint.mp3",
+        "huitzil-audio/tests/fixtures/alac/2-16.mkv",
+        "huitzil-audio-adapters/tests/fixtures/he-2.mkv",
+        "huitzil-hls/tests/fixtures/ts_vod/index.m3u8",
+        "huitzil-hls/tests/fixtures/fmp4_vod/index.m3u8",
+    ] {
+        let json = report(player().args(["--fast", &format!("../crates/{file}")]));
+        assert!(number(&json, "played_seconds") > 0., "{file}: {json}");
+        assert_eq!(number(&json, "damaged_packets"), 0., "{file}: {json}");
+    }
+}
+
+#[test]
+fn script_arguments() {
+    for invalid in [
+        "pause -1", "wait NaN", "skip inf", "track -2", "go", "wait 1 2", "",
+    ] {
+        let out = player()
+            .args(["--play", invalid, "missing"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+    }
+    let out = player()
+        .args(["--fast", "--play", "wait 1", "missing"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn clock_after_changes() {
+    let json = scripted(
+        "resume.wav",
+        "go 8; wait 0.3; go 1; wait 0.3; pause 0.3; wait 5",
+    );
+    assert_eq!(json.matches("\"landed\"").count(), 2, "{json}");
+    assert!((number(&json, "position") - 6.3).abs() <= 0.020, "{json}");
+    assert_eq!(number(&json, "underruns"), 0., "{json}");
+}
