@@ -46,7 +46,11 @@ pub fn scales(
             } else {
                 let v = bits.read(width)?;
                 values[index] = v;
-                positions[index] = v;
+                positions[index] = if !h.mpeg1 && width != 0 && v == (1 << width) - 1 {
+                    64
+                } else {
+                    v
+                };
             }
             index += 1;
         }
@@ -101,19 +105,22 @@ pub fn stereo(
         if g.long != 0 {
             top = [*top.iter().max().unwrap(); 3]
         }
-        // FFmpeg carries the last transmitted position into the final band.
-        // Its MPEG-2 intensity range is 0..16, even for shorter fields.
         let count = if g.kind == 2 { 3 } else { 1 };
         for i in 0..count {
             let last = g.widths.len() - count + i;
-            positions[last] = positions[last - count];
+            let previous = last - count;
+            positions[last] = if top[i] > previous {
+                if mpeg1 { 3 } else { 0 }
+            } else {
+                positions[previous]
+            };
         }
     }
     let mut offset = 0;
     for (i, &n) in g.widths.iter().enumerate() {
         let end = offset + n as usize;
         let samples = left[offset..end].iter_mut().zip(&mut right[offset..end]);
-        if intensity && i >= top[i % 3] && positions[i] < if mpeg1 { 7 } else { 16 } {
+        if intensity && i >= top[i % 3] && positions[i] < if mpeg1 { 7 } else { 64 } {
             let factor = if mid { std::f32::consts::SQRT_2 } else { 1. };
             let [l, r] = pan(positions[i], mpeg1, pair[1].compress & 1).map(|v| v * factor);
             for (a, b) in samples {

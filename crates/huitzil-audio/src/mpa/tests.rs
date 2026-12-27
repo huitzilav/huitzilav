@@ -64,6 +64,7 @@ fn layer_three() {
     check!("low.mp3", 1e-5);
     check!("burst.mp3", 1e-5);
     // First 24 frames of minimp3 vectors l3-test45.bit and l3-test46.bit (CC0).
+    // Same reference layout, from minimp3 with MINIMP3_FLOAT_OUTPUT and MINIMP3_NO_SIMD.
     check!("intensity.mp3", 1e-5);
     check!("both.mp3", 1e-5);
     // Full minimp3 l3-si_block.bit (CC0), including mixed stop windows.
