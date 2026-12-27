@@ -57,10 +57,12 @@ after an error also fails. The diagnostic distinguishes an unsupported codec
 from a decoder failure.
 
 SDL displays the film in a resizable window with the track's pixel aspect ratio.
-The shader handles BT.601, BT.709 and BT.2020, limited or full range. It uses
-a first approximation for HDR10 and HLG on an SDR screen, with 203 cd/m²
-reference white and a soft highlight roll-off. It ignores Dolby Vision metadata,
-so films in profile 5 show wrong colours.
+The shader handles BT.601, BT.709 and BT.2020, limited or full range. HDR10 and HLG are fitted to an SDR screen
+with the curve from Report ITU-R BT.2390, where 203 cd/m² is white. The brightest light comes from the film's
+MaxCLL or its mastering display. If neither is known, the player assumes 4,000 cd/m², and always 1,000 for HLG. On
+seven real scenes the picture was on average 6 of 255 steps away from FFmpeg's `libplacebo` filter with the same curve,
+which measures every picture instead. Strong colours such as fire stay redder. The player ignores HDR10+ and Dolby
+Vision metadata, so films in profile 5 show wrong colours.
 
 Sound drives the clock. With video enabled, leading gaps and forward timestamp
 jumps in sound are filled with silence. The player treats differences of up to

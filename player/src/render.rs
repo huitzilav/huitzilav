@@ -181,6 +181,18 @@ fn aspect(p: &VideoParams) -> f64 {
         .map_or(1., |r| f64::from(r.num) / f64::from(r.den));
     f64::from(p.width.max(1)) * sar / f64::from(p.height.max(1))
 }
+/// The brightest light in the film in cd/m². Without a statement, a high guess: too low would lose what is bright.
+fn peak(p: &VideoParams) -> f32 {
+    let measured = p.content_light.map(|l| f32::from(l.max_cll));
+    let mastered = p.mastering_display.map(|m| m.max_luminance as f32 / 1e4);
+    let hlg = p.color.is_some_and(|c| c.transfer == 18).then_some(1000.);
+    [hlg, measured, mastered]
+        .into_iter()
+        .flatten()
+        .find(|nits| *nits > 0.)
+        .unwrap_or(4000.)
+        .clamp(250., 10_000.)
+}
 fn fit(ratio: f64, width: u32, height: u32) -> (u32, u32) {
     let w = f64::from(width).min(f64::from(height) * ratio);
     (
@@ -343,6 +355,11 @@ impl Renderer {
                 color.map_or(0, |c| c.transfer.into()),
             );
             gl.uniform_1_i32(loc("wide").as_ref(), wide.into());
+            gl.uniform_1_f32(loc("peak").as_ref(), peak(&self.params));
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/peak.rs"]
+mod tests;
