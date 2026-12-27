@@ -18,7 +18,7 @@ extra request is a wait. It hands out compressed packets with exact times, and y
 - **Reads** MP4 (also fragmented), Matroska and WebM, MPEG-TS, HLS, AVI, WAV, Ogg, FLAC and raw audio streams.
 - **Subtitles:** SRT, WebVTT, ASS and SSA, and PGS (`.sup`), as separate files or inside a film.
 - **Sound:** turns PCM, FLAC, ALAC, MP1, MP2, MP3 and Vorbis into samples. The lossless formats come out exactly as from FFmpeg, the others with differences far below what can be heard. Opus is being worked on. You
-  can plug in a decoder of your own for the rest.
+  can plug in a decoder of your own for the rest, and ready adapters connect other Rust libraries for AAC and Opus.
 - **Network:** HTTP/1.1, with reading ahead, retries and logins that expire. The fast reader adapts to the line and the server and can also use HTTP/2 and, as a build option, HTTP/3. All three
   are off by default.
 - **Damaged files:** it leaves out what is broken, reports it and goes on.
@@ -90,6 +90,7 @@ supplies the bytes through a callback, so it keeps its own files and network cod
 | `crates/huitzil-core` | The types everything shares: byte sources, tracks, packets, limits |
 | `crates/huitzil-container` | All file formats and subtitles |
 | `crates/huitzil-audio` | Sound decoders |
+| `crates/huitzil-audio-adapters` | Connects sound decoders from other libraries |
 | `crates/huitzil-hls` | HLS playlists and segments |
 | `crates/huitzil-transport-http` | The network readers |
 | `crates/huitzil-capi` | The C library |

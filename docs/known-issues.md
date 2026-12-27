@@ -19,6 +19,7 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 - MPEG-2 intensity stereo follows minimp3. FFmpeg produces different samples on some streams.
 - MP2 in MP4 can be labelled MP3.
 - The MP4 reader reports how much sound to cut before the start of a film, but not yet the padding at its end.
+- The AAC adapter plays AAC-LC only. HE-AAC is refused if the file announces it. Otherwise the lower half of its frequencies plays.
 - Blu-ray PCM packing, signed 8-bit PCM and non-interleaved QuickTime sound are unsupported. Built-in decoders use the usual speaker masks of their format, ignoring custom channel assignments.
 - The native FLAC reader requires the file signature and STREAMINFO first. The decoder itself can take a complete frame without settings.
 - The probe writes a single WAV format. A change of rate or layout or a file too large for RIFF stops export and leaves the part already decoded.

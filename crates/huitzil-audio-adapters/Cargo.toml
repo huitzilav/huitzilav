@@ -1,0 +1,21 @@
+[package]
+name = "huitzil-audio-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+huitzil-audio = { path = "../huitzil-audio", default-features = false }
+huitzil-core = { path = "../huitzil-core" }
+opus-pure = { version = "0.2.7", optional = true }
+ruaac = { version = "0.2", optional = true, default-features = false }
+
+[features]
+default = []
+aac = ["dep:ruaac"]
+opus = ["dep:opus-pure"]
+
+[dev-dependencies]
+huitzil-container = { path = "../huitzil-container" }
