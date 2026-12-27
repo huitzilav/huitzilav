@@ -106,10 +106,10 @@ pub fn stereo(
             top = [*top.iter().max().unwrap(); 3]
         }
         let count = if g.kind == 2 { 3 } else { 1 };
-        for i in 0..count {
+        for (i, &top) in top[..count].iter().enumerate() {
             let last = g.widths.len() - count + i;
             let previous = last - count;
-            positions[last] = if top[i] > previous {
+            positions[last] = if top > previous {
                 if mpeg1 { 3 } else { 0 }
             } else {
                 positions[previous]
