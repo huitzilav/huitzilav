@@ -18,11 +18,14 @@ use std::{
 };
 
 type Handle = *mut c_void;
+type Create = extern "C" fn(Handle, Handle, u32, Handle, *const i32) -> Handle;
+type Destroy = extern "C" fn(Handle, Handle) -> u32;
+type Bind = extern "C" fn(u32, Handle);
 struct Egl {
     display: Handle,
-    create: extern "C" fn(Handle, Handle, u32, Handle, *const i32) -> Handle,
-    destroy: extern "C" fn(Handle, Handle) -> u32,
-    bind: extern "C" fn(u32, Handle),
+    create: Create,
+    destroy: Destroy,
+    bind: Bind,
 }
 
 impl Egl {
@@ -39,24 +42,23 @@ impl Egl {
             if display.is_null() {
                 return Err(Open);
             }
+            let create: Create =
+                std::mem::transmute(video.gl_get_proc_address("eglCreateImageKHR").ok_or(Open)?);
+            let destroy: Destroy = std::mem::transmute(
+                video
+                    .gl_get_proc_address("eglDestroyImageKHR")
+                    .ok_or(Open)?,
+            );
+            let bind: Bind = std::mem::transmute(
+                video
+                    .gl_get_proc_address("glEGLImageTargetTexture2DOES")
+                    .ok_or(Open)?,
+            );
             Ok(Self {
                 display,
-                create: std::mem::transmute::<
-                    _,
-                    extern "C" fn(Handle, Handle, u32, Handle, *const i32) -> Handle,
-                >(
-                    video.gl_get_proc_address("eglCreateImageKHR").ok_or(Open)?
-                ),
-                destroy: std::mem::transmute::<_, extern "C" fn(Handle, Handle) -> u32>(
-                    video
-                        .gl_get_proc_address("eglDestroyImageKHR")
-                        .ok_or(Open)?,
-                ),
-                bind: std::mem::transmute::<_, extern "C" fn(u32, Handle)>(
-                    video
-                        .gl_get_proc_address("glEGLImageTargetTexture2DOES")
-                        .ok_or(Open)?,
-                ),
+                create,
+                destroy,
+                bind,
             })
         }
     }
@@ -273,13 +275,14 @@ impl Renderer {
         let Some(frame) = &self.current else {
             return Ok(());
         };
-        let size = frame.size.clone();
+        let size = frame.size;
+        let top_left = frame.top_left;
         let picture = frame.picture.clone();
         let planes = self.textures(&picture)?;
         let (sw, sh) = self.window.size_in_pixels();
         let (w, h) = fit(aspect(&self.params), sw, sh);
         let gl = &self.gl;
-        self.uniforms(&picture, size.width, size.height);
+        self.uniforms(&picture, size.width, size.height, top_left);
         // SAFETY: textures and program belong to the current context. The
         // vertex shader generates a triangle without client-side arrays.
         unsafe {
@@ -303,7 +306,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn uniforms(&self, picture: &Picture, w: u32, h: u32) {
+    fn uniforms(&self, picture: &Picture, w: u32, h: u32, top_left: bool) {
         let gl = &self.gl;
         let color = self.params.color;
         let matrix = color.map_or(2, |c| c.matrix);
@@ -322,7 +325,11 @@ impl Renderer {
         unsafe {
             let loc = |key| gl.get_uniform_location(self.program, key);
             gl.uniform_2_f32(loc("crop").as_ref(), w as f32 / cw, h as f32 / ch);
-            gl.uniform_2_f32(loc("siting").as_ref(), 0.5 / cw, 0.);
+            gl.uniform_2_f32(
+                loc("siting").as_ref(),
+                0.5 / cw,
+                if top_left { 0.5 / ch } else { 0. },
+            );
             gl.uniform_2_f32(loc("weights").as_ref(), kr, kb);
             gl.uniform_4_f32(
                 loc("range_yc").as_ref(),

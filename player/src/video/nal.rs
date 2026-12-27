@@ -79,7 +79,9 @@ pub fn prepare(
     Ok(())
 }
 
-pub fn ten_bit(config: &CodecConfig, data: &[u8]) -> bool {
+// VideoParams contains colour and aspect ratio, but not chroma siting
+// or depth. Get those from the same parameter sets as the decoder.
+pub fn layout(config: &CodecConfig, data: &[u8]) -> (bool, bool) {
     use cros_codecs::codec::h265::parser::{Nalu, NaluType, Parser};
     if config.codec == CodecId::Hevc {
         let mut cursor = std::io::Cursor::new(data);
@@ -87,15 +89,43 @@ pub fn ten_bit(config: &CodecConfig, data: &[u8]) -> bool {
             if nal.header.type_ == NaluType::SpsNut
                 && let Ok(sps) = Parser::default().parse_sps(&nal)
             {
-                return sps.bit_depth_luma_minus8 == 2;
+                let vui = &sps.vui_parameters;
+                return (
+                    sps.bit_depth_luma_minus8 == 2,
+                    vui.chroma_loc_info_present_flag && vui.chroma_sample_loc_type_top_field == 2,
+                );
             }
         }
     }
-    match config.codec {
+    if config.codec == CodecId::H264 {
+        use cros_codecs::codec::h264::parser::{Nalu, NaluType, Parser};
+        let mut cursor = std::io::Cursor::new(data);
+        while let Ok(nal) = Nalu::next(&mut cursor) {
+            if nal.header.type_ == NaluType::Sps
+                && let Ok(sps) = Parser::default().parse_sps(&nal)
+            {
+                let vui = &sps.vui_parameters;
+                return (
+                    false,
+                    vui.chroma_loc_info_present_flag && vui.chroma_sample_loc_type_top_field == 2,
+                );
+            }
+        }
+    }
+    let ten = match config.codec {
         CodecId::Hevc if config.extradata.first() == Some(&1) => {
             config.extradata.get(17).is_some_and(|b| b & 7 == 2)
         }
-        CodecId::Vp9 => config.extradata.get(2).is_some_and(|b| b >> 4 == 10),
+        CodecId::Vp9 => {
+            use cros_codecs::codec::vp9::parser::{BitDepth, Parser};
+            Parser::default()
+                .parse_frame(data, 0, data.len())
+                .map_or_else(
+                    |_| config.extradata.get(2).is_some_and(|b| b >> 4 == 10),
+                    |f| f.header.bit_depth == BitDepth::Depth10,
+                )
+        }
         _ => false,
-    }
+    };
+    (ten, false)
 }

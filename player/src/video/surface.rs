@@ -42,7 +42,7 @@ impl VideoFrame for Picture {
         Fourcc::from(self.four)
     }
     fn resolution(&self) -> Resolution {
-        self.size.clone()
+        self.size
     }
     fn get_plane_size(&self) -> Vec<usize> {
         let h = self.size.height as usize;
@@ -192,11 +192,8 @@ impl Pool {
     ) -> crate::Result<()> {
         self.0.clear();
         for _ in 0..info.min_num_frames + 7 {
-            self.0.push(Arc::new(allocate(
-                display,
-                info.coded_resolution.clone(),
-                ten,
-            )?));
+            self.0
+                .push(Arc::new(allocate(display, info.coded_resolution, ten)?));
         }
         Ok(())
     }

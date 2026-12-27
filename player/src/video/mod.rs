@@ -31,6 +31,7 @@ pub struct Frame {
     pub time: f64,
     pub size: Resolution,
     pub picture: Arc<Picture>,
+    pub top_left: bool,
 }
 
 struct Decoder {
@@ -40,6 +41,7 @@ struct Decoder {
     track: Track,
     buf: Vec<u8>,
     first: bool,
+    top_left: bool,
 }
 
 impl Decoder {
@@ -68,6 +70,7 @@ impl Decoder {
             track,
             buf: vec![],
             first: true,
+            top_left: false,
         })
     }
 
@@ -117,11 +120,9 @@ impl Decoder {
             match event {
                 DecoderEvent::FormatChanged => {
                     let info = self.decoder.stream_info().ok_or(Read)?;
-                    self.pool.resize(
-                        &self.display,
-                        info,
-                        nal::ten_bit(&self.track.codec, &self.buf),
-                    )?;
+                    let (ten, top_left) = nal::layout(&self.track.codec, &self.buf);
+                    self.top_left = top_left;
+                    self.pool.resize(&self.display, info, ten)?;
                 }
                 DecoderEvent::FrameReady(handle) => {
                     handle.sync().map_err(|_| Read)?;
@@ -129,6 +130,7 @@ impl Decoder {
                         time: seconds(&self.track, handle.timestamp() as i64),
                         size: handle.display_resolution(),
                         picture: handle.video_frame(),
+                        top_left: self.top_left,
                     };
                     emit(frame, &self.display)?;
                 }
