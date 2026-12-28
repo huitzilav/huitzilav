@@ -115,7 +115,8 @@ Good places to start reading:
 | Linux | Developed and tested here |
 | Xbox | Real films, inside Bale |
 | Android | Compared with other readers on one phone |
-| Windows, macOS, iOS, tvOS | Not tested. The parsers use no system functions, the network code does |
+| Windows | The tests pass after every push. No app outside the Xbox has used it |
+| macOS, iOS, tvOS | Not tested. The parsers use no system functions, the network code does |
 
 The first app to use it is Bale, a client for the Silo media server on Xbox. The engine itself is not tied to a server or a platform.
 
@@ -127,7 +128,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo deny check                           # licences and known problems of the dependencies (cargo install cargo-deny)
 ```
 
-A few network tests work with real time limits and can fail on a very busy computer. [cargo-nextest](https://nexte.st) repeats those by itself. [Fuzzing](fuzz/README.md) and [tests with real web servers](testing/servers/README.md)
+[GitHub runs these](https://github.com/huitzilav/huitzilav/actions/workflows/checks.yml) after every push to `main` on Linux and Windows, and once a week on a Mac too. A few network tests work with real time limits and can fail on a very busy computer. [cargo-nextest](https://nexte.st) repeats those by itself. [Fuzzing](fuzz/README.md) and [tests with real web servers](testing/servers/README.md)
 have their own pages.
 
 ## How it was written

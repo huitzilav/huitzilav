@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: MPL-2.0
+# The full checks after every push to main, on GitHub's computers. README.md lists the same commands
+# for your own computer. The tests also run on a Mac once a week and when started by hand: a free Mac
+# can take long to come. That run also finds new reports about old dependencies.
+# Actions are pinned to a commit, other programs to a checksum (tool.sh).
+name: Checks
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  # A newer compiler can bring new warnings, so it changes only on purpose.
+  RUST: 1.100.1
+  RUSTUP_TOOLCHAIN: 1.100.1
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  lint:
+    name: Format and clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal -c clippy -c rustfmt
+      - run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path fuzz/Cargo.toml --check
+          cargo fmt --manifest-path player/Cargo.toml --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo clippy -p huitzil-capi --all-targets --no-default-features -- -D warnings
+      - run: cargo clippy -p huitzil-capi --all-targets --no-default-features --features subtitles -- -D warnings
+      - name: Fuzz targets still build
+        run: cargo check --manifest-path fuzz/Cargo.toml
+
+  tests:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push'
+          && '["ubuntu-24.04", "windows-2025"]' || '["ubuntu-24.04", "windows-2025", "macos-15"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal
+      - run: .github/tool.sh nextest
+      - run: cargo nextest run --workspace --all-features --no-fail-fast
+      - run: cargo test --workspace --all-features --doc
+        if: ${{ !cancelled() }}
+
+  features:
+    name: Fewer features
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal
+      - run: .github/tool.sh nextest
+      - run: cargo nextest run -p huitzil-capi --no-default-features --no-fail-fast
+      - run: cargo nextest run -p huitzil-transport-http --no-default-features --no-fail-fast
+        if: ${{ !cancelled() }}
+      - run: cargo nextest run -p huitzil-transport-http --no-default-features --features tls --no-fail-fast
+        if: ${{ !cancelled() }}
+      - run: cargo nextest run -p huitzil-packet-source --no-default-features --no-fail-fast
+        if: ${{ !cancelled() }}
+
+  android:
+    name: C library and example for Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TARGET: aarch64-linux-android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal -t "$TARGET"
+      - run: |
+          bin=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CC_aarch64_linux_android=$bin/${TARGET}29-clang AR_aarch64_linux_android=$bin/llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
+          cargo rustc -p huitzil-capi --release --crate-type staticlib --target "$TARGET"
+          "$CC_aarch64_linux_android" -O2 -Icrates/huitzil-capi/include crates/huitzil-capi/examples/subtitles.c \
+            "target/$TARGET/release/libhuitzil.a" -lm -ldl -o "$RUNNER_TEMP/subtitles"
+
+  player:
+    name: Linux player
+    runs-on: ubuntu-24.04
+    # Debian 13 has the libva version the player was tested with. The pictures need a graphics chip,
+    # which these computers don't have, so the tests for them are skipped here.
+    container: debian:trixie-slim
+    timeout-minutes: 45
+    steps:
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl gcc g++ git libc6-dev libclang-dev \
+            libgbm-dev libsdl3-dev libva-dev fonts-dejavu-core pkg-config python3 rustup
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal -c clippy
+      - run: .github/tool.sh nextest
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: player
+      - run: PATH="$HOME/.cargo/bin:$PATH" cargo nextest run --no-fail-fast
+        working-directory: player
+
+  licences:
+    name: Licences and known problems of the dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal
+      - run: .github/tool.sh deny
+      - run: cargo deny check
+      - run: cargo deny --manifest-path player/Cargo.toml --config deny.toml check
+        if: ${{ !cancelled() }}
+      - run: cargo deny --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml check
+        if: ${{ !cancelled() }}

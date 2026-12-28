@@ -37,7 +37,7 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 
 ## Not tested
 
-- macOS, iOS and tvOS. On Windows only the Xbox was tested.
+- macOS, iOS and tvOS. A real app on Windows, other than on the Xbox. Only the [tests](../README.md#tests) run there.
 - A real app on Android. Only the [comparison](benchmarks.md#android-media3) ran there.
 - The fast reader with Plex or Jellyfin. Only the default reader was tried with them. Of the web servers in front of them, [seven were tested](servers.md#seven-servers-tested).
 - HTTP/3 on lines at home whose router slows down or drops long UDP streams.
