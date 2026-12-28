@@ -22,6 +22,8 @@
 use huitzil_core::{CodecId, Packet, Rational, SideData, Track};
 use std::{collections::VecDeque, fmt, sync::Arc};
 
+mod captions;
+pub use captions::{CaptionChannel, caption_channels};
 mod colour;
 mod dvb;
 mod dvd;
