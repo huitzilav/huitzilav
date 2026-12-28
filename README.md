@@ -16,7 +16,8 @@ extra request is a wait. It hands out compressed packets with exact times, and y
 ## What it does
 
 - **Reads** MP4 (also fragmented), Matroska and WebM, MPEG-TS, HLS, AVI, WAV, Ogg, FLAC and raw audio streams.
-- **Subtitles:** SRT, WebVTT, ASS and SSA, and PGS (`.sup`), as separate files or inside a film.
+- **Subtitles:** SRT, WebVTT, ASS and SSA, and PGS (`.sup`), as separate files or inside a film. It also draws them: the image formats PGS, DVD and DVB on its own, and
+  SRT, WebVTT and the bare words of ASS together with a text renderer that your app brings.
 - **Sound:** turns PCM, FLAC, ALAC, MP1, MP2, MP3, Vorbis and Opus into samples. The lossless formats come out exactly as from FFmpeg, the others with differences far below what can be heard. You
   can plug in a decoder of your own for the rest. A ready adapter connects another Rust library for AAC.
 - **Network:** HTTP/1.1, with reading ahead, retries and logins that expire. The fast reader adapts to the line and the server and can also use HTTP/2 and, as a build option, HTTP/3. All three
@@ -24,7 +25,7 @@ extra request is a wait. It hands out compressed packets with exact times, and y
 - **Damaged files:** it leaves out what is broken, reports it and goes on.
 - **For Rust,** and for every language that can call C.
 
-**What it doesn't do:** decode pictures, convert, edit, play sound or display anything. It has no DRM, no live TV and no switching between HLS qualities. If you need any of these,
+**What it doesn't do:** decode video, convert, edit, play sound or display anything. It has no DRM, no live TV and no switching between HLS qualities. If you need any of these,
 FFmpeg or your platform's player is the better choice.
 
 ## How fast is it?
@@ -91,6 +92,7 @@ the sound of a film, and [the C interface](docs/capi.md) explains the rules. The
 | `crates/huitzil-container` | All file formats and subtitles |
 | `crates/huitzil-audio` | Sound decoders |
 | `crates/huitzil-audio-adapters` | Connects sound decoders from other libraries |
+| `crates/huitzil-subtitles` | Draws subtitles |
 | `crates/huitzil-hls` | HLS playlists and segments |
 | `crates/huitzil-transport-http` | The network readers |
 | `crates/huitzil-capi` | The C library |

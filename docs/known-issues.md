@@ -79,6 +79,16 @@ Off by default. [http3.md](http3.md#open) has its own list. The most important p
 - **Damaged MPEG-TS:** a false size in an Opus stream can make the reader hold up to 8 MB for a frame that never comes, and one call can read through up to 200 MB
   before it finds the next packet. An abort ends it.
 
+## Drawing subtitles
+
+- **After a skip** a subtitle that began before the place where reading resumes is missing until the next one, in every format that doesn't repeat it.
+- **SRT and WebVTT:** when two lines overlap in time and the first one ends, the second moves into its place.
+- **WebVTT:** styles from the file's header, regions and vertical writing are ignored. The words that belong above others (ruby) follow in brackets.
+- **ASS:** only the words are shown, at the bottom of the picture.
+- **DVD:** changes of colour for single parts of a line, as in karaoke, are not applied.
+- **`ass-rs`** needs up to a quarter of a second to find the fonts of the system, and once more when a line needs letters of another script. Boxes behind the text have small gaps
+  between the words.
+
 ## Tests
 
 Some network tests have time limits and can fail on a very busy computer. They pass alone.

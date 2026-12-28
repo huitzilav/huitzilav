@@ -29,7 +29,7 @@ December 2026:
 
 For tests and tools only: `rcgen` and its helpers (MIT or Apache-2.0) for test certificates, and `libfuzzer-sys` (MIT or Apache-2.0, and NCSA) for the fuzz targets. The
 [comparison on Android](../compare/android/README.md) uses Media3 and OkHttp (Apache-2.0), and the [comparison on a PC](../compare/ffmpeg/README.md) FFmpeg (LGPL-2.1 or later) as finished libraries.
-The [Linux player](../player/README.md) for tests uses SDL (Zlib, through `sdl3`, MIT), `cros-codecs` ([a copy with one fix](https://github.com/huitzilav/cros-codecs)) and `cros-libva` (BSD-3-Clause) with the system's VA-API driver, `glow` (MIT, Apache-2.0 or Zlib) and `ab_glyph` (Apache-2.0) for subtitle letters. Its HDR conversion follows Report ITU-R BT.2390 and Recommendation ITU-R BT.2100.
+The [Linux player](../player/README.md) for tests uses SDL (Zlib, through `sdl3`, MIT), `cros-codecs` ([a copy with one fix](https://github.com/huitzilav/cros-codecs)) and `cros-libva` (BSD-3-Clause) with the system's VA-API driver, `glow` (MIT, Apache-2.0 or Zlib) and [a fork of `ass-rs`](https://github.com/Zorro92/ass-rs) (MIT or Apache-2.0) for the letters of subtitles, with its libraries (MIT, Apache-2.0, BSD, Zlib or Unicode-3.0). Its HDR conversion follows Report ITU-R BT.2390 and Recommendation ITU-R BT.2100.
 None of them is part of the engine.
 
 ### The licence of fdk-aac-rs
