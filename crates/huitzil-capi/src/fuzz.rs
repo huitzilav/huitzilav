@@ -223,8 +223,11 @@ fn play(
         if track.kind == ffi::HUITZIL_SUBTITLE {
             indices.push(i);
             subtitles::huitzil_subtitles_open(&track, &renderer, ptr::null(), &mut sub);
+        } else if track.kind == ffi::HUITZIL_VIDEO {
+            let channel = 1 << (format.track_count % 4);
+            subtitles::huitzil_captions_open(&track, channel, &renderer, ptr::null(), &mut sub);
         }
-        subtitles.push(sub);
+        subtitles.push((sub, track));
     }
     assert_eq!(
         extra::huitzil_deliver_earlier_subtitles(h, indices.as_ptr(), indices.len() as _),
@@ -281,18 +284,21 @@ fn play(
             }
             touch(p.side_data, p.side_data_count);
             decode(sounds[p.track as usize], &p);
-            let sub = subtitles[p.track as usize];
+            let (sub, track) = subtitles[p.track as usize];
             if !sub.is_null() {
                 subtitles::huitzil_subtitles_push(sub, &p);
+                subtitles::huitzil_caption_channels(&track, &p, &mut 0);
             }
             assert_eq!(huitzil_packet_free(h, &mut p), 0);
         }
-        for &sub in subtitles.iter().filter(|p| !p.is_null()) {
+        for &(sub, _) in subtitles.iter().filter(|(p, _)| !p.is_null()) {
+            draw(sub);
+            assert_eq!(subtitles::huitzil_subtitles_end(sub), 0);
             draw(sub);
             assert_eq!(subtitles::huitzil_subtitles_reset(sub), 0);
         }
     }
-    for sub in subtitles {
+    for (sub, _) in subtitles {
         assert_eq!(subtitles::huitzil_subtitles_destroy(sub), 0);
     }
     for decoder in sounds {

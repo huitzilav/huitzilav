@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* ABI 1.14. Zero initialize descriptors and set struct_size = sizeof(object)
+/* ABI 1.15. Zero initialize descriptors and set struct_size = sizeof(object)
  * including on outputs. Future trailing bytes are ignored. All pointers must
  * be aligned, live, and non-overlapping. Serialize the calls on a handle, except huitzil_interrupt. Callbacks
  * must not throw, reenter (except huitzil_interrupt), or retain borrowed buffers. Keep opaque contexts
@@ -337,6 +337,7 @@ typedef struct huitzil_subtitles huitzil_subtitles;
 enum { HUITZIL_RGBA=1, HUITZIL_MASK=2 };          /* kind of an image */
 enum { HUITZIL_IMAGE_FORCED=1 };                  /* flag of an image */
 enum { HUITZIL_TEXT_BOLD=1, HUITZIL_TEXT_BOX=2 }; /* flags of a text style */
+enum { HUITZIL_CC1=1, HUITZIL_CC2=2, HUITZIL_CC3=4, HUITZIL_CC4=8 }; /* closed caption channels */
 
 typedef struct huitzil_image {
     uint32_t struct_size;
@@ -379,7 +380,7 @@ typedef struct huitzil_text_renderer {  /* the host's own renderer for ASS scrip
     /* Draw all lines of a complete ASS script (UTF-8, v4.00+, len bytes and a NUL) as they look at time zero, in a picture of this size.
      * Set *images and *count. They live until the next callback and are copied. id is ignored. Returns HUITZIL_OK or an error. */
     int32_t (*draw)(void *opaque, const char *script, uint64_t len, uint32_t width, uint32_t height, const huitzil_image **images, uint64_t *count);
-    void (*close)(void *opaque); /* optional, once for every successful huitzil_subtitles_open, at destroy */
+    void (*close)(void *opaque); /* optional, once for every successful open, at destroy */
     uint64_t reserved[3];
 } huitzil_text_renderer;
 
@@ -395,10 +396,20 @@ int32_t huitzil_subtitles_draw(huitzil_subtitles *, int64_t time_us, uint32_t wi
 int32_t huitzil_subtitles_reset(huitzil_subtitles *);
 int32_t huitzil_subtitles_destroy(huitzil_subtitles *);
 
+/* Closed captions (CEA-608) lie inside H.264, HEVC and MPEG-2 video, and no track lists them. ABI 1.15, check the
+ * capability "captions". Sets the bits of the channels that this packet of a video track has commands for, or 0.
+ * Cheap enough for every packet: a channel can first appear late in a film. Of the track codec and bitstream count. */
+int32_t huitzil_caption_channels(const huitzil_track *, const huitzil_packet *, uint32_t *channels);
+/* Draws one channel. Needs a renderer. Then use the calls for subtitles above, and push every packet of the video track
+ * in the order they come. A missing pts is fine here, and dts counts. Only the captions are copied. */
+int32_t huitzil_captions_open(const huitzil_track *video, uint32_t channel, const huitzil_text_renderer *, const huitzil_text_style *, huitzil_subtitles **);
+/* Call after the last packet: only then can next_change_us name the last captions. Reset takes it back. */
+int32_t huitzil_subtitles_end(huitzil_subtitles *);
+
 /* Major in high 16 bits. Capabilities are NUL-terminated format names
  * (mkv, mp4, ts, flac, ogg, wav, avi, rawaudio, srt, webvtt, ass, sup, hls) or
  * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance",
- * "hls_set_seek_tolerance", "audio", "subtitles" or "earlier_subtitles". */
+ * "hls_set_seek_tolerance", "audio", "subtitles", "captions" or "earlier_subtitles". */
 uint32_t huitzil_abi_version(void);
 int32_t huitzil_has_capability(const char *name);
 /* kind 0 = header, 1 = packet. needed includes each NUL. Short buffers are unchanged. */

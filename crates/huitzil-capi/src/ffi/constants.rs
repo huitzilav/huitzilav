@@ -172,3 +172,7 @@ pub const HUITZIL_MASK: u32 = 2;
 pub const HUITZIL_IMAGE_FORCED: u32 = 1;
 pub const HUITZIL_TEXT_BOLD: u32 = 1;
 pub const HUITZIL_TEXT_BOX: u32 = 2;
+pub const HUITZIL_CC1: u32 = 1;
+pub const HUITZIL_CC2: u32 = 2;
+pub const HUITZIL_CC3: u32 = 4;
+pub const HUITZIL_CC4: u32 = 8;

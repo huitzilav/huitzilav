@@ -368,7 +368,7 @@ fn call(h: *mut Handle, f: impl FnOnce(&mut State) -> Call) -> i32 {
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_abi_version() -> u32 {
-    catch_unwind(|| (1 << 16) | 14).unwrap_or(0)
+    catch_unwind(|| (1 << 16) | 15).unwrap_or(0)
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
@@ -385,7 +385,7 @@ extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
             name,
             b"hls" | b"hls_start_hint" | b"hls_seek_tolerance" | b"hls_set_seek_tolerance"
         ) && cfg!(feature = "hls"))
-            || (name == b"subtitles" && cfg!(feature = "subtitles"))
+            || (matches!(name, b"subtitles" | b"captions") && cfg!(feature = "subtitles"))
             || (name == b"audio" && cfg!(feature = "audio"))
         {
             return 1;
@@ -831,7 +831,28 @@ extern "C" fn huitzil_subtitles_open(
 }
 #[cfg(not(feature = "subtitles"))]
 #[unsafe(no_mangle)]
+extern "C" fn huitzil_captions_open(
+    _: *const Track,
+    _: u32,
+    _: *const TextRenderer,
+    _: *const TextStyle,
+    _: *mut Ptr,
+) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_caption_channels(_: *const Track, _: *const Packet, _: *mut u32) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
 extern "C" fn huitzil_subtitles_push(_: Ptr, _: *const Packet) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_subtitles_end(_: Ptr) -> i32 {
     Status::Unsupported as i32
 }
 #[cfg(not(feature = "subtitles"))]

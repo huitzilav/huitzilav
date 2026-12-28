@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Subtitle drawing for one track, independent of the demuxer.
 use super::*;
+use ffi::{HUITZIL_CC1, HUITZIL_CC2, HUITZIL_CC3, HUITZIL_CC4};
 use ffi::{HUITZIL_IMAGE_FORCED, HUITZIL_MASK, HUITZIL_RGBA, HUITZIL_TEXT_BOLD, HUITZIL_TEXT_BOX};
-use huitzil_core::{CodecConfig, Rational, SideData, SideDataKind, TrackKind};
-use huitzil_subtitles::{self as subs, Pixels};
+use huitzil_core::{CodecConfig, NalFormat, Rational, SideData, SideDataKind, TrackKind};
+use huitzil_subtitles::{self as subs, CaptionChannel, Pixels};
 use std::ffi::CString;
 
 impl From<subs::Error> for Status {
@@ -28,17 +29,40 @@ fn subtitle_codec(n: u32) -> Option<CodecId> {
     })
 }
 
-fn track(t: Track) -> Result<huitzil_core::Track, Status> {
-    Ok(huitzil_core::Track {
+/// CAPI-D35. Captions need to know how the video data is laid out.
+fn captioned(t: Track) -> Result<huitzil_core::Track, Status> {
+    let codec = match t.codec {
+        ffi::HUITZIL_CODEC_H264 => CodecId::H264,
+        ffi::HUITZIL_CODEC_HEVC => CodecId::Hevc,
+        ffi::HUITZIL_CODEC_MPEG2VIDEO => CodecId::Mpeg2Video,
+        _ => return Err(Status::Unsupported),
+    };
+    let nal_format = match t.bitstream {
+        0 => None,
+        n @ 1..=4 => Some(NalFormat::LengthPrefixed(n as u8)),
+        ffi::HUITZIL_ANNEX_B => Some(NalFormat::AnnexB),
+        _ => return Err(Status::Arg),
+    };
+    Ok(track(t, TrackKind::Video, codec, &[], nal_format))
+}
+
+fn track(
+    t: Track,
+    kind: TrackKind,
+    codec: CodecId,
+    extradata: &[u8],
+    nal_format: Option<NalFormat>,
+) -> huitzil_core::Track {
+    huitzil_core::Track {
         id: 0,
-        kind: TrackKind::Subtitle,
+        kind,
         time_base: Rational::new(t.tb_num, t.tb_den),
         codec: CodecConfig {
-            codec: subtitle_codec(t.codec).ok_or(Status::Unsupported)?,
-            extradata: bytes(t.extradata, t.extradata_size)?.to_vec(),
+            codec,
+            extradata: extradata.to_vec(),
             video: None,
             audio: None,
-            nal_format: None,
+            nal_format,
         },
         language: None,
         default: true,
@@ -52,7 +76,7 @@ fn track(t: Track) -> Result<huitzil_core::Track, Status> {
         codec_delay_ns: None,
         seek_preroll_ns: None,
         block_addition_mappings: Vec::new(),
-    })
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -191,6 +215,14 @@ fn copy_images(images: *const Image, count: u64) -> Result<Vec<subs::Image>, Sta
 }
 
 struct HostRenderer(TextRenderer);
+impl HostRenderer {
+    fn required(self) -> Result<Box<dyn subs::TextRenderer>, Status> {
+        if self.0.draw.is_none() {
+            return Err(Status::Unsupported);
+        }
+        Ok(Box::new(self))
+    }
+}
 // SAFETY: the caller serializes calls and only moves the handle if the context allows it.
 unsafe impl Send for HostRenderer {}
 impl subs::TextRenderer for HostRenderer {
@@ -214,7 +246,7 @@ impl subs::TextRenderer for HostRenderer {
     }
 }
 
-/// Opaque C handle. Only pass pointers returned by huitzil_subtitles_open.
+/// Opaque C handle. Only pass pointers returned by huitzil_subtitles_open or huitzil_captions_open.
 pub struct Subtitles {
     decoder: subs::Subtitles,
     renderer: TextRenderer,
@@ -313,35 +345,127 @@ pub(super) extern "C" fn huitzil_subtitles_open(
 ) -> i32 {
     guard(|| {
         check(out)?;
-        let track = track(input(t)?)?;
-        let renderer = if r.is_null() {
-            TextRenderer::default()
-        } else {
-            let calls = input(r)?;
-            if calls.flags != 0 || calls.draw.is_none() {
-                return Err(Status::Arg);
-            }
-            calls
-        };
-        let style = style(s)?;
-        let decoder = match track.codec.codec {
-            CodecId::SubRip | CodecId::Ass | CodecId::WebVtt => {
-                if renderer.draw.is_none() {
-                    return Err(Status::Unsupported);
+        let t = input(t)?;
+        let codec = subtitle_codec(t.codec).ok_or(Status::Unsupported)?;
+        let extradata = bytes(t.extradata, t.extradata_size)?;
+        let track = track(t, TrackKind::Subtitle, codec, extradata, None);
+        open(r, s, out, |renderer, style| {
+            Ok(match codec {
+                CodecId::SubRip | CodecId::Ass | CodecId::WebVtt => {
+                    subs::Subtitles::text(&track, renderer.required()?, style)?
                 }
-                subs::Subtitles::text(&track, Box::new(HostRenderer(renderer)), style)?
-            }
-            _ => subs::Subtitles::new(&track)?,
+                _ => subs::Subtitles::new(&track)?,
+            })
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_captions_open(
+    t: *const Track,
+    channel: u32,
+    r: *const TextRenderer,
+    s: *const TextStyle,
+    out: *mut *mut Subtitles,
+) -> i32 {
+    guard(|| {
+        check(out)?;
+        let track = captioned(input(t)?)?;
+        let channel = match channel {
+            HUITZIL_CC1 => CaptionChannel::Cc1,
+            HUITZIL_CC2 => CaptionChannel::Cc2,
+            HUITZIL_CC3 => CaptionChannel::Cc3,
+            HUITZIL_CC4 => CaptionChannel::Cc4,
+            _ => return Err(Status::Arg),
         };
-        write(
-            out,
-            Box::into_raw(Box::new(Subtitles {
-                decoder,
-                renderer,
-                cache: ImageCache::default(),
-                poisoned: false,
-            })),
-        );
+        open(r, s, out, |renderer, style| {
+            Ok(subs::Subtitles::captions(
+                &track,
+                channel,
+                renderer.required()?,
+                style,
+            )?)
+        })
+    })
+}
+
+fn open(
+    r: *const TextRenderer,
+    s: *const TextStyle,
+    out: *mut *mut Subtitles,
+    decoder: impl FnOnce(HostRenderer, subs::TextStyle) -> Result<subs::Subtitles, Status>,
+) -> Call {
+    let renderer = if r.is_null() {
+        TextRenderer::default()
+    } else {
+        let calls = input(r)?;
+        if calls.flags != 0 || calls.draw.is_none() {
+            return Err(Status::Arg);
+        }
+        calls
+    };
+    let decoder = decoder(HostRenderer(renderer), style(s)?)?;
+    write(
+        out,
+        Box::into_raw(Box::new(Subtitles {
+            decoder,
+            renderer,
+            cache: ImageCache::default(),
+            poisoned: false,
+        })),
+    );
+    Ok(Status::Ok)
+}
+
+/// The host's own bytes, for calls that keep nothing of them.
+struct Borrowed(&'static [u8]);
+impl HostBuffer for Borrowed {
+    fn bytes(&self) -> &[u8] {
+        self.0
+    }
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        unreachable!("subtitle packets are only read")
+    }
+}
+
+/// CAPI-D35. Only for the length of a call. Video packets are large, and captions a few bytes of them.
+fn packet(p: &Packet) -> Result<huitzil_core::Packet, Status> {
+    let time = |t| (t != i64::MIN).then_some(t);
+    Ok(huitzil_core::Packet {
+        track_id: 0,
+        pts: time(p.pts),
+        dts: time(p.dts),
+        duration: p.duration.max(0),
+        data: PacketBuf::Host(Box::new(Borrowed(bytes(p.data.cast(), p.size)?))),
+        side_data: Vec::new(),
+        keyframe: true,
+        pos: 0,
+        trim_start_samples: 0,
+        trim_end_samples: 0,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_caption_channels(
+    t: *const Track,
+    p: *const Packet,
+    out: *mut u32,
+) -> i32 {
+    guard(|| {
+        check(out)?;
+        write(out, 0);
+        let track = captioned(input(t)?)?;
+        let packet = packet(&input(p)?)?;
+        let found = subs::caption_channels(&track, &packet).fold(0, |found, channel| {
+            found
+                | match channel {
+                    CaptionChannel::Cc1 => HUITZIL_CC1,
+                    CaptionChannel::Cc2 => HUITZIL_CC2,
+                    CaptionChannel::Cc3 => HUITZIL_CC3,
+                    CaptionChannel::Cc4 => HUITZIL_CC4,
+                }
+        });
+        write(out, found);
         Ok(Status::Ok)
     })
 }
@@ -350,11 +474,7 @@ pub(super) extern "C" fn huitzil_subtitles_open(
 pub(super) extern "C" fn huitzil_subtitles_push(h: *mut Subtitles, p: *const Packet) -> i32 {
     call(h, |h| {
         let p = input(p)?;
-        if p.pts == i64::MIN {
-            return Err(Status::Data);
-        }
-        let data = bytes(p.data.cast(), p.size)?;
-        let mut side_data = Vec::new();
+        let mut packet = packet(&p)?;
         if p.side_data_count != 0 {
             check(p.side_data)?;
             if !fits_slice(
@@ -368,7 +488,7 @@ pub(super) extern "C" fn huitzil_subtitles_push(h: *mut Subtitles, p: *const Pac
             // SAFETY: the host keeps the packet list alive through push.
             let e = input(unsafe { p.side_data.add(i) })?;
             if e.kind == ffi::HUITZIL_BLOCK_ADDITIONAL {
-                side_data.push(SideData {
+                packet.side_data.push(SideData {
                     kind: SideDataKind::BlockAdditional,
                     id: e.id,
                     mapping_type: e.mapping_type,
@@ -376,18 +496,15 @@ pub(super) extern "C" fn huitzil_subtitles_push(h: *mut Subtitles, p: *const Pac
                 });
             }
         }
-        h.decoder.push(&huitzil_core::Packet {
-            track_id: 0,
-            pts: Some(p.pts),
-            dts: None,
-            duration: p.duration.max(0),
-            data: PacketBuf::from_vec(data.to_vec()),
-            side_data,
-            keyframe: true,
-            pos: 0,
-            trim_start_samples: 0,
-            trim_end_samples: 0,
-        })?;
+        h.decoder.push(&packet)?;
+        Ok(Status::Ok)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_subtitles_end(h: *mut Subtitles) -> i32 {
+    call(h, |h| {
+        h.decoder.end();
         Ok(Status::Ok)
     })
 }

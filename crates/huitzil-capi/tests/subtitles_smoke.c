@@ -14,7 +14,10 @@ LAYOUT(huitzil_text_renderer,56,draw,16,32);
 
 #if !EXPECT_SUBTITLES
 int main(void) {
-    assert(!huitzil_has_capability("subtitles"));
+    assert(!huitzil_has_capability("subtitles") && !huitzil_has_capability("captions"));
+    assert(huitzil_captions_open(NULL,0,NULL,NULL,NULL)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_caption_channels(NULL,NULL,NULL)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_subtitles_end(NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_text_style_default(NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_open(NULL,NULL,NULL,NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_push(NULL,NULL)==HUITZIL_E_UNSUPPORTED);
@@ -203,8 +206,86 @@ static void full_queue(void) {
     assert(huitzil_subtitles_destroy(h)==0);
 }
 
+static uint8_t odd(uint8_t b) {
+    int ones=0;
+    for (int i=0;i<7;i++) ones+=b>>i&1;
+    return ones%2 ? b : b|128;
+}
+/* A picture with one pair of caption bytes, as MPEG-2 or as H.264 behind its length. */
+static huitzil_packet picture(uint8_t *buf, int avc, int field, uint8_t a, uint8_t b) {
+    const uint8_t mpeg[]={0,0,1,0xb2}, sei[]={0,0,0,18,6,4,14,0xb5,0,0x31};
+    const uint8_t cc[]={'G','A','9','4',3,0xc1,255,(uint8_t)(0xfc|field),odd(a),odd(b),255,0x80};
+    size_t head=avc ? sizeof sei : sizeof mpeg;
+    memcpy(buf,avc ? sei : mpeg,head);
+    memcpy(buf+head,cc,sizeof cc);
+    return (huitzil_packet){.struct_size=sizeof(huitzil_packet),.data=buf,.size=head+sizeof cc-!avc,.dts=INT64_MIN};
+}
+
+static int32_t draw_caption(void *opaque, const char *script, uint64_t len, uint32_t w, uint32_t h,
+                            const huitzil_image **images, uint64_t *count) {
+    static huitzil_image i;
+    i=(huitzil_image){.struct_size=sizeof i,.kind=HUITZIL_MASK,.width=2,.height=2,.pixels=ink,.size=4};
+    assert(w==640 && h==360 && strlen(script)==len && strstr(script,"}Hi\n"));
+    ++*(int *)opaque;
+    *images=&i; *count=1;
+    return 0;
+}
+static void close_caption(void *opaque) { *(int *)opaque+=100; }
+
+static void captions(void) {
+    uint8_t buf[64];
+    uint32_t found=9;
+    int calls=0;
+    huitzil_subtitles *h=NULL;
+    huitzil_picture pic={.struct_size=sizeof pic};
+    huitzil_text_renderer r={.struct_size=sizeof r,.opaque=&calls,.draw=draw_caption,.close=close_caption};
+    huitzil_track t=track(HUITZIL_CODEC_MPEG2VIDEO), signs=track(HUITZIL_CODEC_HDMVPGS), avc=track(HUITZIL_CODEC_H264);
+
+    /* 0x29 turns on painting directly to the screen. Bit 3 of the byte before is the second channel of a field. */
+    huitzil_packet p=picture(buf,0,0,0x14,0x29);
+    assert(huitzil_caption_channels(&t,&p,&found)==0 && found==HUITZIL_CC1);
+    p=picture(buf,0,1,0x1d,0x29);
+    assert(huitzil_caption_channels(&t,&p,&found)==0 && found==HUITZIL_CC4);
+    p=picture(buf,0,0,'H','i');
+    assert(huitzil_caption_channels(&t,&p,&found)==0 && found==0);
+    p=picture(buf,1,1,0x15,0x29);
+    avc.bitstream=HUITZIL_LENGTH_PREFIXED_4;
+    assert(huitzil_caption_channels(&avc,&p,&found)==0 && found==HUITZIL_CC3);
+    avc.bitstream=HUITZIL_ANNEX_B;
+    assert(huitzil_caption_channels(&avc,&p,&found)==0 && found==0);
+    avc.bitstream=9; found=9;
+    assert(huitzil_caption_channels(&avc,&p,&found)==HUITZIL_E_ARG && found==0);
+    assert(huitzil_caption_channels(&signs,&p,&found)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_caption_channels(NULL,&p,&found)==HUITZIL_E_ARG && huitzil_caption_channels(&t,NULL,&found)==HUITZIL_E_ARG);
+    assert(huitzil_caption_channels(&t,&p,NULL)==HUITZIL_E_ARG);
+    p.data=NULL;
+    assert(huitzil_caption_channels(&t,&p,&found)==HUITZIL_E_ARG);
+
+    assert(huitzil_captions_open(&t,0,&r,NULL,&h)==HUITZIL_E_ARG && huitzil_captions_open(&t,3,&r,NULL,&h)==HUITZIL_E_ARG);
+    assert(huitzil_captions_open(&t,HUITZIL_CC1,&r,NULL,NULL)==HUITZIL_E_ARG);
+    assert(huitzil_captions_open(&t,HUITZIL_CC1,NULL,NULL,&h)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_captions_open(&signs,HUITZIL_CC1,&r,NULL,&h)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_captions_open(&t,HUITZIL_CC1,&r,NULL,&h)==0 && !calls);
+    for (int again=0;again<2;again++) {
+        p=picture(buf,0,0,0x14,0x29); p.pts=40; p.dts=-40;
+        assert(huitzil_subtitles_push(h,&p)==0);
+        p=picture(buf,0,0,'H','i'); p.pts=INT64_MIN; p.dts=0;
+        assert(huitzil_subtitles_push(h,&p)==0);
+        memset(buf,0,sizeof buf);
+        /* A picture before 40 ms could still come. */
+        assert(huitzil_subtitles_draw(h,0,640,360,&pic)==0 && !pic.images && pic.next_change_us==INT64_MIN);
+        assert(huitzil_subtitles_end(h)==0);
+        assert(huitzil_subtitles_draw(h,0,640,360,&pic)==0 && !pic.images && pic.next_change_us==40000);
+        assert(huitzil_subtitles_draw(h,40000,640,360,&pic)==0 && pic.changed && pic.image_count==1 && calls==again+1);
+        assert(huitzil_subtitles_reset(h)==0);
+    }
+    assert(huitzil_subtitles_end(NULL)==HUITZIL_E_ARG);
+    assert(huitzil_subtitles_destroy(h)==0 && calls==102);
+}
+
 int main(void) {
-    assert(huitzil_has_capability("subtitles"));
+    assert(huitzil_has_capability("subtitles") && huitzil_has_capability("captions"));
+    captions();
     pgs();
     text();
     full_queue();

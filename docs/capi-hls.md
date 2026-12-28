@@ -1,6 +1,6 @@
 # HLS in the C interface
 
-This page is part of [the C interface](capi.md), ABI 1.14. The library parses the playlist, picks segments, demuxes and seeks. The host does all the
+This page is part of [the C interface](capi.md), ABI 1.15. The library parses the playlist, picks segments, demuxes and seeks. The host does all the
 fetching, so its login headers, connection pool and cancelling stay in one place.
 
 ## What the host does

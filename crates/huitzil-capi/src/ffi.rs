@@ -77,7 +77,13 @@ declarations! {
     #[cfg(feature="subtitles")]
     subtitles::huitzil_subtitles_open(t: *const Track, r: *const TextRenderer, s: *const TextStyle, out: *mut *mut Subtitles) -> i32;
     #[cfg(feature="subtitles")]
+    subtitles::huitzil_captions_open(t: *const Track, channel: u32, r: *const TextRenderer, s: *const TextStyle, out: *mut *mut Subtitles) -> i32;
+    #[cfg(feature="subtitles")]
+    subtitles::huitzil_caption_channels(t: *const Track, p: *const Packet, out: *mut u32) -> i32;
+    #[cfg(feature="subtitles")]
     subtitles::huitzil_subtitles_push(h: *mut Subtitles, p: *const Packet) -> i32;
+    #[cfg(feature="subtitles")]
+    subtitles::huitzil_subtitles_end(h: *mut Subtitles) -> i32;
     #[cfg(feature="subtitles")]
     subtitles::huitzil_subtitles_draw(h: *mut Subtitles, time: i64, width: u32, height: u32, out: *mut Picture) -> i32;
     #[cfg(feature="subtitles")]

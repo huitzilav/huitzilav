@@ -1,6 +1,6 @@
 # C interface (`huitzil-capi`)
 
-The engine's C interface, ABI 1.14: a shared library, a static library and one hand-written header,
+The engine's C interface, ABI 1.15: a shared library, a static library and one hand-written header,
 [huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files, [HLS](capi-hls.md), [sound decoders](#sound-decoders) and [subtitle drawing](#subtitle-drawing).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
 
@@ -176,7 +176,7 @@ borrowed pointers remain valid until destroy. Use the same single-caller rule as
 
 - **Panics and pointers:** every export catches panics. Pointers, lengths and `struct_size` are checked before use as far as C allows.
 - **Layout:** a C test program checks struct sizes and offsets at compile time, then opens, reads and seeks through the library.
-- **Fuzzing:** the `capi` fuzz target drives the exported functions with short reads, forward-only sources, interrupts, sound decoders and subtitle drawing.
+- **Fuzzing:** the `capi` fuzz target drives the exported functions with short reads, forward-only sources, interrupts, sound decoders, subtitle drawing and closed captions.
 
 ## Standalone subtitles
 
@@ -310,6 +310,28 @@ Images can extend beyond it. Rows are packed from top to bottom. `HUITZIL_RGBA` 
 multiplied by alpha. `HUITZIL_MASK` has one byte of coverage per pixel. Multiply the alpha of its straight RGBA `color`
 by coverage divided by 255. `HUITZIL_IMAGE_FORCED` marks images meant to show even with subtitles off.
 Cache pixels by `id` within one handle, including across resets. Position, colour and flags can change with the same id.
+
+### Closed captions
+
+American films and channels often have captions in CEA-608 inside the H.264, HEVC or MPEG-2 video. No track lists them.
+ABI 1.15 (65551) adds the capability `captions`, which comes with the feature `subtitles`.
+
+| Call | What it does |
+|---|---|
+| `huitzil_caption_channels(track, packet, channels)` | Sets the bits `HUITZIL_CC1` to `HUITZIL_CC4` for the channels this video packet has commands for, or 0 |
+| `huitzil_captions_open(track, channel, renderer, style, out)` | Opens one channel of a video track. It needs a [renderer](#text-renderer) |
+| `huitzil_subtitles_end(h)` | Says that no more packets come |
+
+Ask every video packet for its channels and collect the bits. The call reads the packet in place and costs next to nothing. A channel can first
+appear late in a film. CC1 is usually English and CC3 Spanish. An HLS playlist can name them (`INSTREAM-ID`), and the language is known only there.
+
+Of the track, `codec`, `tb_num`, `tb_den` and `bitstream` count. Another codec gives `HUITZIL_E_UNSUPPORTED`. Push every packet of
+the video track in the order they come, with `dts` too, and not only those with captions. Only the few caption bytes are copied. A missing
+`pts` is no error here.
+
+Video packets come in another order than the pictures. So `next_change_us` names a caption only when no picture before it can still
+come. After the last packet call `huitzil_subtitles_end`, or the last captions are never named. If you draw for every picture of the film
+instead of waiting for that time, you don't need the call. `huitzil_subtitles_reset` after a seek takes it back.
 
 ### Text renderer
 
