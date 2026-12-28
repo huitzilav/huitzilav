@@ -116,7 +116,8 @@ Good places to start reading:
 | Xbox | Real films, inside Bale |
 | Android | Compared with other readers on one phone |
 | Windows | The tests pass after every push. No app outside the Xbox has used it |
-| macOS, iOS, tvOS | Not tested. The parsers use no system functions, the network code does |
+| macOS | The tests pass on a Mac with an Intel processor. No app has used it |
+| iOS, tvOS | Not tested. The parsers use no system functions, the network code does |
 
 The first app to use it is Bale, a client for the Silo media server on Xbox. The engine itself is not tied to a server or a platform.
 
