@@ -234,6 +234,7 @@ impl Drop for Subtitles {
 #[derive(Default)]
 struct ImageCache {
     last_id: u64,
+    place: [f64; 4],
     pixels: Vec<(Pixels, u64)>,
     images: Vec<Image>,
 }
@@ -246,9 +247,9 @@ fn buffer(p: &Pixels) -> &Arc<Vec<u8>> {
 
 impl ImageCache {
     // CAPI-D33. Keep the last nonempty picture alive so a new allocation cannot reuse its address.
-    fn update(&mut self, images: &[subs::Image]) -> Result<(), Status> {
+    fn update(&mut self, images: &[subs::Image]) {
         if images.is_empty() {
-            return Ok(());
+            return;
         }
         let mut next = Vec::with_capacity(images.len());
         self.images.clear();
@@ -261,8 +262,7 @@ impl ImageCache {
             {
                 *id
             } else {
-                self.last_id = self.last_id.checked_add(1).ok_or(Status::Limit)?;
-
+                self.last_id += 1;
                 self.last_id
             };
             next.push((image.pixels.clone(), id));
@@ -286,7 +286,6 @@ impl ImageCache {
             });
         }
         self.pixels = next;
-        Ok(())
     }
 }
 
@@ -411,15 +410,18 @@ pub(super) extern "C" fn huitzil_subtitles_draw(
     }
     call(h, |h| {
         let picture = h.decoder.draw(time, (w, height))?;
+        let place = picture.place(w.into(), height.into());
+        let moved = !picture.images.is_empty() && place != h.cache.place;
         if picture.changed {
-            h.cache.update(picture.images)?
+            h.cache.update(picture.images);
         }
+        h.cache.place = place;
         let mut result = Picture {
             struct_size: size_of::<Picture>() as _,
-            changed: picture.changed.into(),
+            changed: (picture.changed || moved).into(),
             canvas_width: picture.canvas.0,
             canvas_height: picture.canvas.1,
-            place: picture.place(w.into(), height.into()),
+            place,
             images: if picture.images.is_empty() {
                 ptr::null()
             } else {
@@ -486,10 +488,10 @@ mod tests {
                 },
                 forced: false,
             };
-            cache.update(&[image.clone(), image]).unwrap();
+            cache.update(&[image.clone(), image]);
             assert_eq!((cache.images[0].id, cache.images[1].id), (1, 1));
             assert_eq!(cache.images[1].color, [color; 4]);
-            cache.update(&[]).unwrap();
+            cache.update(&[]);
         }
     }
 

@@ -383,7 +383,7 @@ typedef struct huitzil_text_renderer {  /* the host's own renderer for ASS scrip
     uint64_t reserved[3];
 } huitzil_text_renderer;
 
-int32_t huitzil_text_style_default(huitzil_text_style *);   /* fills in TextStyle::default(); font points to a static string */
+int32_t huitzil_text_style_default(huitzil_text_style *);   /* fills in the defaults. font points to a static string */
 /* Only codec, tb_num, tb_den and extradata count. SRT, WebVTT and plain ASS need a renderer.
  * PGS, DVB and DVD need none. The renderer and style are copied. NULL style selects the defaults. */
 int32_t huitzil_subtitles_open(const huitzil_track *, const huitzil_text_renderer *, const huitzil_text_style *, huitzil_subtitles **);

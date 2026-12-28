@@ -301,7 +301,7 @@ Before a Matroska seek call `huitzil_deliver_earlier_subtitles` with the track i
 before the landing that follow the first picture. A line may still be on screen at the target.
 
 Draw at increasing times. The picture and pixels last until the next call on this subtitle handle.
-Even when `changed` is zero you get the full list, from bottom to top. With no images the pointer is NULL and the count is zero.
+A change of placement also sets `changed` while images are visible. Even when `changed` is zero you get the full list, from bottom to top. With no images the pointer is NULL and the count is zero.
 On error clear the display until the next picture. `next_change_us` says when to draw again if no packet comes first.
 `INT64_MIN` means there is no known change.
 

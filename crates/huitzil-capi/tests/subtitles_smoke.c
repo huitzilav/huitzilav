@@ -71,6 +71,8 @@ static void pgs(void) {
     assert(i->struct_size==sizeof *i && i->kind==HUITZIL_RGBA && i->id==1 && i->flags==HUITZIL_IMAGE_FORCED);
     assert(i->x==100 && i->y==900 && i->width==2 && i->height==1 && i->size==8 && !memcmp(i->pixels,pixels,8));
     assert(huitzil_subtitles_draw(h,150000,960,500,&pic)==0 && !pic.changed && pic.images==i && pic.images->id==1);
+    assert(huitzil_subtitles_draw(h,160000,1920,1080,&pic)==0 && pic.changed && pic.images->id==1 && pic.place[1]==0);
+    assert(huitzil_subtitles_draw(h,170000,1920,1080,&pic)==0 && !pic.changed && pic.images->id==1);
     assert(huitzil_subtitles_draw(h,200000,960,500,&pic)==0 && pic.changed && pic.images->id==2 && pic.next_change_us==INT64_MIN);
     assert(huitzil_subtitles_reset(h)==0 && huitzil_subtitles_draw(h,0,960,500,&pic)==0 && pic.changed && !pic.images);
     assert(huitzil_subtitles_push(h,&p)==0 && huitzil_subtitles_draw(h,200000,960,500,&pic)==0 && pic.images->id==3);
