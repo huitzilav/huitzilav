@@ -176,7 +176,7 @@ borrowed pointers remain valid until destroy. Use the same single-caller rule as
 
 - **Panics and pointers:** every export catches panics. Pointers, lengths and `struct_size` are checked before use as far as C allows.
 - **Layout:** a C test program checks struct sizes and offsets at compile time, then opens, reads and seeks through the library.
-- **Fuzzing:** the `capi` fuzz target drives the exported functions with short reads, forward-only sources, interrupts and the built-in sound decoders.
+- **Fuzzing:** the `capi` fuzz target drives the exported functions with short reads, forward-only sources, interrupts, sound decoders and subtitle drawing.
 
 ## Standalone subtitles
 

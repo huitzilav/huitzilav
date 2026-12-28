@@ -24,7 +24,7 @@ subtitles = ["dep:huitzil-subtitles"]
 hls = ["dep:huitzil-hls"]
 sup = ["huitzil-container/sup"]
 ass = ["huitzil-container/ass"]
-fuzzing = ["audio"]
+fuzzing = ["audio","subtitles"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

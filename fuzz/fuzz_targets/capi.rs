@@ -2,6 +2,7 @@
 #![no_main]
 
 //! The exported C functions. An input with several parts (see [`HlsParts`]) is played as HLS, any other as a file.
+//! Draw every subtitle track, including text through a host renderer.
 
 use huitzil_core::IoError;
 use huitzil_fuzz::{Control, HlsParts, Host, MemSource};

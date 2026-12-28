@@ -129,6 +129,52 @@ fn decode(decoder: *mut audio::Audio, p: &Packet) {
     assert!(samples.iter().all(|s| s.is_finite()));
 }
 
+extern "C" fn render(
+    opaque: Ptr,
+    script: *const c_char,
+    len: u64,
+    _: u32,
+    _: u32,
+    out: *mut *const Image,
+    count: *mut u64,
+) -> i32 {
+    // SAFETY: the script is NUL-terminated, the outputs are exclusive and play keeps
+    // the image and its static coverage alive through every callback.
+    unsafe {
+        assert_eq!(CStr::from_ptr(script).to_bytes().len() as u64, len);
+        *out = opaque.cast();
+        *count = 1;
+    }
+    0
+}
+
+fn draw(h: *mut subtitles::Subtitles) {
+    let mut pic = Picture {
+        struct_size: size_of::<Picture>() as _,
+        ..Default::default()
+    };
+    let mut time = i64::MIN;
+    for _ in 0..4 {
+        let status = subtitles::huitzil_subtitles_draw(h, time, 640, 360, &mut pic);
+        assert_eq!(pic.images.is_null(), pic.image_count == 0);
+        if status != 0 {
+            assert!(pic.images.is_null());
+            break;
+        }
+        for i in 0..pic.image_count as usize {
+            // SAFETY: draw returned this array and its pixels until the next call.
+            let image = unsafe { &*pic.images.add(i) };
+            for &byte in bytes(image.pixels, image.size).unwrap() {
+                std::hint::black_box(byte);
+            }
+        }
+        if pic.next_change_us == i64::MIN {
+            break;
+        }
+        time = pic.next_change_us;
+    }
+}
+
 /// Every call a player makes on an open handle, short of destroying it.
 fn play(
     h: *mut Handle,
@@ -144,6 +190,23 @@ fn play(
     };
     assert_eq!(huitzil_format_info(h, &mut format), 0);
     let mut sounds = Vec::new();
+    let mut subtitles = Vec::new();
+    let mut indices = Vec::new();
+    let image = Image {
+        struct_size: size_of::<Image>() as _,
+        kind: ffi::HUITZIL_MASK,
+        width: 1,
+        height: 1,
+        pixels: b"x".as_ptr(),
+        size: 1,
+        ..Default::default()
+    };
+    let renderer = TextRenderer {
+        struct_size: size_of::<TextRenderer>() as _,
+        opaque: ptr::from_ref(&image).cast_mut().cast(),
+        draw: Some(render),
+        ..Default::default()
+    };
     for i in 0..format.track_count {
         let mut track = Track {
             struct_size: size_of::<Track>() as _,
@@ -156,7 +219,17 @@ fn play(
             audio::huitzil_audio_open(&track, ptr::null(), &mut decoder);
         }
         sounds.push(decoder);
+        let mut sub = ptr::null_mut();
+        if track.kind == ffi::HUITZIL_SUBTITLE {
+            indices.push(i);
+            subtitles::huitzil_subtitles_open(&track, &renderer, ptr::null(), &mut sub);
+        }
+        subtitles.push(sub);
     }
+    assert_eq!(
+        extra::huitzil_deliver_earlier_subtitles(h, indices.as_ptr(), indices.len() as _),
+        0
+    );
     let mut chapter = Chapter {
         struct_size: size_of::<Chapter>() as _,
         ..Default::default()
@@ -208,8 +281,19 @@ fn play(
             }
             touch(p.side_data, p.side_data_count);
             decode(sounds[p.track as usize], &p);
+            let sub = subtitles[p.track as usize];
+            if !sub.is_null() {
+                subtitles::huitzil_subtitles_push(sub, &p);
+            }
             assert_eq!(huitzil_packet_free(h, &mut p), 0);
         }
+        for &sub in subtitles.iter().filter(|p| !p.is_null()) {
+            draw(sub);
+            assert_eq!(subtitles::huitzil_subtitles_reset(sub), 0);
+        }
+    }
+    for sub in subtitles {
+        assert_eq!(subtitles::huitzil_subtitles_destroy(sub), 0);
     }
     for decoder in sounds {
         assert_eq!(audio::huitzil_audio_destroy(decoder), 0);
