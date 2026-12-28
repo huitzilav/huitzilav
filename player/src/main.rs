@@ -3,13 +3,13 @@
 
 mod controls;
 mod input;
-mod letters;
 mod output;
 mod playback;
 mod reader;
 mod render;
 mod report;
 mod subtitles;
+mod text;
 mod timing;
 mod video;
 mod window;
@@ -97,9 +97,7 @@ struct State {
     decoded: bool,
     pcm: std::collections::VecDeque<(huitzil_audio::AudioFormat, f64, Vec<f32>)>,
     queue: Queue,
-    text_tracks: Vec<huitzil_core::Track>,
-    subtitle: Option<usize>,
-    cues: subtitles::Cues,
+    subtitles: subtitles::Lane,
     tracks: Vec<huitzil_core::Track>,
     paused: bool,
     generation: u64,
@@ -153,6 +151,7 @@ fn play(o: &Options) -> Result<Report> {
             }
         });
         let picture = scope.spawn(|| video::run(&session, o));
+        scope.spawn(|| subtitles::run(&session));
         loop {
             let state = session.state.lock().unwrap();
             if state.done.is_some() {
@@ -188,10 +187,10 @@ fn play(o: &Options) -> Result<Report> {
                 Err(e) => session.finish(Err(e)),
                 _ => {}
             }
-            let (frame, text) = timing::next(&session, o.fast);
+            let (frame, subtitles) = timing::next(&session, o.fast, window.film());
             let wait = frame.is_none();
-            let drawing = (!o.hidden && text.is_some()).then(Instant::now);
-            if window.show(frame, text).is_err() {
+            let drawing = (!o.hidden && subtitles.is_some()).then(Instant::now);
+            if window.show(frame, subtitles).is_err() {
                 window.disable(&session)
             } else if let Some(start) = drawing {
                 session

@@ -4,6 +4,7 @@ mod overlay;
 use crate::{
     Failure::Open,
     Result,
+    subtitles::Shown,
     video::{Frame, Picture, Storage},
 };
 use glow::{Context, HasContext, NativeProgram, NativeTexture};
@@ -122,7 +123,7 @@ impl Egl {
     }
 }
 
-const VERTEX: &str = r#"#version 300 es
+const WHOLE: &str = r#"#version 300 es
 out vec2 uv;
 void main(){
     vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
@@ -130,12 +131,12 @@ void main(){
     gl_Position=vec4(p*2.0-1.0,0.0,1.0);
 }"#;
 
-fn program(gl: &Context, fragment: &str) -> Result<NativeProgram> {
+fn program(gl: &Context, vertex: &str, fragment: &str) -> Result<NativeProgram> {
     // SAFETY: the current GLES 3 context owns the program and both shaders.
     unsafe {
         let p = gl.create_program().map_err(|_| Open)?;
         for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
+            (glow::VERTEX_SHADER, vertex),
             (glow::FRAGMENT_SHADER, fragment),
         ] {
             let shader = gl.create_shader(kind).map_err(|_| Open)?;
@@ -204,7 +205,7 @@ fn fit(ratio: f64, width: u32, height: u32) -> (u32, u32) {
 }
 
 impl Renderer {
-    pub fn new(video: &VideoSubsystem, params: VideoParams, subtitles: bool) -> Result<Self> {
+    pub fn new(video: &VideoSubsystem, params: VideoParams) -> Result<Self> {
         let screen = video
             .get_primary_display()
             .and_then(|d| d.get_usable_bounds())
@@ -237,11 +238,8 @@ impl Renderer {
             })
         };
         let egl = Egl::load(video)?;
-        let program = program(&gl, include_str!("picture.frag"))?;
-        let mut overlay = overlay::Overlay::default();
-        if subtitles {
-            overlay.prepare(&gl, program)?;
-        }
+        let overlay = overlay::Overlay::new(&gl)?;
+        let program = program(&gl, WHOLE, include_str!("picture.frag"))?;
         Ok(Self {
             gl,
             egl,
@@ -287,9 +285,16 @@ impl Renderer {
         let _ = self.window.set_fullscreen(self.fullscreen);
     }
 
-    pub fn draw(&mut self, frame: Option<Frame>, text: Option<String>) -> Result<()> {
-        if let Some(text) = text {
-            self.overlay.set(text)
+    /// Where the film is in the window: left, top, width and height.
+    pub fn area(&self) -> [u32; 4] {
+        let (sw, sh) = self.window.size_in_pixels();
+        let (w, h) = fit(aspect(&self.params), sw, sh);
+        [sw.saturating_sub(w) / 2, sh.saturating_sub(h) / 2, w, h]
+    }
+
+    pub fn draw(&mut self, frame: Option<Frame>, subtitles: Option<Shown>) -> Result<()> {
+        if let Some(shown) = subtitles {
+            self.overlay.set(&self.gl, shown)?
         }
         if let Some(frame) = frame {
             self.previous = self.current.replace(frame)
@@ -302,15 +307,14 @@ impl Renderer {
         let picture = frame.picture.clone();
         let planes = self.textures(&picture)?;
         let (sw, sh) = self.window.size_in_pixels();
-        let (w, h) = fit(aspect(&self.params), sw, sh);
+        let film = self.area();
+        let [x, y, w, h] = film.map(|n| n as i32);
         let gl = &self.gl;
-        let x = (sw as i32 - w as i32) / 2;
-        let y = (sh as i32 - h as i32) / 2;
         self.uniforms(&picture, size.width, size.height, top_left);
         // SAFETY: textures and program belong to the current context. The
         // vertex shader generates a triangle without client-side arrays.
         unsafe {
-            gl.viewport(x, y, w as i32, h as i32);
+            gl.viewport(x, sh as i32 - y - h, w, h);
             gl.clear(glow::COLOR_BUFFER_BIT);
             for (i, texture) in planes.into_iter().enumerate() {
                 gl.active_texture(glow::TEXTURE0 + i as u32);
@@ -321,7 +325,7 @@ impl Renderer {
                 return Err(Open);
             }
         }
-        self.overlay.draw(gl, self.program, x, y, w, h)?;
+        self.overlay.draw(gl, film, (sw, sh))?;
         self.window.gl_swap_window();
         Ok(())
     }
@@ -343,6 +347,7 @@ impl Renderer {
         let (cw, ch) = (picture.size.width as f32, picture.size.height as f32);
         // SAFETY: uniform types and locations match the linked program.
         unsafe {
+            gl.use_program(Some(self.program));
             let loc = |key| gl.get_uniform_location(self.program, key);
             gl.uniform_2_f32(loc("crop").as_ref(), w as f32 / cw, h as f32 / ch);
             gl.uniform_2_f32(

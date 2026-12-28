@@ -45,13 +45,14 @@ fn switch_and_seek_while_paused() {
         eprintln!("Skipping subtitle playback because VA-API is unavailable");
         return;
     }
+    // The first pause is longer, for looking at the fonts of the system.
     let json = run(
         "lines",
         &[
             "--subtitle",
             "2",
             "--play",
-            "go 0.3; pause 0.4; subtitle off; go 0.5; pause 0.4; subtitle 2; pause 0.4; go 0.3; pause 0.4",
+            "go 0.3; pause 3; subtitle off; go 0.5; pause 0.4; subtitle 2; pause 0.4; go 0.3; pause 0.4",
         ],
         0,
     );

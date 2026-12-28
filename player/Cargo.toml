@@ -9,7 +9,9 @@ publish = false
 [workspace]
 
 [dependencies]
-ab_glyph = "0.2"
+# The published version draws everything bold and knows no italics yet, so this is the state of a fork.
+ass-core = { git = "https://github.com/Zorro92/ass-rs", rev = "da9d5bbb59cbd8d72c96f170961d5bd486b00e9e" }
+ass-renderer = { git = "https://github.com/Zorro92/ass-rs", rev = "da9d5bbb59cbd8d72c96f170961d5bd486b00e9e", default-features = false, features = ["software-backend"] }
 # Release 0.0.6 with one fix, for HEVC slices with more than 32 entry points. See "Picture and sound" in README.md.
 cros-codecs = { git = "https://github.com/huitzilav/cros-codecs", rev = "b1420178a95c925a6e5072a517b1c4359852f334", features = ["vaapi"] }
 glow = "0.17"
@@ -18,6 +20,7 @@ huitzil-audio-adapters = { path = "../crates/huitzil-audio-adapters", features =
 huitzil-container = { path = "../crates/huitzil-container" }
 huitzil-core = { path = "../crates/huitzil-core" }
 huitzil-hls = { path = "../crates/huitzil-hls" }
+huitzil-subtitles = { path = "../crates/huitzil-subtitles" }
 huitzil-transport-http = { path = "../crates/huitzil-transport-http", features = ["tls", "http2", "http3"] }
 nix = { version = "0.30", features = ["resource", "term"] }
 sdl3 = "0.24"

@@ -1,77 +1,80 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use huitzil_core::CodecId::*;
 
-#[test]
-fn plain_text() {
-    assert_eq!(
-        clean(
-            SubRip,
-            r#"{\an8}<i>a < b</i><B>!</B> <font color="red"><u>x</u></font> <"#
-        ),
-        "a < b! x <"
-    );
-    assert_eq!(
-        clean(
-            Ass,
-            r"1,0,Default,,0,0,0,,hi,{\i1}x\N{\p2}m 0 1{\p0}y\hz\n{"
-        ),
-        "hi,x\ny z\n{"
-    );
-    assert_eq!(
-        clean(WebVtt, "<v A><b>&amp;lt;&lt;&gt;&nbsp;&lrm;&rlm;</b> <"),
-        "&lt;<>\u{a0}\u{200e}\u{200f} <"
-    );
-}
-
-#[test]
-fn ass_packet_layout() {
-    for ext in ["mkv", "ass"] {
-        let options = crate::Options {
-            input: format!("../crates/huitzil-container/tests/fixtures/subtitles/sample.{ext}"),
-            ..Default::default()
-        };
-        let mut input =
-            crate::input::open(&options, huitzil_transport_http::Interrupter::new()).unwrap();
-        let packet = input.packet().unwrap().unwrap();
-        let data = std::str::from_utf8(&packet.data).unwrap();
-        let fields: Vec<_> = data.splitn(9, ',').collect();
-        assert_eq!(fields.len(), 9);
-        assert!(fields[0].parse::<u32>().is_ok());
-        assert!(!clean(Ass, data).is_empty());
+fn lane(times: &[(f64, usize)]) -> Lane {
+    let image = Image {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        pixels: huitzil_subtitles::Pixels::Rgba(vec![0; 4].into()),
+        forced: false,
+    };
+    Lane {
+        pictures: times
+            .iter()
+            .map(|&(time, images)| Shown {
+                time,
+                canvas: (1, 1),
+                images: vec![image.clone(); images],
+            })
+            .collect(),
+        ..Lane::default()
     }
 }
 
 #[test]
-fn overlaps_and_expiry() {
-    let mut cues = Cues::default();
-    let mut report = Report::default();
-    for (start, duration, text) in [(2., 1., "b"), (1., 3., "a"), (2., 0., "c")] {
-        cues.push(start, duration, text.into());
-    }
-    assert_eq!(cues.update(0., None, &mut report), None);
-    assert_eq!(cues.update(1., None, &mut report).as_deref(), Some("a"));
-    assert_eq!(
-        cues.update(2.1, None, &mut report).as_deref(),
-        Some("a\nb\nc")
-    );
-    assert_eq!(cues.update(2.2, None, &mut report), None);
-    assert_eq!(cues.update(3., None, &mut report).as_deref(), Some("a\nc"));
-    assert_eq!(cues.update(5., None, &mut report).as_deref(), Some(""));
-    assert_eq!(report.subtitles_shown, 3);
-    assert!((report.subtitle_late_ms - 100.).abs() < 0.001);
+fn shows_the_latest_picture() {
+    let mut s = State {
+        subtitles: lane(&[(1., 1), (2., 0), (3., 2), (3.5, 1), (5., 0)]),
+        ..State::default()
+    };
+    assert!(s.update_subtitles(0.9).is_none());
+    assert_eq!(s.update_subtitles(1.).unwrap().time, 1.);
+    assert!(s.update_subtitles(1.9).is_none());
+    assert!(s.update_subtitles(2.).unwrap().images.is_empty());
+    assert_eq!(s.report.subtitle_late_ms, 0.);
+    // Too late for the third, which counts as shown but isn't drawn any more.
+    let shown = s.update_subtitles(3.6).unwrap();
+    assert_eq!((shown.time, shown.images.len()), (3.5, 1));
+    assert_eq!(s.report.subtitles_shown, 3);
+    assert!((s.report.subtitle_late_ms - 600.).abs() < 0.001);
+    s.subtitle_drawn(Duration::from_millis(5));
+    assert!((s.report.subtitle_late_ms - 605.).abs() < 0.001);
 }
 
+/// What began before the target of a seek isn't late, and packet times start at the origin of the film.
 #[test]
-fn queue_limit_and_seek() {
-    let mut cues = Cues::default();
-    let mut report = Report::default();
-    cues.push(0., 2., "x".repeat(LIMIT));
-    assert_eq!(cues.update(0., None, &mut report), None);
-    cues.push(1., 3., "a".into());
-    assert_eq!(cues.update(2., Some(2.), &mut report).as_deref(), Some("a"));
-    assert_eq!(report.subtitle_late_ms, 0.);
-    cues.clear();
-    assert_eq!(cues.update(2., Some(2.), &mut report).as_deref(), Some(""));
-    assert_eq!(cues.bytes, 0);
+fn seeks() {
+    let mut s = State {
+        subtitles: lane(&[(12., 1), (13., 1)]),
+        origin: Some(10.),
+        generation: 1,
+        target: 2.5,
+        ..State::default()
+    };
+    assert_eq!(s.update_subtitles(2.5).unwrap().time, 12.);
+    assert_eq!(s.report.subtitle_late_ms, 0.);
+    assert_eq!(s.update_subtitles(3.1).unwrap().time, 13.);
+    assert!((s.report.subtitle_late_ms - 100.).abs() < 0.001);
+    s.subtitles.clear();
+    let shown = s.update_subtitles(1.).unwrap();
+    assert!(shown.images.is_empty(), "the screen is cleared at once");
+    assert!(s.update_subtitles(1.).is_none());
+}
+
+/// Without a clock, frames wait until the pictures before them are drawn.
+#[test]
+fn readiness() {
+    let mut l = lane(&[(1., 1)]);
+    assert!(l.ready(9.), "nothing selected");
+    l.selected = Some(0);
+    assert!(!l.ready(0.));
+    l.idle = Some(Some(4.));
+    assert!(l.ready(3.9) && !l.ready(4.));
+    l.idle = Some(None);
+    assert!(l.ready(9.));
+    l.idle = None;
+    l.pictures.extend(lane(&[(2., 1)]).pictures);
+    assert!(l.ready(9.), "no room for more");
 }

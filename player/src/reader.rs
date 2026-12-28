@@ -302,7 +302,7 @@ fn read(session: &Session, o: &Options, limit: usize) -> Result<()> {
     let origin = input.origin();
     let mut s = session.state.lock().unwrap();
     s.origin = origin;
-    s.text_tracks = crate::subtitles::tracks(input.tracks());
+    s.subtitles.tracks = crate::subtitles::tracks(input.tracks());
     s.select_subtitle(o.subtitle)?;
     s.tracks = input
         .tracks()

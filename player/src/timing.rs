@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::{Session, State, reader::Queue, video::Frame};
+use crate::{Session, State, reader::Queue, subtitles::Shown, video::Frame};
 use huitzil_core::Track;
 use std::{collections::VecDeque, time::Instant};
 
@@ -160,8 +160,9 @@ impl State {
     }
 }
 
-pub fn next(session: &Session, fast: bool) -> (Option<Frame>, Option<String>) {
+pub fn next(session: &Session, fast: bool, size: (u32, u32)) -> (Option<Frame>, Option<Shown>) {
     let mut s = session.state.lock().unwrap();
+    s.subtitles.size = size;
     let now = Instant::now();
     if !fast {
         s.advance(now)
@@ -175,7 +176,7 @@ pub fn next(session: &Session, fast: bool) -> (Option<Frame>, Option<String>) {
         s.video.device.sample(now, position, played, running)
     };
     let mut next = None;
-    while s.due(clock, fast) {
+    while s.due(clock, fast) && (!fast || s.subtitles_ready()) {
         let frame = s.video.frames.pop_front().unwrap();
         session.changed.notify_all();
         if s.record(frame.time, now, session, fast, clock) {
@@ -188,8 +189,8 @@ pub fn next(session: &Session, fast: bool) -> (Option<Frame>, Option<String>) {
     } else {
         clock
     };
-    let text = s.update_subtitles(time);
-    (next, text)
+    let shown = s.update_subtitles(time);
+    (next, shown)
 }
 
 #[cfg(test)]

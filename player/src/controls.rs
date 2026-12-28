@@ -187,7 +187,7 @@ impl<'a> Controls<'a> {
             });
             s.report.video.last = None;
             s.video.seek();
-            s.cues.clear();
+            s.subtitles.clear();
             s.audio_done = false;
             s.decoded = false;
             s.pcm.clear();
@@ -221,8 +221,9 @@ fn apply(s: &mut State, action: Action, target: &mut Option<f64>) -> Result<()> 
             let id = if let Action::Subtitle(id) = action {
                 id
             } else {
-                s.text_tracks
-                    .get(s.subtitle.map_or(0, |i| i + 1))
+                s.subtitles
+                    .tracks
+                    .get(s.subtitles.selected.map_or(0, |i| i + 1))
                     .map(|t| t.id)
             };
             s.select_subtitle(id)?;

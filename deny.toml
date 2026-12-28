@@ -20,6 +20,9 @@ confidence-threshold = 0.8
 exceptions = [
     # Only used while building, by the derive macros for the errors of quinn-proto (feature `http3`).
     { name = "unicode-ident", allow = ["Unicode-3.0"] },
+    # Only for the letters of the Linux player's subtitles.
+    { name = "arrayref", allow = ["BSD-2-Clause"] },
+    { name = "unicode-properties", allow = ["Unicode-3.0"] },
     # Only with the feature `fdk-aac` of huitzil-audio-adapters, which is off by default. See docs/provenance.md.
     { name = "fdk-aac-rs", allow = ["FDK-AAC"] },
     { name = "fdk-aac-rs-aacdec", allow = ["FDK-AAC"] },
@@ -48,4 +51,6 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
     # cros-codecs 0.0.6 with one fix, only for the Linux player. See player/README.md.
     "https://github.com/huitzilav/cros-codecs",
+    # A fork of ass-rs, only for the Linux player. The released version draws everything bold.
+    "https://github.com/Zorro92/ass-rs",
 ]

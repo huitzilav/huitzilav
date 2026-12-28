@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::{Failure, Options, Result, Session, controls::Action, render::Renderer, video::Frame};
+use crate::{
+    Failure, Options, Result, Session, controls::Action, render::Renderer, subtitles::Shown,
+    video::Frame,
+};
 use sdl3::{
     event::{Event, WindowEvent},
     keyboard::Keycode,
@@ -68,11 +71,7 @@ impl Window {
         let video = sdl.video().map_err(|_| Failure::Open)?;
         self.events = Some(sdl.event_pump().map_err(|_| Failure::Open)?);
         if !o.hidden {
-            self.renderer = Some(Renderer::new(
-                &video,
-                params.ok_or(Failure::Open)?,
-                o.subtitle.is_some(),
-            )?)
+            self.renderer = Some(Renderer::new(&video, params.ok_or(Failure::Open)?)?)
         }
         self.video = Some(video);
         let mut s = session.state.lock().unwrap();
@@ -104,16 +103,22 @@ impl Window {
             renderer.toggle()
         }
     }
-    pub fn show(&mut self, frame: Option<Frame>, text: Option<String>) -> Result<()> {
+    /// The size of the film on the screen, or a usual one if there is no screen.
+    pub fn film(&self) -> (u32, u32) {
+        self.renderer
+            .as_ref()
+            .map_or((1920, 1080), |r| (r.area()[2], r.area()[3]))
+    }
+    pub fn show(&mut self, frame: Option<Frame>, subtitles: Option<Shown>) -> Result<()> {
         #[cfg(test)]
         if frame.is_some() {
             tests::after_picture();
         }
         if let Some(renderer) = &mut self.renderer
-            && (self.redraw || frame.is_some() || text.is_some())
+            && (self.redraw || frame.is_some() || subtitles.is_some())
         {
             self.redraw = false;
-            renderer.draw(frame, text)?;
+            renderer.draw(frame, subtitles)?;
         }
         Ok(())
     }
