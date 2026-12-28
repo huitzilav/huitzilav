@@ -287,6 +287,35 @@ fn descriptor<T>(p: *const T) -> Result<(), Status> {
         Ok(())
     }
 }
+fn fits_slice(addr: usize, len: u64) -> bool {
+    len <= isize::MAX as u64 && addr.checked_add(len as usize).is_some()
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    #[kani::proof]
+    fn kani_fits_slice() {
+        let (addr, len) = (kani::any(), kani::any());
+        assert_eq!(
+            super::fits_slice(addr, len),
+            len <= isize::MAX as u64 && addr as u128 + u128::from(len) <= usize::MAX as u128
+        );
+    }
+}
+
+/// `len` bytes that the host keeps alive and unchanged during the call.
+fn bytes<'a>(p: *const u8, len: u64) -> Result<&'a [u8], Status> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    check(p)?;
+    if !fits_slice(p.addr(), len) {
+        return Err(Status::Arg);
+    }
+    // SAFETY: the host supplies len readable bytes and the length fits a Rust slice.
+    Ok(unsafe { std::slice::from_raw_parts(p, len as usize) })
+}
+
 // CAPI-D14. Accept the original through-align prefix and complete extension words.
 fn config_prefix(p: *const Config) -> Result<Config, Status> {
     check(p)?;
@@ -367,11 +396,10 @@ extern "C" fn huitzil_probe(p: *const u8, len: u64, size: u64, out: *mut u32) ->
     guard(|| {
         check(out)?;
         check(p)?;
-        if len > size || len > isize::MAX as u64 || p.addr().checked_add(len as usize).is_none() {
+        if len > size {
             return Err(Status::Arg);
         }
-        // SAFETY: Caller supplies len readable bytes and length fits a Rust slice.
-        let bytes = unsafe { std::slice::from_raw_parts(p, len as usize) };
+        let bytes = bytes(p, len)?;
         write(out, detect(bytes)?);
         Ok(Status::Ok)
     })

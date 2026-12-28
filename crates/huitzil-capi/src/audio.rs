@@ -25,19 +25,6 @@ impl From<audio::Error> for Status {
     }
 }
 
-/// `len` bytes that the host keeps alive and unchanged during the call.
-fn bytes<'a>(p: *const u8, len: u64) -> Result<&'a [u8], Status> {
-    if len == 0 {
-        return Ok(&[]);
-    }
-    check(p)?;
-    if len > isize::MAX as u64 || p.addr().checked_add(len as usize).is_none() {
-        return Err(Status::Arg);
-    }
-    // SAFETY: the host supplies len readable bytes and the length fits a Rust slice.
-    Ok(unsafe { std::slice::from_raw_parts(p, len as usize) })
-}
-
 /// CAPI-D28. What the decoders look at in a track.
 fn track(t: &Track) -> Result<huitzil_core::Track, Status> {
     Ok(huitzil_core::Track {
@@ -151,6 +138,25 @@ impl audio::Codec for HostCodec {
     }
 }
 
+fn sample_count(frames: u64, channels: u16) -> Option<usize> {
+    let count = u128::from(frames) * u128::from(channels);
+    (count <= (isize::MAX as usize / size_of::<f32>()) as u128).then_some(count as usize)
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    #[kani::proof]
+    fn kani_sample_count() {
+        let (frames, channels) = (kani::any(), kani::any());
+        let count = super::sample_count(frames, channels);
+        let exact = u128::from(frames) * u128::from(channels);
+        assert_eq!(count.is_some(), exact * 4 <= isize::MAX as u128);
+        if let Some(n) = count {
+            assert_eq!(n as u128, exact);
+        }
+    }
+}
+
 struct HostDecoder {
     calls: AudioCodec,
     context: Ptr,
@@ -186,11 +192,7 @@ impl audio::Decoder for HostDecoder {
         };
         host_result(decode(self.context, &packet, &mut s))?;
         let channels = u16::try_from(s.channels).map_err(|_| audio::Error::Damaged)?;
-        let count = usize::try_from(s.frames)
-            .ok()
-            .and_then(|n| n.checked_mul(channels.into()))
-            .filter(|&n| n <= isize::MAX as usize / size_of::<f32>())
-            .ok_or(audio::Error::Damaged)?;
+        let count = sample_count(s.frames, channels).ok_or(audio::Error::Damaged)?;
         if count > 0 {
             check(s.data).map_err(|_| audio::Error::Damaged)?;
             out.try_reserve(count)

@@ -75,3 +75,10 @@ of each listed boundary, including the boundary itself. All five passed.
 | `kani_empty_edit_offset` | One empty edit at half the positive limit, movie scale 1 and track scale 2 | 0.42 s |
 | `kani_hls_ticks_to_us` | Microseconds to ticks at half the signed limits, two ticks per microsecond | 5.85 s |
 | `kani_us_to_90k_and_ticks_90k_to_us` | Microseconds at the signed limits and ticks at ±floor(9 × i64::MAX / 100). Original round-trip bound retained | 33.43 s |
+
+## C interface
+
+| Harness | Crate / File | Property proved | Bounds | Result | Kani time |
+| --- | --- | --- | --- | --- | --- |
+| `kani_fits_slice` | `huitzil-capi` (`lib.rs`) | Length fits in `isize` and the end address does not wrap | Unbounded | PASS | 0.07 s |
+| `kani_sample_count` | `huitzil-capi` (`audio.rs`) | Exact frame count times channels if the bytes fit in `isize`, otherwise `None` | Unbounded | PASS | 17.17 s |

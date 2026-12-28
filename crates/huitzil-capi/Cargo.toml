@@ -23,3 +23,6 @@ hls = ["dep:huitzil-hls"]
 sup = ["huitzil-container/sup"]
 ass = ["huitzil-container/ass"]
 fuzzing = ["audio"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
