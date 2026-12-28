@@ -19,7 +19,7 @@
 //! Packets wait undecoded until their time has come, so a track costs little memory and nothing at all while the
 //! subtitle stays the same.
 #![forbid(unsafe_code)]
-use huitzil_core::{CodecId, Packet, Rational, Track};
+use huitzil_core::{CodecId, Packet, Rational, SideData, Track};
 use std::{collections::VecDeque, fmt, sync::Arc};
 
 mod colour;
@@ -27,6 +27,7 @@ mod dvd;
 mod pgs;
 #[cfg(test)]
 mod tests;
+mod text;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -105,6 +106,51 @@ pub struct Picture<'a> {
     pub changed: bool,
 }
 
+/// Draws text. The app brings one along, so this crate needs no font library.
+pub trait TextRenderer: Send {
+    /// Draw all lines of a complete ASS script (UTF-8, `v4.00+`) as they look at time zero, in a picture of this size.
+    /// The first image lies at the bottom.
+    fn draw(&mut self, script: &str, size: (u32, u32)) -> Result<Vec<Image>, Error>;
+}
+
+/// How text looks when the subtitle doesn't say. Lengths are parts of the picture's height.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextStyle {
+    /// Font family name, e.g. `"sans-serif"`.
+    pub font: String,
+    /// Height of a line's font size as a fraction of picture height.
+    pub size: f32,
+    /// Whether text is bold by default.
+    pub bold: bool,
+    /// Text colour (RGBA, not premultiplied, alpha 255 = opaque).
+    pub color: [u8; 4],
+    /// Outline thickness as a fraction of picture height.
+    pub outline: f32,
+    /// Outline and shadow colour (RGBA, not premultiplied).
+    pub outline_color: [u8; 4],
+    /// Shadow depth as a fraction of picture height.
+    pub shadow: f32,
+    /// A box behind the text instead of outline and shadow.
+    pub background: Option<[u8; 4]>,
+    /// Distance from the lower edge as a fraction of picture height.
+    pub margin: f32,
+}
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            font: "sans-serif".into(),
+            size: 0.053,
+            bold: false,
+            color: [255, 255, 255, 255],
+            outline: 0.0028,
+            outline_color: [0, 0, 0, 255],
+            shadow: 0.0009,
+            background: None,
+            margin: 0.05,
+        }
+    }
+}
+
 /// What a format shows from one moment on.
 #[derive(Debug, Default)]
 struct Page {
@@ -118,6 +164,17 @@ struct Page {
 trait Format: Send {
     /// Take in a packet whose time has come. The end is only known if the container says so.
     fn read(&mut self, data: &[u8], start: i64, end: Option<i64>) -> Result<(), Error>;
+    /// Take in a packet along with its side data. Formats that ignore side data can leave the default.
+    fn read_with_side_data(
+        &mut self,
+        data: &[u8],
+        side_data: &[SideData],
+        start: i64,
+        end: Option<i64>,
+    ) -> Result<(), Error> {
+        let _ = side_data;
+        self.read(data, start, end)
+    }
     /// What the packets so far show at this time, which never goes back without a reset.
     fn show(&mut self, time: i64, size: (u32, u32)) -> Result<Page, Error>;
     /// Whether the picture depends on the size.
@@ -132,6 +189,7 @@ struct Waiting {
     start: i64,
     end: Option<i64>,
     data: Vec<u8>,
+    side_data: Vec<SideData>,
 }
 
 // IMG-D01
@@ -162,6 +220,16 @@ impl Subtitles {
         )
     }
 
+    /// For the formats that are text: SRT, WebVTT, and the bare words of ASS without styles and effects.
+    pub fn text(
+        track: &Track,
+        renderer: Box<dyn TextRenderer>,
+        style: TextStyle,
+    ) -> Result<Self, Error> {
+        let format = text::Text::new(track.codec.codec, renderer, style)?;
+        Self::with(track, Box::new(format))
+    }
+
     fn with(track: &Track, format: Box<dyn Format>) -> Result<Self, Error> {
         if track.time_base.num == 0 || track.time_base.den == 0 {
             return Err(Error::Unsupported);
@@ -187,21 +255,25 @@ impl Subtitles {
     pub fn push(&mut self, packet: &Packet) -> Result<(), Error> {
         let pts = packet.pts.ok_or(Error::Damaged)?;
         let data = packet.data.as_slice();
+        let side_bytes: usize = packet.side_data.iter().map(|s| s.data.len()).sum();
+        let packet_bytes = data.len().saturating_add(side_bytes);
         if self.waiting.len() == MAX_WAITING_PACKETS
-            || self.bytes + data.len() > MAX_WAITING_BYTES && !self.waiting.is_empty()
+            || self.bytes.saturating_add(packet_bytes) > MAX_WAITING_BYTES
+                && !self.waiting.is_empty()
         {
             return Err(Error::Full);
         }
         let start = self.time(pts);
         let end = (packet.duration > 0).then(|| self.time(pts.saturating_add(packet.duration)));
         let at = self.waiting.partition_point(|w| w.start <= start);
-        self.bytes += data.len();
+        self.bytes = self.bytes.saturating_add(packet_bytes);
         self.waiting.insert(
             at,
             Waiting {
                 start,
                 end,
                 data: data.to_vec(),
+                side_data: packet.side_data.clone(),
             },
         );
         Ok(())
@@ -219,8 +291,13 @@ impl Subtitles {
         while self.waiting.front().is_some_and(|w| w.start <= time_us)
             && let Some(w) = self.waiting.pop_front()
         {
-            self.bytes -= w.data.len();
-            result = self.format.read(&w.data, w.start, w.end);
+            let side_bytes: usize = w.side_data.iter().map(|s| s.data.len()).sum();
+            self.bytes = self
+                .bytes
+                .saturating_sub(w.data.len().saturating_add(side_bytes));
+            result = self
+                .format
+                .read_with_side_data(&w.data, &w.side_data, w.start, w.end);
             stale = true;
         }
         self.size = size;
