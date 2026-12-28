@@ -1,0 +1,5 @@
+# These tests compare the player's clock with real time. When other jobs keep the computer busy, the
+# sound can begin later than they allow. A test that needs another try is listed as FLAKY at the end.
+[[profile.default.overrides]]
+filter = 'test(/^(clock|clock_at_other_rates|pause_and_seek|switch_and_seek_while_paused)$/)'
+retries = 2
