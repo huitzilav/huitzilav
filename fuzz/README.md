@@ -21,6 +21,7 @@ workspace: normal builds never see it.
 | `http_pieces` | HTTP/2 frames passed on in the parts in which they arrive |
 | `subtitle_images` | PGS, DVD and DVB subtitles turned into images, at the times where they change |
 | `subtitle_text` | SRT, WebVTT and ASS lines turned into scripts, and whether each script has only the commands it should have |
+| `captions` | CEA-608 commands in video packets, picture order, redraws and script structure |
 | `rawaudio` | `RawAudioDemuxer`: AC-3, E-AC-3, TrueHD, DTS, ADTS AAC, MPEG audio elementary streams |
 | `flac` | `FlacDemuxer`: native FLAC |
 | `ogg` | `OggDemuxer`: Ogg Opus, Vorbis and FLAC |
