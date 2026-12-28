@@ -113,7 +113,7 @@ jobs:
       - run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl gcc g++ git libc6-dev libclang-dev \
-            libgbm-dev libsdl3-dev libva-dev fonts-dejavu-core pkg-config python3 rustup
+            libgbm-dev libsdl3-dev libva-dev fonts-dejavu-core fontconfig-config pkg-config python3 rustup
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -11,7 +11,8 @@ Install stable Rust, a C toolchain, pkg-config, libclang and the development
 files for SDL3, libva and GBM. On Fedora these include `SDL3-devel`, `libva-devel`,
 `mesa-libgbm-devel` and `clang-devel`. On Debian use `libsdl3-dev`, `libva-dev`,
 `libgbm-dev` and `libclang-dev`. The tested libva headers are 2.22. Newer
-headers may be incompatible with cros-libva 0.0.12.
+headers may be incompatible with cros-libva 0.0.12. Text subtitles need a font and the
+settings of fontconfig, on a bare Debian `fonts-dejavu-core` and `fontconfig-config`.
 
 Run these commands from the player directory.
 
