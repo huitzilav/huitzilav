@@ -38,8 +38,16 @@ pub(super) fn pairs(
     .flat_map(move |payload| messages(payload, codec == CodecId::Mpeg2Video))
 }
 
-fn start_code(data: &[u8]) -> Option<usize> {
-    data.windows(3).position(|w| w == [0, 0, 1])
+/// Looks at every third byte as long as they are neither 0 nor 1.
+pub(super) fn start_code(data: &[u8]) -> Option<usize> {
+    let mut i = 2;
+    loop {
+        match *data.get(i)? {
+            0 => i += 1,
+            1 if data[i - 2..i] == [0, 0] => return Some(i - 2),
+            _ => i += 3,
+        }
+    }
 }
 
 fn number(bytes: &mut impl Iterator<Item = u8>) -> Option<usize> {

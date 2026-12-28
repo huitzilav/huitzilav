@@ -21,6 +21,8 @@ pub(super) struct Cell {
     pub flash: bool,
 }
 type Row = [Cell; 32];
+/// CC-D12
+const SILENCE: i64 = 16_000_000;
 fn empty() -> Row {
     [Cell::default(); 32]
 }
@@ -51,6 +53,8 @@ pub(super) struct Decoder {
     text: bool,
     xds: bool,
     repeat: Option<(u8, u8, i64)>,
+    /// When the last pair for this channel came.
+    last: i64,
 }
 
 impl Decoder {
@@ -59,6 +63,19 @@ impl Decoder {
             row: 14,
             ..Self::default()
         }
+    }
+
+    /// CC-D12: takes away what types along once nothing follows. Returns when that will be.
+    pub fn expire(&mut self, time: i64) -> Option<i64> {
+        let end = self.last.saturating_add(SILENCE);
+        if self.screen.pop || self.screen.rows.iter().flatten().all(|c| c.ch == '\0') {
+            return None;
+        }
+        if time < end {
+            return Some(end);
+        }
+        self.screen = Screen::default();
+        None
     }
 
     // CC-D04: a bad first byte may still be the redundant copy of a good command.
@@ -91,6 +108,7 @@ impl Decoder {
             let interrupted = self.second != second || self.text;
             self.second = x & 8 != 0;
             if self.second == second {
+                self.last = time;
                 self.command(code, y, misc, interrupted)
             }
             return;
@@ -103,6 +121,7 @@ impl Decoder {
             return;
         }
         if self.second == second && !self.text && !self.xds {
+            self.last = time;
             for value in [a, b] {
                 let byte = value.unwrap_or(127);
                 if byte >= 32 {
@@ -165,21 +184,11 @@ impl Decoder {
     }
 
     fn write(&mut self, ch: char) {
-        let row = self.row;
         let col = self.col;
-        let cell = Cell { ch, ..self.pen };
-        let page = if self.mode == Mode::Pop {
-            &mut self.hidden
-        } else {
-            &mut self.screen
-        };
-        // CC-D06: four simultaneous rows, even with arbitrary addressing.
-        let used = |r: &Row| r.iter().any(|c| c.ch != '\0');
-        if !used(&page.rows[row]) && page.rows.iter().filter(|r| used(r)).count() >= 4 {
-            return;
+        self.line()[col] = Cell { ch, ..self.pen };
+        if self.mode != Mode::Pop {
+            self.screen.pop = false
         }
-        page.rows[row][col] = cell;
-        page.pop = self.mode == Mode::Pop;
         self.col = (col + 1).min(31);
     }
 

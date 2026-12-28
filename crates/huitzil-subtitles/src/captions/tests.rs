@@ -240,7 +240,9 @@ fn memories_and_edits() {
     for a in [17, 18, 21, 22, 23] {
         feed(&mut d, &[[a, 64], *b"OK"])
     }
-    assert_eq!(line(&d, 9), "");
+    for row in [1, 3, 5, 7, 9] {
+        assert_eq!(line(&d, row), "OK");
+    }
 }
 
 #[test]
@@ -367,7 +369,14 @@ struct Recorder(Log);
 impl TextRenderer for Recorder {
     fn draw(&mut self, script: &str, _: (u32, u32)) -> Result<Vec<Image>, Error> {
         self.0.lock().unwrap().push(script.into());
-        Ok(vec![])
+        Ok(vec![Image {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            pixels: crate::Pixels::Rgba(Arc::new(vec![255; 4])),
+            forced: false,
+        }])
     }
 }
 
@@ -545,4 +554,58 @@ fn reserved_pairs_do_not_switch_services() {
         d.pair(p.map(parity), 0, 1, false);
     }
     assert_eq!(line(&d, 15), "AABBCC");
+}
+
+#[test]
+fn silence_ends_what_types_along() {
+    let size = (800, 600);
+    let second = 1_000_000;
+    for (codes, stays) in [
+        ([[0, 20, 37], [0, 65, 66]], false),
+        ([[0, 20, 41], [0, 65, 66]], false),
+        ([[0, 20, 41], [0, 20, 47]], true),
+    ] {
+        let (mut sub, _) = decoder(Cc1, 0.05);
+        sub.push(&video(&[[0, 20, 32], [0, 67, 68]])).unwrap();
+        sub.push(&video(&codes)).unwrap();
+        // The other channel says nothing about this one.
+        for (time, pair) in [(10, [0, 69, 70]), (20, [0, 28, 41])] {
+            let mut p = video(&[pair]);
+            p.pts = Some(time * second);
+            sub.push(&p).unwrap();
+        }
+        let mut p = video(&[]);
+        p.dts = Some(60 * second);
+        sub.push(&p).unwrap();
+        for (time, there) in [
+            (0, true),
+            (10, true),
+            (20, true),
+            (25, true),
+            (26, stays),
+            (59, stays),
+        ] {
+            let images = sub.draw(time * second, size).unwrap().images;
+            assert_eq!(!images.is_empty(), there, "{codes:?} {time}");
+            if time == 25 {
+                assert_eq!(sub.next_change(), (!stays).then_some(26 * second));
+            }
+        }
+    }
+}
+
+#[test]
+fn start_codes() {
+    // Every way in which up to seven zeros, ones and other bytes can follow each other.
+    for mut n in 0..3u32.pow(7) {
+        let data = [(); 7].map(|()| {
+            let digit = (n % 3) as u8;
+            n /= 3;
+            digit
+        });
+        for data in [&data[..], &data[..2]] {
+            let first = data.windows(3).position(|w| w == [0, 0, 1]);
+            assert_eq!(find::start_code(data), first, "{data:?}");
+        }
+    }
 }

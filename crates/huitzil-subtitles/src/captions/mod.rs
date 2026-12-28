@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Line 21 captions carried in video packets.
-use huitzil_core::{Packet, Track};
-
-mod cea608;
-mod chars;
-mod layout;
 use crate::{
     Error, Format, Image, Page, Subtitles, TextRenderer, TextStyle, Waiting, text::script,
 };
-use huitzil_core::{CodecId, NalFormat, SideData};
+use huitzil_core::{CodecId, NalFormat, Packet, SideData, Track};
+
+mod cea608;
+mod chars;
 mod find;
+mod layout;
 #[cfg(test)]
 mod tests;
 
@@ -153,7 +152,8 @@ impl Format for Captions {
     }
 
     fn show(&mut self, time: i64, size: (u32, u32)) -> Result<Page, Error> {
-        let (cues, until) = layout::cues(
+        let end = self.decoder.expire(time);
+        let (cues, blink) = layout::cues(
             &self.decoder.screen,
             time,
             size.1,
@@ -176,7 +176,7 @@ impl Format for Captions {
         Ok(Page {
             canvas: size,
             images: self.images.clone(),
-            until,
+            until: end.into_iter().chain(blink).min(),
         })
     }
 
