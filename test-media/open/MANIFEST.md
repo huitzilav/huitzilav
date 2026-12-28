@@ -14,6 +14,11 @@ The sidecars have no reported container duration. Their last cue ends at 2.1 s.
 
 | File | Feature | Codecs | Bytes | Seconds | SHA-256 |
 |---|---|---|---:|---:|---|
+| captions-hevc.mkv | CEA-608 CC1 and CC3, B-frames | hevc | 5848 | 4.000000 | 2cd73b9a013c02c461cca23eb4fa3e7d2f4fd21cdc79080c5242fe04e1302d0b |
+| captions-mpeg2.ts | CEA-608 CC1 and CC3, B-frames | mpeg2video | 34780 | 4.000000 | 32039ee9f8a9b9e2166fea62a1e75c686b5ec6effc78066add9731e922edb7fd |
+| captions.mkv | CEA-608 CC1 and CC3, B-frames | h264 | 3862 | 4.000000 | b886e2f443a2b50e8196fb1a4fec6739c3a5632d88a8d8f1c8b25d2906b50852 |
+| captions.mp4 | CEA-608 CC1 and CC3, B-frames | h264 | 4478 | 4.000000 | f6faa7e4c646b31fd805c7193ed0ee05d8704bcc83bd980ab98d20245a0c88ac |
+| captions.ts | CEA-608 CC1 and CC3, B-frames | h264 | 33840 | 4.000000 | 6269f434545c0206d697849ce0f611fee6679dcbb5e56d93f643d6c0e7b6ecba |
 | visual.avi | AVI idx1 | mpeg4, mp3 | 75926 | 2.100000 | e73af2656ab9a6eb1d3581102012a9140ba373bf2248270f922c75562916724b |
 | bframes.avi | AVI idx1, B-frames | h264, ac3 | 49862 | 2.256000 | a30899959e397a1fb9f3e8f2ac52ced8296b008d8dcca067fa21e4c942b76a27 |
 | odml.avi | AVI OpenDML only | mjpeg, pcm_s16le | 202544 | 2.000000 | 2292087fdfb4aa4366039e8d0c90b6a7267a32563fd928d0a59f74f8ab06911f |

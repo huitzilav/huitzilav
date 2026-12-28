@@ -145,3 +145,48 @@ for number, tag in enumerate((b'00dc', b'01wb')):
 data[4:8] = pack('<I', len(data)-8)
 path.write_bytes(data)
 PY
+
+# CEA-608. Insert line 21 pairs before the first slice of each picture in display order.
+ffmpeg -nostdin -v error -y -f lavfi -i color=s=160x96:r=25:d=4 -threads 1 \
+    -c:v mpeg2video -bf 0 -f mpeg2video blank.m2v
+python3 - <<'PY'
+from pathlib import Path
+
+def parity(b):
+    return b if b.bit_count() % 2 else b | 128
+
+def service(field, start, codes, step=1):
+    for frame, pair in enumerate(codes, start):
+        frames.setdefault(start + (frame - start) * step, []).append(bytes([0xfc | field, *map(parity, pair)]))
+
+frames = {}
+# Two rows of eight cells starting in column 12. The backslash code is e acute.
+service(0, 1, [(20,32), (20,46), (20,86), b'Bl', b'ue', b' s', b'ky',
+               (20,118), b'Ca', b'f\\', b' s', b'un', (20,47)])
+service(1, 5, [(21,32), (21,46), (20,118), b'Go', b'ld', (21,47)])
+service(1, 31, [(21,44)])
+service(0, 37, [(20,44), (20,37), (20,104), (17,46), b'Up'], step=0)
+service(0, 63, [(20,45), (20,96), b'Go'], step=0)
+service(0, 88, [(20,44)])
+marker = b'\x00\x00\x01\x01'
+pieces = Path('blank.m2v').read_bytes().split(marker)
+assert len(pieces) == 101
+with open('line21.m2v', 'wb') as out:
+    out.write(pieces[0])
+    for frame, piece in enumerate(pieces[1:]):
+        if frame in frames:
+            pairs = frames[frame]
+            out.write(b'\x00\x00\x01\xb2GA94\x03' + bytes([0xc0 | len(pairs), 255]))
+            out.write(b''.join(pairs) + b'\xff')
+        out.write(marker + piece)
+PY
+for file in captions.mkv captions.mp4 captions.ts captions-hevc.mkv captions-mpeg2.ts; do
+    opts=(-c:v libx264 -x264-params b-adapt=0)
+    case $file in
+        captions-hevc.mkv) opts=(-c:v libx265 -x265-params pools=none:frame-threads=1:log-level=error:b-adapt=0) ;;
+        captions-mpeg2.ts) opts=(-c:v mpeg2video) ;;
+    esac
+    ffmpeg -nostdin -v error -y -fflags +bitexact -i line21.m2v -threads 1 -map_metadata -1 \
+        -fflags +bitexact -flags +bitexact "${opts[@]}" -bf 2 -a53cc 1 "$file"
+done
+rm blank.m2v line21.m2v
