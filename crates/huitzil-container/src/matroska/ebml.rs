@@ -142,6 +142,8 @@ pub(crate) const ID_CUE_TIME: u32 = 0xB3;
 pub(crate) const ID_CUE_TRACK_POSITIONS: u32 = 0xB7;
 pub(crate) const ID_CUE_TRACK: u32 = 0xF7;
 pub(crate) const ID_CUE_CLUSTER_POSITION: u32 = 0xF1;
+pub(crate) const ID_CUE_RELATIVE_POSITION: u32 = 0xF0;
+pub(crate) const ID_CUE_DURATION: u32 = 0xB2;
 
 // Attachments children
 pub(crate) const ID_ATTACHED_FILE: u32 = 0x61A7;
@@ -465,6 +467,33 @@ impl<S: ByteSource> StreamReader<S> {
             self.pos = offset;
             self.eof = false;
         }
+    }
+
+    /// Goes elsewhere for a moment. `go_back` returns to this place with all that was read ahead.
+    pub(super) fn go_aside(&mut self, offset: u64) -> StreamReader<()> {
+        StreamReader {
+            source: (),
+            pos: std::mem::replace(&mut self.pos, offset),
+            eof: std::mem::take(&mut self.eof),
+            buf: std::mem::take(&mut self.buf),
+            buf_offset: std::mem::replace(&mut self.buf_offset, offset),
+            buf_pos: std::mem::take(&mut self.buf_pos),
+            buf_len: std::mem::take(&mut self.buf_len),
+            bytes_read_since_reset: self.bytes_read_since_reset,
+            // What is read there says nothing about the film.
+            sequential_emitted: std::mem::replace(&mut self.sequential_emitted, true),
+        }
+    }
+
+    pub(super) fn go_back(&mut self, film: StreamReader<()>) {
+        self.pos = film.pos;
+        self.eof = film.eof;
+        self.buf = film.buf;
+        self.buf_offset = film.buf_offset;
+        self.buf_pos = film.buf_pos;
+        self.buf_len = film.buf_len;
+        self.bytes_read_since_reset = film.bytes_read_since_reset;
+        self.sequential_emitted = film.sequential_emitted;
     }
 
     /// Ensures at least `min_bytes` are available in the internal buffer (or EOF is reached).

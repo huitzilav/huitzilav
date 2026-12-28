@@ -22,8 +22,12 @@ const PART_TRIES: usize = 3;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CueEntry {
     track_number: u32,
-    time_ticks: i64,
+    pub(super) time_ticks: i64,
     cluster_offset: u64,
+    /// Where the block begins in the data of its cluster.
+    relative: Option<u32>,
+    /// Zero if the cue does not tell.
+    duration: u32,
 }
 
 /// The cues of a film. They are read once, when a seek first needs them.
@@ -47,6 +51,7 @@ struct Part {
     primary_id: u32,
     times: Range<i64>,
     place: Place,
+    entries: Vec<CueEntry>,
 }
 
 /// What a cue says about a landing.
@@ -55,6 +60,7 @@ pub(super) struct Place {
     /// From where its cluster begins up to where a seek surely reads.
     pub(super) range: Range<u64>,
     pub(super) time_ticks: i64,
+    relative: Option<u32>,
 }
 
 /// The place in the film that the cues are read for.
@@ -268,6 +274,57 @@ impl Cues {
             _ => landing(&self.entries, goal),
         }
     }
+
+    /// The cues of a track that begin before a landing, in the order of their times. Reading from
+    /// there on does not bring their blocks.
+    fn before(&self, track: u32, place: &Place) -> Vec<CueEntry> {
+        let entries = match &self.part {
+            Some(part) if !self.loaded => &part.entries,
+            _ => &self.entries,
+        };
+        let landing = (place.time_ticks, place.range.start, place.relative);
+        let earlier = |c: &&CueEntry| {
+            c.track_number == track
+                && c.relative.is_some()
+                && (c.time_ticks, c.cluster_offset, c.relative) < landing
+        };
+        let mut found: Vec<_> = entries.iter().filter(earlier).copied().collect();
+        found.sort_by_key(|c| c.time_ticks);
+        found
+    }
+
+    /// The cues of a subtitle track that are still on the screen at a landing (MKV-D54). One
+    /// without a duration lasts until the next one, if it began at `oldest` or later.
+    pub(super) fn on_screen(&self, track: u32, place: &Place, oldest: i64) -> Vec<CueEntry> {
+        let mut found = self.before(track, place);
+        let last = found.last().map(|c| c.time_ticks);
+        found.retain(|c| match c.duration {
+            0 => Some(c.time_ticks) == last && c.time_ticks >= oldest,
+            d => c.time_ticks.saturating_add(d.into()) > place.time_ticks,
+        });
+        found
+    }
+
+    /// The cues of a track between `oldest` and `time`.
+    pub(super) fn leading_to(&self, track: u32, time: i64, oldest: i64) -> Vec<CueEntry> {
+        let place = Place {
+            range: 0..0,
+            time_ticks: time,
+            relative: None,
+        };
+        let mut found = self.before(track, &place);
+        found.retain(|c| c.time_ticks >= oldest);
+        found
+    }
+}
+
+impl CueEntry {
+    /// The first place at which its block can begin. The header of a cluster takes 5 to 12 bytes,
+    /// and the cue does not say how many.
+    pub(super) fn earliest(&self) -> u64 {
+        let relative = self.relative.unwrap_or_default();
+        self.cluster_offset.saturating_add(5 + u64::from(relative))
+    }
 }
 
 impl Part {
@@ -294,6 +351,7 @@ fn landing(entries: &[CueEntry], goal: Goal) -> Option<Place> {
     Some(Place {
         range: start..end,
         time_ticks: cue.time_ticks,
+        relative: cue.relative,
     })
 }
 
@@ -377,6 +435,7 @@ fn look<S: ByteSource>(
                 primary_id: goal.primary_id,
                 times: times[next - 1]..after,
                 place,
+                entries,
             }));
         }
     }
@@ -422,7 +481,7 @@ fn parse_cues(data: &[u8], segment_data_offset: u64, max_entries: usize) -> Vec<
         }
         let mut pcur = EbmlCursor::new(payload);
         let mut cue_time: Option<i64> = None;
-        let mut positions: Vec<(u32, u64)> = Vec::new();
+        let mut positions = Vec::new();
         while let Some(Ok((pid, ppay))) = pcur.next_element() {
             match pid {
                 ID_CUE_TIME => cue_time = parse_uint(ppay).ok().and_then(|v| i64::try_from(v).ok()),
@@ -430,6 +489,7 @@ fn parse_cues(data: &[u8], segment_data_offset: u64, max_entries: usize) -> Vec<
                     let mut tcur = EbmlCursor::new(ppay);
                     let mut track = None;
                     let mut cl_pos = None;
+                    let (mut relative, mut duration) = (None, 0);
                     while let Some(Ok((tid, tpay))) = tcur.next_element() {
                         match tid {
                             ID_CUE_TRACK => {
@@ -438,18 +498,27 @@ fn parse_cues(data: &[u8], segment_data_offset: u64, max_entries: usize) -> Vec<
                             ID_CUE_CLUSTER_POSITION => {
                                 cl_pos = parse_uint(tpay).ok();
                             }
+                            ID_CUE_RELATIVE_POSITION => {
+                                relative =
+                                    parse_uint(tpay).ok().and_then(|v| u32::try_from(v).ok());
+                            }
+                            ID_CUE_DURATION => {
+                                let ticks = parse_uint(tpay).unwrap_or(0);
+                                duration = u32::try_from(ticks).unwrap_or(u32::MAX);
+                            }
                             _ => {}
                         }
                     }
                     if let (Some(t), Some(cp)) = (track, cl_pos) {
-                        positions.push((t, segment_data_offset.saturating_add(cp)));
+                        let cluster = segment_data_offset.saturating_add(cp);
+                        positions.push((t, cluster, relative, duration));
                     }
                 }
                 _ => {}
             }
         }
         if let Some(t_ticks) = cue_time {
-            for (tn, cl_off) in positions {
+            for (tn, cl_off, relative, duration) in positions {
                 if out.len() >= max_entries {
                     break;
                 }
@@ -457,6 +526,8 @@ fn parse_cues(data: &[u8], segment_data_offset: u64, max_entries: usize) -> Vec<
                     track_number: tn,
                     time_ticks: t_ticks,
                     cluster_offset: cl_off,
+                    relative,
+                    duration,
                 });
             }
         }

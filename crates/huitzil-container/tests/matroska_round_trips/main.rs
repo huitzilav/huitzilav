@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod by_index;
+mod earlier_subtitles;
 mod film;
 
 use film::*;

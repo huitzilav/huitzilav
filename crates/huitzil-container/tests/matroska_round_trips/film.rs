@@ -117,7 +117,7 @@ fn cue_point(i: u64, first: u64) -> Vec<u8> {
     )
 }
 
-fn track(id: u64, kind: u64, codec: &str) -> Vec<u8> {
+pub fn track(id: u64, kind: u64, codec: &str) -> Vec<u8> {
     let entry = [
         uint(0xd7, id),
         uint(0x83, kind),
@@ -126,7 +126,7 @@ fn track(id: u64, kind: u64, codec: &str) -> Vec<u8> {
     element(0xae, &entry.concat())
 }
 
-fn seek_head(entries: &[(u32, u64)]) -> Vec<u8> {
+pub fn seek_head(entries: &[(u32, u64)]) -> Vec<u8> {
     let entry = |&(id, at): &(u32, u64)| {
         element(
             0x4dbb,
@@ -412,6 +412,18 @@ impl ByteSource for Distant {
             | TransportHint::SeekTarget { offset, len } => {
                 assert!(offset + len <= self.film.size(), "{hint:?}");
                 self.ask(offset..offset + len);
+            }
+            // What comes before the film that is being read does not come with it.
+            TransportHint::WillRead { offset, len, .. } => {
+                let line = self.line.lock().unwrap();
+                let film = line.hints.iter().rev().find_map(|h| match h {
+                    TransportHint::SeekTarget { offset, .. } => Some(*offset),
+                    _ => None,
+                });
+                drop(line);
+                if film.is_some_and(|film| offset + len <= film) {
+                    self.ask(offset..offset + len);
+                }
             }
             _ => (),
         }

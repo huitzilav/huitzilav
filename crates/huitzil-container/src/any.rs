@@ -228,6 +228,18 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
             _ => {}
         }
     }
+    /// The subtitle tracks that the app shows, none at first. After a seek in an MKV, what began
+    /// earlier in them and is still on the screen there follows the first picture with its real
+    /// time, before the next packet of its track. The index has to list it, which most have.
+    /// Call this before the seek.
+    pub fn deliver_earlier_subtitles(&mut self, _ids: Vec<u32>) {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => d.earlier.tracks = _ids,
+            _ => {}
+        }
+    }
     /// Embedded files in source order, without loading their decoded payloads.
     pub fn attachments(&self) -> &[huitzil_core::Attachment] {
         #[allow(unreachable_patterns)]

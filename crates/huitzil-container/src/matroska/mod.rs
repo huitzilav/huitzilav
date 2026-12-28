@@ -6,6 +6,7 @@
 
 mod cues;
 mod duration;
+mod earlier;
 mod ebml;
 mod first;
 mod opening;
@@ -21,7 +22,7 @@ use huitzil_core::{
     IoError, Limits, Packet, PacketBuf, Rational, Track, TrackKind, TransportHint, VideoParams,
 };
 
-use self::cues::{Cues, Goal};
+use self::cues::{Cues, Goal, Place};
 use self::duration::{
     derive_audio_frame_samples, extract_mpeg4_visual_extradata, extract_mpeg12_extradata,
     is_truehd_mlp_major_sync, parse_pgs_dimensions,
@@ -31,13 +32,14 @@ use self::ebml::{
     ID_BLOCK_ADDITIONAL, ID_BLOCK_ADDITIONS, ID_BLOCK_DURATION, ID_BLOCK_GROUP, ID_BLOCK_MORE,
     ID_CHAP_STRING, ID_CHAPTER_ATOM, ID_CHAPTER_DISPLAY, ID_CHAPTER_TIME_END,
     ID_CHAPTER_TIME_START, ID_CHAPTER_UID, ID_CHAPTERS, ID_CLUSTER, ID_CLUSTER_POSITION,
-    ID_CLUSTER_PREV_SIZE, ID_CLUSTER_TIMESTAMP, ID_CRC32, ID_CUE_CLUSTER_POSITION, ID_CUE_POINT,
-    ID_CUE_TIME, ID_CUE_TRACK, ID_CUE_TRACK_POSITIONS, ID_CUES, ID_DISCARD_PADDING, ID_DOC_TYPE,
-    ID_DURATION, ID_EBML, ID_EBML_MAX_ID_LENGTH, ID_EBML_MAX_SIZE_LENGTH, ID_EDITION_ENTRY,
-    ID_FILE_DATA, ID_FILE_MEDIA_TYPE, ID_FILE_NAME, ID_INFO, ID_REFERENCE_BLOCK, ID_SEEK,
-    ID_SEEK_HEAD, ID_SEEK_ID, ID_SEEK_POSITION, ID_SEGMENT, ID_SILENT_TRACKS, ID_SIMPLE_BLOCK,
-    ID_TAGS, ID_TIMESTAMP_SCALE, ID_TITLE, ID_TRACKS, ID_VOID, StreamReader, is_level1_or_ebml,
-    parse_float, parse_sint, parse_string, parse_uint, read_vint_sint, read_vint_uint,
+    ID_CLUSTER_PREV_SIZE, ID_CLUSTER_TIMESTAMP, ID_CRC32, ID_CUE_CLUSTER_POSITION, ID_CUE_DURATION,
+    ID_CUE_POINT, ID_CUE_RELATIVE_POSITION, ID_CUE_TIME, ID_CUE_TRACK, ID_CUE_TRACK_POSITIONS,
+    ID_CUES, ID_DISCARD_PADDING, ID_DOC_TYPE, ID_DURATION, ID_EBML, ID_EBML_MAX_ID_LENGTH,
+    ID_EBML_MAX_SIZE_LENGTH, ID_EDITION_ENTRY, ID_FILE_DATA, ID_FILE_MEDIA_TYPE, ID_FILE_NAME,
+    ID_INFO, ID_REFERENCE_BLOCK, ID_SEEK, ID_SEEK_HEAD, ID_SEEK_ID, ID_SEEK_POSITION, ID_SEGMENT,
+    ID_SILENT_TRACKS, ID_SIMPLE_BLOCK, ID_TAGS, ID_TIMESTAMP_SCALE, ID_TITLE, ID_TRACKS, ID_VOID,
+    StreamReader, is_level1_or_ebml, parse_float, parse_sint, parse_string, parse_uint,
+    read_vint_sint, read_vint_uint,
 };
 use self::tracks::{DecodeEncodingError, TrackState, TracksParseError, parse_tracks};
 pub use crate::{SeekOutcome, Timeline};
@@ -194,6 +196,7 @@ pub struct MkvDemuxer<S, A> {
     post_seek_min_pts: Option<i64>,
     /// A landing that the next read still has to reach (MKV-D52).
     unread: Option<Approach>,
+    pub(crate) earlier: earlier::Earlier,
     file_primary: Option<u32>,
     timeline_offset_ticks: i64,
 }
@@ -337,6 +340,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             needs_resync: false,
             post_seek_min_pts: None,
             unread: None,
+            earlier: Default::default(),
 
             timeline_offset_ticks: 0,
         };
@@ -429,18 +433,26 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             self.unread = None;
         }
         loop {
-            if let Some(q) = self.pending_packets.pop_front() {
-                if let Some(min_pts) = self.post_seek_min_pts
-                    && let Some(p) = q.pts
-                    && Some(q.track_id) != self.file_primary
-                    && p < min_pts
-                {
-                    continue;
-                }
+            if let Some(q) = self.pending_packets.front()
+                && let Some(min_pts) = self.post_seek_min_pts
+                && let Some(p) = q.pts
+                && Some(q.track_id) != self.file_primary
+                && p < min_pts
+            {
+                self.pending_packets.pop_front();
+                continue;
+            }
+            self.read_earlier()?;
+            let queue = match self.earlier.ready.is_empty() {
+                true => &mut self.pending_packets,
+                false => &mut self.earlier.ready,
+            };
+            if let Some(q) = queue.front() {
                 if q.data.as_ref().is_ok_and(|b| b.len() > budget) {
-                    self.pending_packets.push_front(q);
                     return Ok(None);
                 }
+                let q = queue.pop_front().expect("it is there");
+                self.earlier.begun = true;
                 let packet = self.materialize_packet(q)?;
                 self.pending_keyframes.observe(&mut self.tracks, &packet);
                 return Ok(Some(packet));
@@ -531,6 +543,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
     fn approach(&mut self, target_us: i64) -> Result<Approach, Error> {
         let goal = (self.goal(target_us)).ok_or_else(|| Error::SeekFailed("no tracks".into()))?;
         let (primary_id, target_ticks) = (goal.primary_id, goal.ticks);
+        self.earlier.forget();
 
         // 1. Ensure Cues are loaded if available.
         if !self.cues.know(goal) {
@@ -548,7 +561,8 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         // How much of the film there is surely read next.
         let mut landing_len = 0;
         let mut keyframe = None;
-        let cluster_offset = if let Some(place) = self.cues.landing(goal) {
+        let place = self.cues.landing(goal);
+        let cluster_offset = if let Some(place) = &place {
             let (start, end) = (place.range.start, place.range.end);
             let end = self.reader.size().map_or(end, |n| end.min(n));
             landing_len = end.saturating_sub(start);
@@ -584,6 +598,9 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             len: landing_len,
         });
         self.cues.keep_rest(&mut self.reader);
+        if let Some(place) = place.filter(|_| cluster_offset != self.first_cluster_offset) {
+            self.find_earlier(place);
+        }
         Ok(Approach {
             primary_id,
             cluster_offset,
@@ -733,6 +750,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         self.needs_resync = false;
         self.post_seek_min_pts = None;
         self.unread = None;
+        self.earlier.forget();
         for st in self.track_states.values_mut() {
             st.reset_after_seek(true);
         }
@@ -875,13 +893,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                         };
                         // A group may hold a full Block plus a full set of additions (MKV-D44).
                         // Jump over anything larger: its size is most likely damaged.
-                        let max = if hdr.id == ID_SIMPLE_BLOCK {
-                            self.limits.max_packet_size
-                        } else {
-                            let pair = self.limits.max_packet_size.saturating_mul(2);
-                            pair.saturating_add(BLOCK_GROUP_OVERHEAD)
-                        };
-                        if size > max {
+                        if size > self.largest(hdr.id) {
                             self.diagnostics.push(Diagnostic {
                                 rule: "MKV-D37",
                                 offset: hdr.header_offset,
@@ -993,6 +1005,16 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                     }
                 }
             }
+        }
+    }
+
+    /// How long a SimpleBlock or a BlockGroup may be.
+    fn largest(&self, id: u32) -> u64 {
+        if id == ID_SIMPLE_BLOCK {
+            self.limits.max_packet_size
+        } else {
+            let pair = self.limits.max_packet_size.saturating_mul(2);
+            pair.saturating_add(BLOCK_GROUP_OVERHEAD)
         }
     }
 

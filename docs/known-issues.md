@@ -81,7 +81,8 @@ Off by default. [http3.md](http3.md#open) has its own list. The most important p
 
 ## Drawing subtitles
 
-- **After a skip** a subtitle that began before the place where reading resumes is missing until the next one, in every format that doesn't repeat it.
+- **After a skip,** a subtitle that began before the place where reading resumes appears only in MKV files whose index lists the subtitles, as mkvmerge and FFmpeg write it. In
+  other files it is missing until the next one. On a distant server the first skip may read only a part of a long index, which can miss a text that has been there for minutes.
 - **SRT and WebVTT:** when two lines overlap in time and the first one ends, the second moves into its place.
 - **WebVTT:** styles from the file's header, regions and vertical writing are ignored. The words that belong above others (ruby) follow in brackets.
 - **ASS:** only the words are shown, at the bottom of the picture.

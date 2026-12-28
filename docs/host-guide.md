@@ -272,6 +272,9 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
 - `SeekOutcome::Done { landed_us }` reports the actual keyframe (or fallback) timestamp where packet delivery resumes,
   which is typically **at or before** `target_us`. The host must flush the decoder, decode from `landed_us` without
   presenting frames before `target_us` (pre-roll), and start presenting at `target_us`.
+- A subtitle can be on the screen already where a seek lands. Name the tracks that you show with
+  `deliver_earlier_subtitles(ids)` before the seek, also when the viewer switches subtitles on. Most MKV files list
+  them in their index. They follow the first keyframe with their own times, which lie before it (MKV-D54).
 
 ---
 
