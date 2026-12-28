@@ -32,13 +32,13 @@ pub(super) enum LinePos {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub(super) struct Settings {
-    pub align: TextAlign,
-    pub line: Option<LinePos>,
-    pub line_align: LineAlign,
-    pub position: Option<f32>,
-    pub position_align: Option<PosAlign>,
-    pub size: Option<f32>,
+pub(crate) struct Settings {
+    pub(super) align: TextAlign,
+    pub(super) line: Option<LinePos>,
+    pub(super) line_align: LineAlign,
+    pub(super) position: Option<f32>,
+    pub(super) position_align: Option<PosAlign>,
+    pub(super) size: Option<f32>,
 }
 
 pub(super) fn parse(input: &str, settings_line: Option<&str>) -> (Placement, Vec<Span>) {

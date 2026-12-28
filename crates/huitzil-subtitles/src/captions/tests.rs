@@ -144,3 +144,391 @@ fn fields_and_flags() {
         0
     );
 }
+
+use cea608::Decoder;
+use std::sync::{Arc, Mutex};
+
+fn feed(d: &mut Decoder, pairs: &[[u8; 2]]) {
+    for &p in pairs {
+        d.pair(p.map(parity), 0, 0, false)
+    }
+}
+
+fn line(d: &Decoder, row: usize) -> String {
+    d.screen.rows[row - 1]
+        .iter()
+        .map(|c| c.ch)
+        .collect::<String>()
+        .trim_end_matches('\0')
+        .to_owned()
+}
+
+#[test]
+fn parity_and_repeats() {
+    let mut d = Decoder::new();
+    feed(&mut d, &[[20, 41], *b"AB", [20, 33], [20, 33], [20, 33]]);
+    assert_eq!(line(&d, 15), "");
+    d.pair([0, parity(33)], 0, 0, false);
+    d.pair([0, parity(b'Z')], 0, 0, false);
+    d.pair([parity(20), 0], 0, 0, false);
+    d.pair([parity(0), parity(b'Y')], 0, 0, false);
+    d.pair([parity(b'X'), 0], 0, 0, false);
+    assert_eq!(line(&d, 15), "■ZYX■");
+    feed(&mut d, &[[20, 33]]);
+    d.pair([20, 33].map(parity), 100_001, 0, false);
+    assert_eq!(line(&d, 15), "■ZY");
+}
+
+#[test]
+fn services_and_text() {
+    for (channel, field, code) in [(Cc1, 0, 20), (Cc2, 0, 28), (Cc3, 1, 21), (Cc4, 1, 29)] {
+        let (mut sub, log) = decoder(channel, 0.05);
+        sub.push(&video(&[
+            [field, code, 41],
+            [field, 65, 66],
+            [field, code ^ 8, 41],
+            [field, 88, 88],
+            [field, code, 42],
+            [field, 88, 88],
+            [field, code, 43],
+            [field, 88, 88],
+            [field, code, 41],
+            [field, 67, 68],
+        ]))
+        .unwrap();
+        sub.draw(0, (320, 240)).unwrap();
+        assert!(log.lock().unwrap()[0].contains("ABCD"));
+    }
+    let mut d = Decoder::new();
+    for p in [
+        [21, 41],
+        [1, 2],
+        *b"no",
+        [15, 99],
+        *b"OK",
+        [14, 1],
+        *b"no",
+        [20, 41],
+        *b"!!",
+    ] {
+        d.pair(p.map(parity), 0, 1, false);
+    }
+    assert_eq!(line(&d, 15), "OK!!");
+}
+
+#[test]
+fn memories_and_edits() {
+    let mut d = Decoder::new();
+    feed(
+        &mut d,
+        &[[20, 32], [20, 33], *b"AB", [20, 45], *b"CD", [20, 47]],
+    );
+    assert_eq!(line(&d, 15), "ABCD");
+    feed(
+        &mut d,
+        &[[20, 41], [20, 45], [20, 34], [20, 35], [23, 34], [20, 36]],
+    );
+    assert_eq!(line(&d, 15), "AB");
+    feed(&mut d, &[[20, 47], [20, 47], [20, 47]]);
+    assert_eq!(line(&d, 15), "AB");
+    feed(&mut d, &[[20, 32], *b"NO", [20, 46], [20, 47]]);
+    assert_eq!(line(&d, 15), "");
+    feed(&mut d, &[[20, 41], [20, 126], [23, 35], *b"XY"]);
+    assert_eq!(line(&d, 15), format!("{}Y", "\0".repeat(31)));
+    feed(&mut d, &[[20, 44]]);
+    assert_eq!(line(&d, 15), "");
+    for a in [17, 18, 21, 22, 23] {
+        feed(&mut d, &[[a, 64], *b"OK"])
+    }
+    assert_eq!(line(&d, 9), "");
+}
+
+#[test]
+fn roll_window() {
+    let mut d = Decoder::new();
+    feed(
+        &mut d,
+        &[
+            [20, 41],
+            *b"NO",
+            [20, 32],
+            *b"no",
+            [20, 39],
+            *b"AA",
+            [20, 45],
+            *b"BB",
+            [20, 45],
+            *b"CC",
+            [20, 45],
+            *b"DD",
+            [19, 64],
+        ],
+    );
+    assert_eq!(line(&d, 9), "AA");
+    assert_eq!(line(&d, 12), "DD");
+    assert_eq!(line(&d, 15), "");
+    feed(&mut d, &[[20, 38], [20, 37], [20, 39], [20, 45]]);
+    assert_eq!(line(&d, 8), "");
+    assert_eq!(line(&d, 9), "");
+    assert_eq!(line(&d, 10), "CC");
+    assert_eq!(line(&d, 11), "DD");
+    feed(&mut d, &[*b"Hi", [28, 41], *b"no", [20, 39], *b"!!"]);
+    assert_eq!(line(&d, 12), "Hi!!");
+    feed(&mut d, &[[20, 47]]);
+    assert_eq!(line(&d, 12), "");
+}
+
+#[test]
+fn letters() {
+    let mut d = Decoder::new();
+    feed(
+        &mut d,
+        &[
+            [20, 41],
+            [42, 92],
+            [94, 95],
+            [96, 123],
+            [124, 125],
+            [126, 127],
+            [17, 55],
+            [17, 57],
+            *b"Ax",
+            [18, 32],
+            *b"Bx",
+            [19, 63],
+        ],
+    );
+    assert_eq!(line(&d, 15), "áéíóúç÷Ññ■♪\0AÁB┘");
+    for a in [18, 19] {
+        for b in 32..64 {
+            assert_ne!(chars::double(a, b), '\0')
+        }
+    }
+}
+
+#[test]
+fn addresses_and_attributes() {
+    let mut d = Decoder::new();
+    feed(&mut d, &[[20, 41]]);
+    for (i, a) in [17, 17, 18, 18, 21, 21, 22, 22, 23, 23, 16, 19, 19, 20, 20]
+        .into_iter()
+        .enumerate()
+    {
+        let high = matches!(i, 1 | 3 | 5 | 7 | 9 | 12 | 14);
+        feed(
+            &mut d,
+            &[
+                [20, 44],
+                [a, if high { 105 } else { 73 }],
+                [17, 47],
+                [20, 40],
+                *b"AB",
+                [17, 34],
+                *b"CD",
+            ],
+        );
+        let r = &d.screen.rows[i];
+        assert_eq!(r[2].ch, 'A');
+        assert_eq!(r[2].style.color, Some([255, 0, 0]));
+        assert!(r[2].style.italic && r[2].flash && r[2].style.underline);
+        assert_eq!(r[5].style.color, Some([0, 255, 0]));
+        assert!(!r[5].style.italic && !r[5].flash && !r[5].style.underline);
+    }
+    feed(
+        &mut d,
+        &[
+            [20, 44],
+            [20, 115],
+            [23, 33],
+            *b"A ",
+            [16, 36],
+            *b"B ",
+            [23, 46],
+            *b"C ",
+            [23, 47],
+            *b"D ",
+            [23, 45],
+            *b"E ",
+            [16, 37],
+            *b"F ",
+        ],
+    );
+    let r = &d.screen.rows[14];
+    assert!(r[5].style.underline && r[5].style.color.is_none());
+    assert_eq!(r[7].style.background, Some([0, 0, 255]));
+    assert_eq!(r[9].style.color, Some([0; 3]));
+    assert!(r[11].style.underline);
+    assert_eq!(r[13].style.background, None);
+    assert_eq!(r[15].style.background, None);
+}
+
+type Log = Arc<Mutex<Vec<String>>>;
+struct Recorder(Log);
+impl TextRenderer for Recorder {
+    fn draw(&mut self, script: &str, _: (u32, u32)) -> Result<Vec<Image>, Error> {
+        self.0.lock().unwrap().push(script.into());
+        Ok(vec![])
+    }
+}
+
+fn decoder(channel: CaptionChannel, size: f32) -> (Subtitles, Log) {
+    let log = Log::default();
+    let sub = Subtitles::captions(
+        &track(CodecId::Mpeg2Video, None),
+        channel,
+        Box::new(Recorder(log.clone())),
+        TextStyle {
+            size,
+            ..TextStyle::default()
+        },
+    )
+    .unwrap();
+    (sub, log)
+}
+
+#[test]
+fn order_and_storage() {
+    for dts in [true, false] {
+        let (mut sub, log) = decoder(Cc1, 0.05);
+        for (i, (pts, pairs)) in [
+            (
+                Some(0),
+                vec![[0, 20, 41], [0, 65, 65], [1, 88, 88], [0, 0, 0]],
+            ),
+            (Some(3), vec![[0, 68, 68]]),
+            (Some(1), vec![[0, 66, 66]]),
+            (None, vec![[0, 67, 67]]),
+            (Some(4), vec![]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut p = video(&pairs);
+            p.pts = pts;
+            p.dts = dts.then_some(i as i64 - 2);
+            sub.push(&p).unwrap();
+            if i == 0 {
+                assert_eq!(sub.bytes, 4);
+                assert_eq!(sub.next_change(), None)
+            }
+            if i == 1 {
+                sub.draw(0, (100, 100)).unwrap();
+                assert_eq!(sub.next_change(), None)
+            }
+        }
+        assert_eq!(sub.bytes, 6);
+        assert_eq!(sub.next_change(), Some(1));
+        sub.draw(1, (100, 100)).unwrap();
+        assert_eq!(sub.next_change(), if dts { None } else { Some(3) });
+        sub.draw(3, (100, 100)).unwrap();
+        assert!(log.lock().unwrap().last().unwrap().contains("AABBCCDD"));
+        sub.reset();
+        sub.push(&video(&[[0, 20, 41]])).unwrap();
+        assert_eq!(sub.next_change(), None);
+    }
+    let (mut sub, _) = decoder(Cc1, 0.05);
+    sub.push(&packet(video(&[[0, 65, 65]]).data.as_slice().repeat(5000)))
+        .unwrap();
+    assert_eq!(sub.bytes, 8192);
+    assert!(matches!(
+        Subtitles::captions(
+            &track(CodecId::Ass, None),
+            Cc1,
+            Box::new(Recorder(Log::default())),
+            TextStyle::default()
+        ),
+        Err(Error::Unsupported)
+    ));
+}
+
+#[test]
+fn grid_and_spacing() {
+    let (mut sub, log) = decoder(Cc1, 0.12);
+    let size = (1000, 1000);
+    sub.push(&video(&[
+        [0, 20, 32],
+        [0, 17, 86],
+        [0, 65, 66],
+        [0, 67, 68],
+        [0, 69, 70],
+        [0, 71, 72],
+        [0, 17, 118],
+        [0, 65, 66],
+        [0, 67, 68],
+        [0, 69, 70],
+        [0, 71, 72],
+        [0, 20, 47],
+    ]))
+    .unwrap();
+    sub.draw(0, size).unwrap();
+    sub.push(&video(&[
+        [0, 20, 46],
+        [0, 20, 118],
+        [0, 32, 65],
+        [0, 66, 67],
+        [0, 68, 69],
+        [0, 70, 32],
+        [0, 20, 47],
+    ]))
+    .unwrap();
+    sub.draw(1, size).unwrap();
+    sub.push(&video(&[
+        [0, 20, 41],
+        [0, 20, 112],
+        [0, 32, 65],
+        [0, 17, 57],
+        [0, 66, 32],
+    ]))
+    .unwrap();
+    sub.draw(2, size).unwrap();
+    let l = log.lock().unwrap();
+    assert!(l[0].contains(r"\an2\pos(500,170)\q2"));
+    assert!(l[0].contains(r"\an2\pos(500,290)"));
+    assert!(l[1].contains(r"\an2\pos(500,900)\q2}ABCDEF"));
+    assert!(l[2].contains(r"\an1\pos(125,900)\q2}A"));
+    assert!(l[2].contains(r"\an1\pos(175,900)\q2}B"));
+}
+
+#[test]
+fn flash_and_cache() {
+    let (mut sub, log) = decoder(Cc1, 0.05);
+    let size = (800, 600);
+    let mut p = video(&[
+        [0, 20, 32],
+        [0, 20, 104],
+        [0, 17, 47],
+        [0, 65, 66],
+        [0, 20, 40],
+        [0, 67, 68],
+    ]);
+    sub.push(&p).unwrap();
+    sub.draw(0, size).unwrap();
+    assert!(log.lock().unwrap().is_empty());
+    p = video(&[[0, 20, 47]]);
+    sub.push(&p).unwrap();
+    sub.draw(1, size).unwrap();
+    sub.push(&video(&[[0, 20, 32], [0, 88, 88]])).unwrap();
+    sub.draw(2, size).unwrap();
+    assert_eq!(log.lock().unwrap().len(), 1);
+    p = video(&[]);
+    p.dts = Some(2_000_000);
+    sub.push(&p).unwrap();
+    assert_eq!(sub.next_change(), Some(500_000));
+    sub.draw(500_000, size).unwrap();
+    assert_eq!(sub.next_change(), Some(1_000_000));
+    sub.draw(1_000_000, size).unwrap();
+    sub.draw(17_000_000, size).unwrap();
+    sub.draw(17_000_001, (400, 300)).unwrap();
+    let l = log.lock().unwrap();
+    assert_eq!(l.len(), 4);
+    assert!(l[0].contains(r"\i1\u1\1c&H0000FF&"));
+    assert!(l[1].contains(r"\alpha&HFF&"));
+    assert_eq!(l[0], l[2]);
+}
+
+#[test]
+fn backspace_keeps_preamble() {
+    let mut d = Decoder::new();
+    feed(&mut d, &[[20, 41], [20, 104], [65, 0], [20, 33], *b"BC"]);
+    assert_eq!(d.screen.rows[14][0].style.color, Some([255, 0, 0]));
+}

@@ -5,13 +5,13 @@ use crate::TextStyle;
 use std::fmt::Write as _;
 
 /// Builds a complete ASS v4.00+ script for `cues` at the requested `size`.
-pub(super) fn build(cues: &[Cue], style: &TextStyle, size: (u32, u32)) -> String {
+pub(crate) fn build(cues: &[Cue], style: &TextStyle, size: (u32, u32)) -> String {
     let (w, h) = size;
     let wf = w as f32;
     let hf = h as f32;
 
     // TXT-D04: clamp non-finite or negative style lengths to sensible defaults.
-    let font_size = (finite_nonneg(style.size, 0.053) * hf).round().max(1.0);
+    let font_size = line_height(style, h);
     let outline_px = finite_nonneg(style.outline, 0.0028) * hf;
     let shadow_px = finite_nonneg(style.shadow, 0.0009) * hf;
     let margin_v = (finite_nonneg(style.margin, 0.05) * hf).round() as u32;
@@ -103,6 +103,9 @@ fn write_dialogue(
         if let Some((x, y)) = layout.pos {
             let _ = write!(out, "\\pos({x},{y})");
         }
+        if matches!(cue.placement, Placement::Caption { .. }) {
+            out.push_str(r"\q2");
+        }
         out.push('}');
     }
 
@@ -132,6 +135,21 @@ fn compute_layout(
             margin_v: 0,
             align: an.filter(|&a| a != 2),
             pos: None,
+        },
+        // CC-D11: caption lines sit on the lower edge of their grid row.
+        Placement::Caption {
+            center,
+            column,
+            bottom,
+        } => DialogueLayout {
+            margin_l: 0,
+            margin_r: 0,
+            margin_v: 0,
+            align: Some(if center { 2 } else { 1 }),
+            pos: Some((
+                ((0.1 + column * 0.025) * size.0 as f32).round() as u32,
+                bottom.round() as u32,
+            )),
         },
         Placement::Vtt(s) => compute_vtt_layout(s, size, font_size, default_margin_v),
     }
@@ -301,6 +319,7 @@ fn compute_vtt_layout(
 fn write_spans(out: &mut String, spans: &[Span], base: EmittedStyle) {
     let mut current = base;
     let mut line_has_text = false;
+    let mut hidden = false;
 
     for span in spans {
         if span.text.is_empty() {
@@ -322,9 +341,23 @@ fn write_spans(out: &mut String, spans: &[Span], base: EmittedStyle) {
         };
 
         // TXT-D06: emit explicit values for every changed attribute, never tagless resets.
+        // CC-D12. Keep the exact advance of flashing letters, even in proportional fonts.
+        if hidden && !span.hidden {
+            out.push_str(r"{\alpha&H00&}");
+            current.color[3] = 255;
+            current.bg[3] = 255;
+            if base.bg[3] != 255 {
+                let _ = write!(out, "{{\\4a&H{:02X}&}}", 255 - base.bg[3]);
+            }
+        }
         if target != current {
             write_style_diff(out, current, target);
             current = target;
+        }
+
+        hidden = span.hidden;
+        if hidden {
+            out.push_str(r"{\alpha&HFF&}");
         }
 
         // TXT-D05: escape literal characters so subtitle text cannot inject overrides or events.
@@ -435,4 +468,10 @@ fn sanitize_font(font: &str) -> String {
     } else {
         trimmed.to_owned()
     }
+}
+
+pub(crate) fn line_height(style: &TextStyle, height: u32) -> f32 {
+    (finite_nonneg(style.size, 0.053) * height as f32)
+        .round()
+        .max(1.0)
 }

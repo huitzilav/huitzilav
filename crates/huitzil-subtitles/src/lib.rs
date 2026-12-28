@@ -168,6 +168,26 @@ struct Page {
 
 /// One subtitle format. All times are in microseconds.
 trait Format: Send {
+    /// Keep only what the format will read when the picture is due.
+    fn keep(
+        &self,
+        packet: &Packet,
+        pts: Option<i64>,
+        end: Option<i64>,
+    ) -> Result<Option<Waiting>, Error> {
+        Ok(Some(Waiting {
+            start: pts.ok_or(Error::Damaged)?,
+            end,
+            data: packet.data.as_slice().to_vec(),
+            side_data: packet.side_data.clone(),
+        }))
+    }
+    /// Even pictures without captions tell us how far ahead we may draw.
+    fn accepted(&mut self, _pts: Option<i64>, _dts: Option<i64>) {}
+    fn complete(&self, _time: i64) -> bool {
+        true
+    }
+
     /// Take in a packet whose time has come. The end is only known if the container says so.
     fn read(
         &mut self,
@@ -260,12 +280,15 @@ impl Subtitles {
 
     /// Hand over a packet, usually well before its time.
     pub fn push(&mut self, packet: &Packet) -> Result<(), Error> {
-        let pts = packet.pts.ok_or(Error::Damaged)?;
-        let waiting = Waiting {
-            start: self.time(pts),
-            end: (packet.duration > 0).then(|| self.time(pts.saturating_add(packet.duration))),
-            data: packet.data.as_slice().to_vec(),
-            side_data: packet.side_data.clone(),
+        let pts = packet.pts.map(|t| self.time(t));
+        let dts = packet.dts.map(|t| self.time(t));
+        let end = packet
+            .pts
+            .filter(|_| packet.duration > 0)
+            .map(|t| self.time(t.saturating_add(packet.duration)));
+        let Some(waiting) = self.format.keep(packet, pts, end)? else {
+            self.format.accepted(pts, dts);
+            return Ok(());
         };
         let bytes = self.bytes + waiting.bytes();
         if self.waiting.len() == MAX_WAITING_PACKETS
@@ -273,6 +296,7 @@ impl Subtitles {
         {
             return Err(Error::Full);
         }
+        self.format.accepted(pts, dts);
         self.bytes = bytes;
         let at = self.waiting.partition_point(|w| w.start <= waiting.start);
         self.waiting.insert(at, waiting);
@@ -319,7 +343,12 @@ impl Subtitles {
     /// When the picture changes next as far as is known, so that an app can sleep until then.
     pub fn next_change(&self) -> Option<i64> {
         let next = self.waiting.front().map(|w| w.start);
-        self.page.until.into_iter().chain(next).min()
+        self.page
+            .until
+            .into_iter()
+            .chain(next)
+            .min()
+            .filter(|&t| self.format.complete(t))
     }
 
     /// Forget all packets, for example after a seek. Nothing is shown until new ones arrive.

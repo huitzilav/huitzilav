@@ -5,7 +5,7 @@ use huitzil_core::{CodecId, SideData, SideDataKind};
 use std::borrow::Cow;
 
 mod ass;
-mod script;
+pub(crate) mod script;
 mod srt;
 #[cfg(test)]
 mod tests;
@@ -71,7 +71,7 @@ enum Kind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct SpanStyle {
+pub(crate) struct SpanStyle {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
@@ -81,20 +81,26 @@ struct SpanStyle {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Span {
+pub(crate) struct Span {
+    pub hidden: bool,
     pub style: SpanStyle,
     pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Placement {
+pub(crate) enum Placement {
     /// Default bottom-center placement, or an explicit ASS numpad alignment (`\an1`..`\an9`).
     Default(Option<u8>),
     /// WebVTT cue box settings.
     Vtt(vtt::Settings),
+    Caption {
+        center: bool,
+        column: f32,
+        bottom: f32,
+    },
 }
 
-struct Cue {
+pub(crate) struct Cue {
     pub start: i64,
     pub end: i64,
     pub placement: Placement,
@@ -296,6 +302,7 @@ fn push_span(spans: &mut Vec<Span>, style: SpanStyle, text: &str) {
         return;
     }
     spans.push(Span {
+        hidden: false,
         style,
         text: text.to_owned(),
     });
