@@ -93,6 +93,39 @@ pub struct Image {
     pub forced: bool,
 }
 
+impl Image {
+    /// From premultiplied pixels, without transparent edges. None if nothing is left.
+    fn trimmed(x: i32, y: i32, width: usize, pixels: Vec<[u8; 4]>, forced: bool) -> Option<Self> {
+        // IMG-D03
+        let ink = |p: &[u8; 4]| p[3] != 0;
+        let first = pixels.iter().position(ink)?;
+        let last = pixels.iter().rposition(ink)?;
+        let (top, bottom) = (first / width, last / width + 1);
+        let rows = &pixels[top * width..bottom * width];
+        let (mut left, mut right) = (width, 0);
+        for row in rows.chunks_exact(width) {
+            left = row[..left].iter().position(ink).unwrap_or(left);
+            right += row[right..].iter().rposition(ink).map_or(0, |i| i + 1);
+        }
+        let pixels = if right - left == width && rows.len() == pixels.len() {
+            pixels.into_flattened()
+        } else {
+            rows.chunks_exact(width)
+                .flat_map(|row| row[left..right].as_flattened())
+                .copied()
+                .collect()
+        };
+        Some(Self {
+            x: x + left as i32,
+            y: y + top as i32,
+            width: (right - left) as u32,
+            height: (bottom - top) as u32,
+            pixels: Pixels::Rgba(Arc::new(pixels)),
+            forced,
+        })
+    }
+}
+
 /// What to lay over the film.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Picture<'a> {
@@ -103,6 +136,20 @@ pub struct Picture<'a> {
     pub images: &'a [Image],
     /// Whether anything differs from the picture before.
     pub changed: bool,
+}
+
+impl Picture<'_> {
+    /// Where the canvas belongs: left, top, width and height, measured from the upper left corner of the film's picture,
+    /// which has the given size on the screen. It can reach beyond the film into the black bars.
+    pub fn place(&self, width: f64, height: f64) -> [f64; 4] {
+        let (w, h) = (f64::from(self.canvas.0), f64::from(self.canvas.1));
+        // IMG-D06: on DVDs and in television the pixels of the canvas aren't square, just like those of the film.
+        if w <= 720.0 && h <= 576.0 || w * h == 0.0 {
+            return [0.0, 0.0, width, height];
+        }
+        let full = width * h / w;
+        [0.0, (height - full) / 2.0, width, full]
+    }
 }
 
 /// What a format shows from one moment on.

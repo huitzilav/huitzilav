@@ -62,7 +62,7 @@ The code and the [rule tables](rules/) cite them by section. Their text isn't co
 | Video headers | ITU-T H.262, H.264, H.265 and H.273, SMPTE ST 2084, 2086 and 2094-40, ITU-T T.35 |
 | Audio headers | ETSI TS 102 366 and ATSC A/52 (AC-3), TS 103 420 (Atmos in E-AC-3), TS 102 114 and TS 103 491 (DTS), Dolby's TrueHD bitstream description, RFC 6716 and 7845 (Opus), for the settings of AAC the [media notes of ntrrgc](https://github.com/ntrrgc/media-notes/wiki/AAC-and-MPEG-4-Audio-introduction) |
 | Sound decoders | RFC 9639 (FLAC), Vorbis I in the edition of 4 July 2020, RFC 6716 and 7845 (Opus) |
-| Subtitles | W3C WebVTT, the Matroska pages on subtitles, for PGS see [below](#sup-files). SRT has no specification |
+| Subtitles | W3C WebVTT, the Matroska pages on subtitles, ETSI EN 300 743 (DVB), for PGS and DVD see [below](#image-subtitles). SRT has no specification |
 | Network | RFC 9110 to 9114 and the RFCs on TLS, TCP, QUIC and congestion control that the rules name |
 
 Where no free text exists, the source is the output of a program (mostly `ffprobe`) for a test file, or a decision of this project. The rule tables say which.
@@ -86,7 +86,7 @@ and never decodes them. Whether your product needs a licence, for its decoder fo
 
 ## SUP files
 
-PGS subtitles (`.sup`) have no free specification. This is every fact the demuxer uses, and where it comes from. The demuxer splits display sets. It doesn't decode pictures.
+PGS subtitles (`.sup`) have no free specification. This is every fact the demuxer uses, and where it comes from. The demuxer splits display sets. What is in them is the next section's subject.
 
 | Fact | Origin |
 |---|---|
@@ -105,3 +105,17 @@ PGS subtitles (`.sup`) have no free specification. This is every fact the demuxe
 [3] matroska.org/technical/subtitles.html, "HDMV presentation graphics subtitles".
 
 No decoder, player or subtitle tool source was read.
+
+## Image subtitles
+
+The decoders in `huitzil-subtitles` were written from these public descriptions. Neither Blu-ray nor DVD subtitles have a free specification.
+
+- [1] blog.thescorpius.com, "Presentation Graphic Stream (SUP files) BluRay Subtitle Format" (2017): all segments of PGS with their fields, the run-length code and
+  a complete example. It is wrong about one flag, see PGS-D03 in the [rules](rules/subtitle-images.md#pgs).
+- [2] patents.google.com/patent/US20090185789A1: what epochs, normal sets, cropping, scrolling and wiping mean.
+- [3] matroska.org/technical/subtitles.html: how PGS and DVD subtitles are stored.
+- [4] dvd.sourceforge.net/dvdinfo/spu.html: header, control sequences, commands and run-length code of DVD subtitles.
+- [5] sam.zoy.org/writings/dvd/subtitles: the same with a decoded example.
+
+What they leave open was found by giving small files, written by hand, to the finished `ffmpeg` program and looking at the picture. No decoder, player or
+subtitle tool source was read.

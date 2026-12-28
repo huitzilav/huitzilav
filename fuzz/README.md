@@ -19,6 +19,7 @@ workspace: normal builds never see it.
 | `http_answer` | HTTP-D62 replies read whole and in pieces, including generated fixed and chunked bodies |
 | `http_plan` | HTTP-D62 and HTTP-D64 range planning, delivered bytes and cell storage on up to eight simulated connections |
 | `http_pieces` | HTTP/2 frames passed on in the parts in which they arrive |
+| `subtitle_images` | PGS, DVD and DVB subtitles turned into images, at the times where they change |
 | `rawaudio` | `RawAudioDemuxer`: AC-3, E-AC-3, TrueHD, DTS, ADTS AAC, MPEG audio elementary streams |
 | `flac` | `FlacDemuxer`: native FLAC |
 | `ogg` | `OggDemuxer`: Ogg Opus, Vorbis and FLAC |

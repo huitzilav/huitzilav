@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: MPL-2.0
+use crate::{
+    Error, Picture, Subtitles,
+    tests::{draw, packet, rgba, track},
+};
+use huitzil_core::CodecId;
+
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+const HALF: [u8; 4] = [128, 128, 128, 128];
+const NONE: [u8; 4] = [0; 4];
+const START: u8 = 0x80;
+const ACQUISITION: u8 = 0x40;
+const NORMAL: u8 = 0;
+
+fn segment(kind: u8, body: &[u8]) -> Vec<u8> {
+    [&[kind], &(body.len() as u16).to_be_bytes()[..], body].concat()
+}
+fn words(values: &[u16]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_be_bytes()).collect()
+}
+/// Object, flags, place and, if the flags say so, the cropped part.
+fn place(object: u16, flags: u8, x: u16, y: u16, crop: &[u16]) -> Vec<u8> {
+    [
+        &words(&[object])[..],
+        &[0, flags],
+        &words(&[x, y]),
+        &words(crop),
+    ]
+    .concat()
+}
+fn composition(state: u8, palette: u8, places: &[Vec<u8>]) -> Vec<u8> {
+    let head = [0x10, 0, 1, state, 0, palette, places.len() as u8];
+    segment(
+        0x16,
+        &[&words(&[1920, 1080])[..], &head, &places.concat()].concat(),
+    )
+}
+fn palette(id: u8, entries: &[[u8; 5]]) -> Vec<u8> {
+    segment(0x14, &[&[id, 0][..], entries.as_flattened()].concat())
+}
+/// White, black and a half transparent white as 1, 2 and 3.
+fn colours() -> Vec<u8> {
+    let entries = [
+        [1, 235, 128, 128, 255],
+        [2, 16, 128, 128, 255],
+        [3, 235, 128, 128, 128],
+    ];
+    palette(0, &entries)
+}
+fn object(id: u16, width: u16, height: u16, runs: &[u8]) -> Vec<u8> {
+    part(id, 0xc0, &[&words(&[width, height])[..], runs].concat())
+}
+fn part(id: u16, flags: u8, data: &[u8]) -> Vec<u8> {
+    let length: &[u8] = if flags & 0x80 != 0 { &[0, 0, 0] } else { &[] };
+    segment(
+        0x15,
+        &[&words(&[id])[..], &[0, flags], length, data].concat(),
+    )
+}
+fn set(parts: &[Vec<u8>]) -> Vec<u8> {
+    [parts.concat(), segment(0x80, &[])].concat()
+}
+fn subtitles(sets: &[Vec<u8>]) -> Subtitles {
+    let mut s = Subtitles::new(&track(CodecId::HdmvPgs, &[])).unwrap();
+    for (i, set) in sets.iter().enumerate() {
+        s.push(&packet(i as i64 * 1000, 0, set.clone())).unwrap();
+    }
+    s
+}
+fn places(p: &Picture<'_>) -> Vec<[i64; 4]> {
+    p.images.iter().map(|i| rgba(i).0).collect()
+}
+const TWO_BY_TWO: &[u8] = &[1, 2, 0, 0, 3, 1, 0, 0];
+
+/// PGS-D01, PGS-D08. Shown until a set without objects, whatever the packet's duration says.
+#[test]
+fn shows_and_clears() {
+    let set1 = set(&[
+        composition(START, 0, &[place(0, 0, 100, 900, &[])]),
+        segment(0x17, &[0]),
+        segment(0x99, &[1, 2, 3]),
+        colours(),
+        object(0, 2, 2, TWO_BY_TWO),
+    ]);
+    let mut s = Subtitles::new(&track(CodecId::HdmvPgs, &[])).unwrap();
+    s.push(&packet(0, 10, set1)).unwrap();
+    s.push(&packet(5000, 0, set(&[composition(NORMAL, 0, &[])])))
+        .unwrap();
+    let p = draw(&mut s, 0);
+    assert_eq!(p.canvas, (1920, 1080));
+    let expected = ([100, 900, 2, 2], &[WHITE, BLACK, HALF, WHITE][..]);
+    assert_eq!(rgba(&p.images[0]), expected);
+    assert!(!p.images[0].forced);
+    assert!(!draw(&mut s, 4999).changed);
+    let p = draw(&mut s, 5000);
+    assert!(p.changed && p.images.is_empty());
+}
+
+/// PGS-D07. Every form of a run, a line that ends early, one that is too long, and one that is missing.
+#[test]
+fn runs() {
+    let mut runs = vec![0, 0x81, 1, 0, 0x01, 0, 0xc0, 70, 2, 0, 0x40, 64, 1, 0, 0];
+    runs.extend([1, 0, 0]);
+    runs.extend([0, 0xc1, 0, 1, 0, 0]);
+    let data = set(&[
+        composition(START, 0, &[place(0, 0, 0, 0, &[])]),
+        colours(),
+        object(0, 137, 4, &runs),
+    ]);
+    let mut s = subtitles(&[data]);
+    let p = draw(&mut s, 0);
+    let (place, pixels) = rgba(&p.images[0]);
+    // The last line is transparent, so it isn't part of the image.
+    assert_eq!(place, [0, 0, 137, 3]);
+    let line: Vec<_> = [(WHITE, 1), (NONE, 1), (BLACK, 70), (NONE, 64), (WHITE, 1)]
+        .iter()
+        .flat_map(|&(c, n)| vec![c; n])
+        .collect();
+    assert_eq!(pixels[..137], line);
+    assert_eq!(pixels[137], WHITE);
+    assert_eq!(pixels[138..274], [NONE; 136]);
+    assert_eq!(pixels[274..], [WHITE; 137]);
+}
+
+/// PGS-D03. The cropped part goes to the place of the object. Being forced is another flag.
+#[test]
+fn crops_and_forces() {
+    let runs = [1, 1, 2, 2, 0, 0, 1, 2, 1, 2, 0, 0, 2, 2, 1, 1, 0, 0];
+    let first = place(5, 0x80, 10, 20, &[1, 1, 2, 9]);
+    let second = place(5, 0x40, 50, 60, &[]);
+    let data = set(&[
+        composition(START, 0, &[first, second]),
+        colours(),
+        object(5, 4, 3, &runs),
+    ]);
+    let mut s = subtitles(&[data]);
+    let p = draw(&mut s, 0);
+    let expected = ([10, 20, 2, 2], &[BLACK, WHITE, BLACK, WHITE][..]);
+    assert_eq!(rgba(&p.images[0]), expected);
+    assert_eq!(rgba(&p.images[1]).0, [50, 60, 4, 3]);
+    assert_eq!([p.images[0].forced, p.images[1].forced], [false, true]);
+}
+
+/// PGS-D02, PGS-D04. A normal set builds on what is there. An epoch starts with nothing.
+#[test]
+fn keeps_state_within_an_epoch() {
+    let here = |state, palette| composition(state, palette, &[place(1, 0, 0, 0, &[])]);
+    let mut s = subtitles(&[
+        set(&[here(START, 0), colours(), object(1, 2, 1, &[1, 2, 0, 0])]),
+        set(&[here(NORMAL, 0), palette(0, &[[2, 235, 128, 128, 255]])]),
+        set(&[here(NORMAL, 9), palette(9, &[[1, 16, 128, 128, 255]])]),
+        set(&[here(ACQUISITION, 0), object(1, 1, 1, &[1, 0, 0])]),
+        set(&[here(NORMAL, 7)]),
+        set(&[here(START, 0), colours()]),
+    ]);
+    assert_eq!(rgba(&draw(&mut s, 0).images[0]).1, [WHITE, BLACK]);
+    assert_eq!(rgba(&draw(&mut s, 1000).images[0]).1, [WHITE, WHITE]);
+    assert_eq!(rgba(&draw(&mut s, 2000).images[0]).1, [BLACK]);
+    assert_eq!(rgba(&draw(&mut s, 3000).images[0]).1, [WHITE]);
+    assert!(draw(&mut s, 4000).images.is_empty(), "unknown palette");
+    assert!(
+        draw(&mut s, 5000).images.is_empty(),
+        "object of the last epoch"
+    );
+}
+
+/// PGS-D02. After a seek into the middle nothing is shown until a set that stands alone.
+#[test]
+fn waits_for_a_complete_set() {
+    let there = [place(0, 0, 0, 0, &[])];
+    let mut s = subtitles(&[
+        set(&[composition(NORMAL, 0, &there)]),
+        set(&[
+            composition(ACQUISITION, 0, &there),
+            colours(),
+            object(0, 1, 1, &[1]),
+        ]),
+    ]);
+    assert!(draw(&mut s, 0).images.is_empty());
+    assert_eq!(places(&draw(&mut s, 1000)), [[0, 0, 1, 1]]);
+}
+
+/// PGS-D05.
+#[test]
+fn joins_the_parts_of_an_object() {
+    let c = composition(START, 0, &[place(3, 0, 0, 0, &[])]);
+    let first = part(3, 0x80, &[&words(&[3, 1])[..], &[1, 1]].concat());
+    let whole = set(&[
+        c.clone(),
+        colours(),
+        first.clone(),
+        part(3, 0, &[2]),
+        part(3, 0x40, &[0, 0]),
+    ]);
+    let open = set(&[c.clone(), colours(), first.clone()]);
+    let other = set(&[c, colours(), first, part(4, 0x40, &[2])]);
+    let mut s = subtitles(&[whole, open, other]);
+    assert_eq!(rgba(&draw(&mut s, 0).images[0]).1, [WHITE, WHITE, BLACK]);
+    assert!(draw(&mut s, 1000).images.is_empty());
+    assert_eq!(s.draw(2_000_000, (1, 1)).err(), Some(Error::Damaged));
+}
+
+/// PGS-D06.
+#[test]
+fn limits() {
+    let c = composition(START, 0, &[place(0, 0, 0, 0, &[]), place(1, 0, 0, 0, &[])]);
+    let huge = object(0, 65535, 65535, &[1]);
+    let mut s = subtitles(&[set(&[c.clone(), colours(), huge, object(1, 1, 1, &[1])])]);
+    assert_eq!(places(&draw(&mut s, 0)), [[0, 0, 1, 1]]);
+    let mut parts = vec![c, colours(), part(0, 0x80, &[0; 60_000])];
+    parts.extend((0..300).map(|_| part(0, 0, &[1; 60_000])));
+    let mut s = subtitles(&[set(&parts)]);
+    assert_eq!(s.draw(0, (1, 1)).err(), Some(Error::Damaged));
+}
+
+/// PGS-D01.
+#[test]
+fn damaged_segments() {
+    let good = set(&[
+        composition(START, 0, &[place(0, 0x80, 0, 0, &[0, 0, 1, 1])]),
+        colours(),
+        object(0, 1, 1, &[1]),
+    ]);
+    for length in 1..good.len() {
+        let mut s = subtitles(&[good[..length].to_vec()]);
+        let _ = s.draw(0, (1, 1));
+    }
+    let mut s = subtitles(&[good[..good.len() - 1].to_vec()]);
+    assert_eq!(s.draw(0, (1, 1)).err(), Some(Error::Damaged));
+}

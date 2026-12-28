@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Subtitles of DVDs, also known as VobSub. The format is only known from public descriptions, see docs/provenance.md.
-use crate::{Error, Format, Image, Page, Pixels, colour};
-use std::sync::Arc;
+use crate::{Error, Format, Image, Page, colour};
 
 // DVD-D06
 const MAX_PIXELS: usize = 1920 * 1088;
+// DVD-D08
+const MAX_PART_DELAY: i64 = 1_000_000;
 
 /// Changes that a packet makes to its picture at some moment.
 struct Step {
@@ -24,8 +25,11 @@ pub struct Dvd {
     canvas: Option<(u32, u32)>,
     palette: Option<[[u8; 3]; 16]>,
     data: Vec<u8>,
-    steps: Vec<Step>,
+    start: i64,
     end: Option<i64>,
+    /// Bytes of the packet that are still to come.
+    missing: usize,
+    steps: Vec<Step>,
     /// A line below 480 was seen, so the disc is a European one.
     tall: bool,
 }
@@ -70,7 +74,7 @@ impl Dvd {
         dvd
     }
 
-    fn steps(&self, start: i64) -> Option<Vec<Step>> {
+    fn steps(&self) -> Option<Vec<Step>> {
         let d = &self.data;
         let mut at = usize::from(u16_at(d, 2)?);
         let mut steps = vec![];
@@ -79,7 +83,7 @@ impl Dvd {
             let delay = i64::from(u16_at(d, at)?) * 1024 * 100 / 9;
             let next = usize::from(u16_at(d, at + 2)?);
             let mut step = Step {
-                time: start.saturating_add(delay),
+                time: self.start.saturating_add(delay),
                 colours: None,
                 alphas: None,
                 area: None,
@@ -138,27 +142,26 @@ impl Dvd {
         })
     }
 
-    fn image(&self, area: [u16; 4], fields: [u16; 2], colours: [colour::Rgba; 4]) -> Option<Image> {
+    /// The pixels of the area, line by line, and its width.
+    fn pixels(
+        &self,
+        area: [u16; 4],
+        fields: [u16; 2],
+        colours: [colour::Rgba; 4],
+    ) -> Option<(Vec<colour::Rgba>, usize)> {
         let [left, right, top, bottom] = area.map(usize::from);
         let width = (right + 1).checked_sub(left).filter(|&n| n > 0)?;
         let height = (bottom + 1).checked_sub(top).filter(|&n| n > 0)?;
         (width * height <= MAX_PIXELS).then_some(())?;
-        let mut pixels = vec![0; width * height * 4];
+        let mut pixels = vec![[0; 4]; width * height];
         let mut fields = fields.map(|at| Nibbles {
             data: &self.data,
             at: usize::from(at) * 2,
         });
-        for (y, row) in pixels.chunks_exact_mut(width * 4).enumerate() {
-            fields[y % 2].line(row.as_chunks_mut().0, &colours);
+        for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
+            fields[y % 2].line(row, &colours);
         }
-        Some(Image {
-            x: left as i32,
-            y: top as i32,
-            width: width as u32,
-            height: height as u32,
-            pixels: Pixels::Rgba(Arc::new(pixels)),
-            forced: false,
-        })
+        Some((pixels, width))
     }
 }
 
@@ -203,13 +206,23 @@ impl Nibbles<'_> {
 
 impl Format for Dvd {
     fn read(&mut self, data: &[u8], start: i64, end: Option<i64>) -> Result<(), Error> {
-        self.data.clear();
-        self.data.extend_from_slice(data);
-        self.end = end;
-        self.steps = self.steps(start).unwrap_or_default();
-        if self.steps.is_empty() {
-            return Err(Error::Damaged);
+        // DVD-D08: a long subtitle can come in several packets, and only the first one has a header.
+        let continued = (1..=self.missing).contains(&data.len())
+            && start.saturating_sub(self.start) <= MAX_PART_DELAY;
+        self.steps.clear();
+        if !continued {
+            let size = u16_at(data, 0).ok_or(Error::Damaged)?;
+            self.data.clear();
+            self.missing = size.into();
+            self.start = start;
+            self.end = end;
         }
+        self.data.extend_from_slice(data);
+        self.missing = self.missing.saturating_sub(data.len());
+        if self.missing > 0 {
+            return Ok(());
+        }
+        self.steps = self.steps().ok_or(Error::Damaged)?;
         self.tall |= self
             .steps
             .iter()
@@ -241,11 +254,13 @@ impl Format for Dvd {
             forced |= step.forced;
         }
         if shown && alphas != 0 {
-            let image = area
-                .zip(fields)
-                .and_then(|(a, f)| self.image(a, f, self.colours(colours, alphas)))
+            let area = area.ok_or(Error::Damaged)?;
+            let (pixels, width) = fields
+                .and_then(|f| self.pixels(area, f, self.colours(colours, alphas)))
                 .ok_or(Error::Damaged)?;
-            page.images.push(Image { forced, ..image });
+            let (x, y) = (area[0].into(), area[2].into());
+            page.images
+                .extend(Image::trimmed(x, y, width, pixels, forced));
         }
         page.until = if shown || next.is_some() {
             next.into_iter().chain(self.end).min()
@@ -257,7 +272,12 @@ impl Format for Dvd {
 
     fn reset(&mut self) {
         self.data.clear();
+        self.missing = 0;
         self.steps.clear();
         self.end = None;
     }
 }
+
+#[cfg(test)]
+#[path = "dvd_tests.rs"]
+mod tests;

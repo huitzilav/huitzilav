@@ -299,6 +299,7 @@ dependencies = [
  "huitzil-core",
  "huitzil-hls",
  "huitzil-packet-source",
+ "huitzil-subtitles",
  "huitzil-transport-http",
  "libfuzzer-sys",
  "rcgen",
@@ -317,6 +318,13 @@ name = "huitzil-packet-source"
 version = "0.1.0"
 dependencies = [
  "huitzil-container",
+ "huitzil-core",
+]
+
+[[package]]
+name = "huitzil-subtitles"
+version = "0.1.0"
+dependencies = [
  "huitzil-core",
 ]
 

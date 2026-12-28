@@ -19,6 +19,7 @@ libfuzzer-sys = "0.4"
 huitzil-core = { path = "../crates/huitzil-core" }
 huitzil-container = { path = "../crates/huitzil-container" }
 huitzil-hls = { path = "../crates/huitzil-hls" }
+huitzil-subtitles = { path = "../crates/huitzil-subtitles" }
 huitzil-transport-http = { path = "../crates/huitzil-transport-http", features = ["fuzzing", "http3"] }
 rcgen = "0.13"
 
@@ -206,3 +207,10 @@ bench = false
 
 [profile.release]
 overflow-checks = true
+
+[[bin]]
+name = "subtitle_images"
+path = "fuzz_targets/subtitle_images.rs"
+test = false
+doc = false
+bench = false

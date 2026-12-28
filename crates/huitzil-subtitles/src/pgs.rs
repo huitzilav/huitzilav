@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Subtitles of Blu-ray discs. There is no free specification, docs/provenance.md lists where each fact comes from.
-use crate::{Error, Format, Image, Page, Pixels, colour};
-use std::{collections::HashMap, sync::Arc};
+use crate::{
+    Error, Format, Image, Page,
+    colour::{self, Rgba},
+};
+use std::collections::HashMap;
 
 const PALETTE: u8 = 0x14;
 const OBJECT: u8 = 0x15;
@@ -135,7 +138,7 @@ impl Pgs {
         Some(())
     }
 
-    fn image(&self, placed: &Placed, colours: &[[u8; 4]; 256], room: &mut usize) -> Option<Image> {
+    fn image(&self, placed: &Placed, colours: &[Rgba; 256], room: &mut usize) -> Option<Image> {
         let object = self.objects.get(&placed.object)?;
         let (w, h) = (usize::from(object.width), usize::from(object.height));
         let (left, top, right, bottom) = placed.crop.map_or((0, 0, w, h), |c| {
@@ -150,22 +153,21 @@ impl Pgs {
         let (width, height) = (right - left, bottom - top);
         let size = width * height;
         *room = room.checked_sub(size).filter(|_| size > 0)?;
-        let mut pixels = vec![0; size * 4];
+        let mut pixels = vec![[0; 4]; size];
         let mut runs = object.runs.as_slice();
         for y in 0..bottom {
             let row = y
                 .checked_sub(top)
-                .map(|y| &mut pixels[y * width * 4..][..width * 4]);
+                .map(|y| &mut pixels[y * width..][..width]);
             line(&mut runs, w, left, right, colours, row);
         }
-        Some(Image {
-            x: placed.x.into(),
-            y: placed.y.into(),
-            width: width as u32,
-            height: height as u32,
-            pixels: Pixels::Rgba(Arc::new(pixels)),
-            forced: placed.forced,
-        })
+        Image::trimmed(
+            placed.x.into(),
+            placed.y.into(),
+            width,
+            pixels,
+            placed.forced,
+        )
     }
 }
 
@@ -175,8 +177,8 @@ fn line(
     width: usize,
     left: usize,
     right: usize,
-    colours: &[[u8; 4]; 256],
-    mut row: Option<&mut [u8]>,
+    colours: &[Rgba; 256],
+    mut row: Option<&mut [Rgba]>,
 ) {
     let mut x = 0;
     // PGS-D07: a line ends with its mark. What is missing stays transparent, what is too much is left out.
@@ -216,10 +218,7 @@ fn line(
             let (from, to) = (x.clamp(left, right), end.clamp(left, right));
             let colour = colours[usize::from(colour)];
             if colour[3] != 0 {
-                row[(from - left) * 4..(to - left) * 4]
-                    .as_chunks_mut()
-                    .0
-                    .fill(colour);
+                row[from - left..to - left].fill(colour);
             }
         }
         x = end;
@@ -271,3 +270,7 @@ impl Format for Pgs {
         *self = Self::default();
     }
 }
+
+#[cfg(test)]
+#[path = "pgs_tests.rs"]
+mod tests;

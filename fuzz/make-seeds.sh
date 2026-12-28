@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 container=$repo/crates/huitzil-container/tests/fixtures
 hls=$repo/crates/huitzil-hls/tests/fixtures
 
-for t in audio audio_alac audio_mp3 audio_opus audio_vorbis mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup; do
+for t in audio audio_alac audio_mp3 audio_opus audio_vorbis mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup subtitle_images; do
     mkdir -p "$FUZZ_DIR/$t/seeds" "$FUZZ_DIR/$t/corpus" "$FUZZ_DIR/$t/artifacts"
 done
 
@@ -307,3 +307,35 @@ sound "$opus" 3
 # Settings and packets from the input.
 printf '\x00\x00\x04\x00\x02\x01\x01\x01\x02\x03\x00\x01\x02' > "$vorbis/own"
 printf '\x00\x00\x13\x00OpusHead\x01\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x01\xfc\x02\x08\x78\x91\x22\x73\x04\x95\xa6\xb7' > "$opus/own"
+
+# One subtitle with two crops of an object, then an empty screen, as PGS packets and through ffmpeg as DVD and DVB.
+images=$FUZZ_DIR/subtitle_images/seeds
+work=$(mktemp -d)
+packet() { # <flags> <file>
+    local size
+    size=$(stat -c %s "$2")
+    printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x' "$1" $((size % 256)) $((size / 256)))"
+    cat "$2"
+}
+segment() { # <type> <data>: without the times of a file into set, with them into set.sup
+    local size head
+    size=$(printf '%b' "$2" | wc -c)
+    head=$(printf '\\x%s\\x%02x\\x%02x' "$1" $((size / 256)) $((size % 256)))
+    printf '%b' "$head$2" >> "$work/set"
+    { printf 'PG\0\0\0\0\0\0\0\0'; printf '%b' "$head$2"; } >> "$work/set.sup"
+}
+canvas='\x07\x80\x04\x38\x10\x00\x01'
+segment 16 "$canvas"'\x80\x00\x00\x02\x00\x07\x00\x00\x00\x40\x03\x80\x00\x07\x00\x80\x00\x80\x03\x80\x00\x01\x00\x01\x00\x04\x00\x02'
+segment 17 '\x01\x00\x00\x00\x00\x00\x07\x80\x04\x38'
+segment 14 '\x00\x00\x01\xeb\x80\x80\xff\x02\x10\x80\x80\x80\x03\x51\xf0\x5a\xff'
+segment 15 '\x00\x07\x00\xc0\x00\x00\x24\x00\x48\x00\x04\x00\x81\x01\x00\xc0\x46\x02\x01\x00\x00\x00\x05\x03\x03\x00\x40\x40\x02\x00\x00\x00\x40\x47\x01\x00\x00\x00\xc0\x48\x01\x00\x00'
+segment 80 ''
+printf '%b' '\x16\x00\x0b'"$canvas"'\x00\x00\x00\x00\x80\x00\x00' > "$work/clear"
+{ printf '\x00\x00'; packet 0 "$work/set"; packet 64 "$work/clear"; packet 32 "$work/set"; } > "$images/pgs"
+for format in dvd dvb; do
+    ffmpeg -v error -y -i "$work/set.sup" -map 0 -c:s "${format}sub" -f data "$work/$format"
+done
+settings='size: 720x480\npalette: 000000, ff0000, 00ff00, 0000ff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ffffff\n'
+{ printf '\x01%b%b' "\\x$(printf '%02x' "$(printf '%b' "$settings" | wc -c)")" "$settings"; packet 2 "$work/dvd"; packet 64 "$work/dvd"; } > "$images/dvd"
+{ printf '\x02\x05\x00\x01\x00\x01\x10'; packet 0 "$work/dvb"; packet 64 "$work/dvb"; } > "$images/dvb"
+rm -r "$work"
