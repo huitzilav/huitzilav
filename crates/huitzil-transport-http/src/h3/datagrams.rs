@@ -171,8 +171,13 @@ impl Flow {
 /// The system can put several datagrams into one place, up to this size together.
 const SLOT: usize = 64 << 10;
 
+/// Apple's systems only hand over one at a time.
 #[cfg(unix)]
-const SLOTS: usize = 16;
+const SLOTS: usize = if quinn_udp::BATCH_SIZE < 16 {
+    quinn_udp::BATCH_SIZE
+} else {
+    16
+};
 #[cfg(unix)]
 struct Socket {
     udp: Arc<UdpSocket>,
