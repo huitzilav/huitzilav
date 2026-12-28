@@ -278,3 +278,53 @@ fn c_subtitles() {
     assert!(Command::new(&exe).status().unwrap().success());
     fs::remove_file(exe).unwrap();
 }
+
+#[cfg(all(feature = "subtitles", feature = "sup"))]
+#[test]
+fn subtitles_example() {
+    let exe = program("subtitles-example");
+    compile(&["examples/subtitles.c"], &archive(), &exe);
+    let sup = exe.with_extension("sup");
+    let pam = exe.with_extension("pam");
+    let mut data = Vec::new();
+    let mut segment = |kind: u8, body: &[u8]| {
+        data.extend_from_slice(b"PG");
+        data.extend_from_slice(&90_000u32.to_be_bytes());
+        data.extend_from_slice(&[0, 0, 0, 0, kind, 0, body.len() as u8]);
+        data.extend_from_slice(body);
+    };
+    // Two pixels on the lower row, half transparent white and opaque black.
+    segment(
+        0x16,
+        &[0, 4, 0, 2, 16, 0, 1, 128, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1],
+    );
+    segment(0x14, &[0, 0, 1, 235, 128, 128, 128, 2, 16, 128, 128, 255]);
+    segment(0x15, &[0, 0, 0, 192, 0, 0, 8, 0, 2, 0, 1, 1, 2, 0, 0]);
+    segment(0x80, &[]);
+    fs::write(&sup, data).unwrap();
+    assert!(
+        Command::new(&exe)
+            .arg(&sup)
+            .args(["0", "1.5", "4", "2"])
+            .arg(&pam)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut expected =
+        b"P7\nWIDTH 4\nHEIGHT 2\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n".to_vec();
+    expected.extend([0; 20]);
+    expected.extend([255, 255, 255, 128, 0, 0, 0, 255, 0, 0, 0, 0]);
+    assert_eq!(fs::read(&pam).unwrap(), expected);
+    let text = Command::new(&exe)
+        .args(["../../test-media/open/lines.mkv", "1", "1.8", "4", "2"])
+        .arg(&pam)
+        .output()
+        .unwrap();
+    assert!(
+        !text.status.success() && String::from_utf8_lossy(&text.stderr).contains("need a renderer")
+    );
+    for path in [exe, sup, pam] {
+        fs::remove_file(path).unwrap();
+    }
+}

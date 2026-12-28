@@ -280,6 +280,7 @@ Some decoders are translations of code under other licences: ALAC (Apache-2.0) a
 
 ABI 1.14 (65550) adds the default feature and capability `subtitles`. Without it the calls below return `HUITZIL_E_UNSUPPORTED`.
 The demuxer call `huitzil_deliver_earlier_subtitles` works in either build.
+[subtitles.c](../crates/huitzil-capi/examples/subtitles.c) saves an image subtitle from a film or a standalone SUP file as a transparent PAM image.
 
 | Call | What it does |
 |---|---|
