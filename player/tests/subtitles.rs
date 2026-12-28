@@ -19,7 +19,7 @@ fn reject_audio_and_missing_tracks() {
 }
 
 #[test]
-fn text_tracks() {
+fn tracks_of_each_kind() {
     if cros_codecs::libva::Display::open().is_none() {
         eprintln!("Skipping subtitle playback because VA-API is unavailable");
         return;
@@ -29,7 +29,7 @@ fn text_tracks() {
         off.contains("\"subtitle_codec\":null") && off.contains("\"subtitles_shown\":0,"),
         "{off}"
     );
-    for (file, codec) in [("lines", "SubRip"), ("styled", "Ass")] {
+    for (file, codec) in [("lines", "SubRip"), ("styled", "Ass"), ("signs", "HdmvPgs")] {
         let json = run(file, &["--fast", "--subtitle", "2"], 0);
         assert!(
             json.contains(&format!("\"subtitle_codec\":\"{codec}\"")),
@@ -46,7 +46,7 @@ fn skip_into_a_line() {
         eprintln!("Skipping subtitle playback because VA-API is unavailable");
         return;
     }
-    for file in ["lines", "styled"] {
+    for file in ["lines", "styled", "signs"] {
         let play = ["--subtitle", "2", "--play", "go 1.8; pause 3; quit"];
         let json = run(file, &play, 0);
         assert!(json.contains("\"subtitles_shown\":1,"), "{json}");

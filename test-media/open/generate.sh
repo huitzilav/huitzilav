@@ -58,6 +58,32 @@ for ext in mkv ts; do
 done
 encode styled.mkv "${video[@]}" -i styled.ass "${avc[@]}" -c:s ass -attach "$font" -metadata:s:t mimetype=font/ttf
 encode lines.mkv "${video[@]}" -i lines.srt "${avc[@]}" -c:s srt
+# A white sign with a black frame from 0.1 to 0.9 s, a yellow one from 0.95 s that goes at 2.1 s.
+python3 - <<'PY'
+from pathlib import Path
+from struct import pack
+def segment(ms, kind, body):
+    return b'PG' + pack('>IIBH', ms * 90, 0, kind, len(body)) + body
+def show(ms, number, y, colour):
+    width, height = 64, 16
+    edge, inside = b'\x02' * width, b'\x02' + bytes([0, 0x80 | width - 2, 1]) + b'\x02'
+    rows = b''.join((inside if 0 < row < height - 1 else edge) + b'\0\0' for row in range(height))
+    size = pack('>HH', width, height)
+    return b''.join([
+        segment(ms, 0x16, pack('>HHBHBBBB', 160, 96, 16, number, 0x80, 0, 0, 1) + pack('>HBBHH', 0, 0, 0, 48, y)),
+        segment(ms, 0x17, pack('>BBHHHH', 1, 0, 0, 0, 160, 96)),
+        segment(ms, 0x14, bytes([0, 0, 1, *colour, 255, 2, 16, 128, 128, 255])),
+        segment(ms, 0x15, pack('>HBB', 0, 0, 0xc0) + len(size + rows).to_bytes(3, 'big') + size + rows),
+        segment(ms, 0x80, b'')])
+def clear(ms, number):
+    return b''.join([
+        segment(ms, 0x16, pack('>HHBHBBBB', 160, 96, 16, number, 0, 0, 0, 0)),
+        segment(ms, 0x17, pack('>BBHHHH', 1, 0, 0, 0, 160, 96)),
+        segment(ms, 0x80, b'')])
+Path('signs.sup').write_bytes(show(100, 0, 8, (235, 128, 128)) + clear(900, 1)
+                              + show(950, 2, 72, (210, 146, 16)) + clear(2100, 3))
+PY
+encode signs.mkv "${video[@]}" -copyts -i signs.sup "${avc[@]}" -c:s copy
 encode languages.mkv "${audio[@]}" -map 0:a -map 0:a -map 0:a \
     -c:a:0 aac -c:a:1 ac3 -c:a:2 libopus \
     -metadata:s:a:0 language=eng -metadata:s:a:1 language=fra -metadata:s:a:2 language=spa \

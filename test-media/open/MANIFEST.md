@@ -40,6 +40,8 @@ The sidecars have no reported container duration. Their last cue ends at 2.1 s.
 | languages.mkv | eng default, fra forced, spa | aac, ac3, opus | 69974 | 2.221000 | b20f7bb3d95cd25bff60302f1679467267f8e0f7f6c9300b1dd036be28e72f78 |
 | lines.mkv | SRT cues | h264, subrip | 40132 | 2.211000 | 62bdf0798a9bcea116a686c8dcca0367f63910e9bd29418727ff36255bb1da4e |
 | lines.srt | SRT cues | subrip | 83 | — | 91d146bf34c71f7693c8881006cc17766bbf5cb2b4a65209c9944d817d7555a1 |
+| signs.mkv | PGS cues | h264, hdmv_pgs_subtitle | 40778 | 2.211000 | 9c41d846f9219d5d389e8ec4c75bd2f03edb536622883e62c698fda6c28ff6e4 |
+| signs.sup | PGS cues | hdmv_pgs_subtitle | 814 | — | 63b7e0e712d4231c7b9815a99d51ca4d09814f7c34a9145c2c7fcda522b09865 |
 | mpeg2-tff.mkv | Top field first | mpeg2video | 103001 | 2.200000 | 41645dab54c4d3800c82a199fbb35d0d8781c7f42c59132dcd4ec4086ca76cf1 |
 | mpeg2-tff.ts | Top field first | mpeg2video | 118440 | 2.200000 | 23ac572017ed6342bde2ddedb455cc80cbe1fe97a904a739b5e24f1c819d3102 |
 | styled.ass | Styled ASS | ass | 677 | — | 1e016c383974cbd2fc59a331311e1bd242e6cb928a42e1e62c8e6c1c3c4acd39 |
@@ -50,7 +52,7 @@ The sidecars have no reported container duration. Their last cue ends at 2.1 s.
 Both interlaced MKVs have FieldOrder 9. Decoded frames in all four TFF files
 report interlaced and top field first. The DTS MKV has one frame per block
 (no lacing from this muxer). This build encodes TrueHD and DTS core only,
-without Atmos metadata or DTS-HD MA extensions. PGS is decode-only.
+without Atmos metadata or DTS-HD MA extensions. The PGS signs are written by the script itself.
 
 ## Embedded font notice
 
