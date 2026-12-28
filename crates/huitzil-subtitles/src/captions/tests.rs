@@ -429,6 +429,8 @@ fn order_and_storage() {
         assert_eq!(sub.next_change(), Some(1));
         sub.draw(1, (100, 100)).unwrap();
         assert_eq!(sub.next_change(), if dts { None } else { Some(3) });
+        sub.end();
+        assert_eq!(sub.next_change(), Some(3));
         sub.draw(3, (100, 100)).unwrap();
         assert!(log.lock().unwrap().last().unwrap().contains("AABBCCDD"));
         sub.reset();

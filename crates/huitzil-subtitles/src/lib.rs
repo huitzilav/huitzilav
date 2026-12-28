@@ -351,6 +351,12 @@ impl Subtitles {
             .filter(|&t| self.format.complete(t))
     }
 
+    /// The film has no more packets. Only captions inside the video need this: [`next_change`](Self::next_change) names
+    /// a caption once no picture before it can come any more, which nothing else tells about the last ones.
+    pub fn end(&mut self) {
+        self.format.accepted(None, Some(i64::MAX));
+    }
+
     /// Forget all packets, for example after a seek. Nothing is shown until new ones arrive.
     pub fn reset(&mut self) {
         self.format.reset();

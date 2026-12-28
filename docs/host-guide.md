@@ -44,7 +44,7 @@ Keep the distinct channels it reports. Some appear only later in the film.
 For the chosen channel use `Subtitles::captions(&track, channel, renderer, style)?`.
 Push every video packet in decode order, even pictures without captions. Only caption pairs are kept.
 Use `next_change()` to draw ahead safely across B-frames. It can return `None` until another packet arrives.
-Call `draw(time_us, size)` at playback time too, including at the end of the stream. Call `reset()` after seeking.
+After the last packet call `end()`, so that `next_change()` names the last captions too. Call `reset()` after seeking.
 
 **Which network reader?**
 
