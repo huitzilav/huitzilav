@@ -11,6 +11,7 @@ members = [
     "crates/huitzil-transport-http",
     "crates/huitzil-hls",
     "crates/huitzil-probe",
+    "crates/huitzil-subtitles",
 ]
 exclude = ["fuzz"]
 

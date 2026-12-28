@@ -1,0 +1,13 @@
+[package]
+name = "huitzil-subtitles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+huitzil-core = { path = "../huitzil-core" }
+
+[dev-dependencies]
+huitzil-container = { path = "../huitzil-container" }

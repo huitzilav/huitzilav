@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Subtitles of Blu-ray discs. There is no free specification, docs/provenance.md lists where each fact comes from.
+use crate::{Error, Format, Image, Page, Pixels, colour};
+use std::{collections::HashMap, sync::Arc};
+
+const PALETTE: u8 = 0x14;
+const OBJECT: u8 = 0x15;
+const COMPOSITION: u8 = 0x16;
+const EPOCH_START: u8 = 0x80;
+const FIRST: u8 = 0x80;
+const LAST: u8 = 0x40;
+const CROPPED: u8 = 0x80;
+const FORCED: u8 = 0x40;
+// PGS-D06
+const MAX_OBJECT_BYTES: usize = 16 << 20;
+const MAX_PIXELS: usize = 2 * 3840 * 2160;
+
+struct Object {
+    width: u16,
+    height: u16,
+    runs: Vec<u8>,
+}
+#[derive(Clone, Copy)]
+struct Crop {
+    x: u16,
+    y: u16,
+    width: u16,
+    height: u16,
+}
+struct Placed {
+    object: u16,
+    x: u16,
+    y: u16,
+    crop: Option<Crop>,
+    forced: bool,
+}
+
+#[derive(Default)]
+pub struct Pgs {
+    canvas: (u16, u16),
+    palette: u8,
+    placed: Vec<Placed>,
+    /// Y, Cr, Cb and alpha.
+    palettes: HashMap<u8, Box<[[u8; 4]; 256]>>,
+    objects: HashMap<u16, Object>,
+    /// The object whose parts are still coming.
+    open: Option<(u16, Object)>,
+    bytes: usize,
+}
+
+fn u16_at(d: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(*d.get(at..)?.first_chunk()?))
+}
+
+impl Pgs {
+    fn composition(&mut self, d: &[u8]) -> Option<()> {
+        let &[_, _, _, _, _, _, _, state, _, palette, count, ref rest @ ..] = d else {
+            return None;
+        };
+        // PGS-D02
+        if state == EPOCH_START {
+            *self = Self::default();
+        }
+        self.canvas = (u16_at(d, 0)?, u16_at(d, 2)?);
+        self.palette = palette;
+        self.placed.clear();
+        let mut d = rest;
+        for _ in 0..count {
+            let flags = *d.get(3)?;
+            // PGS-D03
+            let crop = if flags & CROPPED != 0 {
+                Some(Crop {
+                    x: u16_at(d, 8)?,
+                    y: u16_at(d, 10)?,
+                    width: u16_at(d, 12)?,
+                    height: u16_at(d, 14)?,
+                })
+            } else {
+                None
+            };
+            self.placed.push(Placed {
+                object: u16_at(d, 0)?,
+                x: u16_at(d, 4)?,
+                y: u16_at(d, 6)?,
+                crop,
+                forced: flags & FORCED != 0,
+            });
+            d = &d[if crop.is_some() { 16 } else { 8 }..];
+        }
+        Some(())
+    }
+
+    fn palette(&mut self, d: &[u8]) -> Option<()> {
+        let &[id, _, ref entries @ ..] = d else {
+            return None;
+        };
+        // PGS-D04: entries that aren't there stay as they were, transparent at first.
+        let palette = self
+            .palettes
+            .entry(id)
+            .or_insert_with(|| Box::new([[0; 4]; 256]));
+        for &[i, y, cr, cb, a] in entries.as_chunks().0 {
+            palette[usize::from(i)] = [y, cr, cb, a];
+        }
+        Some(())
+    }
+
+    fn object(&mut self, d: &[u8]) -> Option<()> {
+        let id = u16_at(d, 0)?;
+        let part = *d.get(3)?;
+        // PGS-D05
+        let (id, mut object, data) = if part & FIRST != 0 {
+            let object = Object {
+                width: u16_at(d, 7)?,
+                height: u16_at(d, 9)?,
+                runs: vec![],
+            };
+            (id, object, &d[11..])
+        } else {
+            let (open, object) = self.open.take()?;
+            (open == id).then_some(())?;
+            (id, object, &d[4..])
+        };
+        let old = self.objects.get(&id).map_or(0, |o| o.runs.len());
+        if self.bytes - old + object.runs.len() + data.len() > MAX_OBJECT_BYTES {
+            return None;
+        }
+        object.runs.extend_from_slice(data);
+        if part & LAST != 0 {
+            self.bytes = self.bytes - old + object.runs.len();
+            self.objects.insert(id, object);
+        } else {
+            self.open = Some((id, object));
+        }
+        Some(())
+    }
+
+    fn image(&self, placed: &Placed, colours: &[[u8; 4]; 256], room: &mut usize) -> Option<Image> {
+        let object = self.objects.get(&placed.object)?;
+        let (w, h) = (usize::from(object.width), usize::from(object.height));
+        let (left, top, right, bottom) = placed.crop.map_or((0, 0, w, h), |c| {
+            let (x, y) = (usize::from(c.x), usize::from(c.y));
+            (
+                x.min(w),
+                y.min(h),
+                (x + usize::from(c.width)).min(w),
+                (y + usize::from(c.height)).min(h),
+            )
+        });
+        let (width, height) = (right - left, bottom - top);
+        let size = width * height;
+        *room = room.checked_sub(size).filter(|_| size > 0)?;
+        let mut pixels = vec![0; size * 4];
+        let mut runs = object.runs.as_slice();
+        for y in 0..bottom {
+            let row = y
+                .checked_sub(top)
+                .map(|y| &mut pixels[y * width * 4..][..width * 4]);
+            line(&mut runs, w, left, right, colours, row);
+        }
+        Some(Image {
+            x: placed.x.into(),
+            y: placed.y.into(),
+            width: width as u32,
+            height: height as u32,
+            pixels: Pixels::Rgba(Arc::new(pixels)),
+            forced: placed.forced,
+        })
+    }
+}
+
+/// Reads one line of an object and writes its columns from left to right into row.
+fn line(
+    runs: &mut &[u8],
+    width: usize,
+    left: usize,
+    right: usize,
+    colours: &[[u8; 4]; 256],
+    mut row: Option<&mut [u8]>,
+) {
+    let mut x = 0;
+    // PGS-D07: a line ends with its mark. What is missing stays transparent, what is too much is left out.
+    loop {
+        let (length, colour) = match **runs {
+            [0, 0, ..] | [0] | [] => {
+                *runs = runs.get(2..).unwrap_or_default();
+                return;
+            }
+            [0, n @ 0x01..0x40, ..] => {
+                *runs = &runs[2..];
+                (n.into(), 0)
+            }
+            [0, n @ 0x40..0x80, m, ..] => {
+                *runs = &runs[3..];
+                (usize::from(n & 0x3f) << 8 | usize::from(m), 0)
+            }
+            [0, n @ 0x80..0xc0, c, ..] => {
+                *runs = &runs[3..];
+                (usize::from(n & 0x3f), c)
+            }
+            [0, n @ 0xc0..=0xff, m, c, ..] => {
+                *runs = &runs[4..];
+                (usize::from(n & 0x3f) << 8 | usize::from(m), c)
+            }
+            [0, ..] => {
+                *runs = &[];
+                return;
+            }
+            [c, ..] => {
+                *runs = &runs[1..];
+                (1, c)
+            }
+        };
+        let end = (x + length).min(width);
+        if let Some(row) = &mut row {
+            let (from, to) = (x.clamp(left, right), end.clamp(left, right));
+            let colour = colours[usize::from(colour)];
+            if colour[3] != 0 {
+                row[(from - left) * 4..(to - left) * 4]
+                    .as_chunks_mut()
+                    .0
+                    .fill(colour);
+            }
+        }
+        x = end;
+    }
+}
+
+impl Format for Pgs {
+    fn read(&mut self, mut d: &[u8], _: i64, _: Option<i64>) -> Result<(), Error> {
+        // PGS-D01
+        while !d.is_empty() {
+            let (kind, body) = u16_at(d, 1)
+                .and_then(|n| Some((d[0], d.get(3..3 + usize::from(n))?)))
+                .ok_or(Error::Damaged)?;
+            match kind {
+                PALETTE => self.palette(body),
+                OBJECT => self.object(body),
+                COMPOSITION => self.composition(body),
+                _ => Some(()),
+            }
+            .ok_or(Error::Damaged)?;
+            d = &d[3 + body.len()..];
+        }
+        Ok(())
+    }
+
+    fn show(&mut self, _: i64, _: (u32, u32)) -> Result<Page, Error> {
+        let hd = self.canvas.1 > 576;
+        let mut room = MAX_PIXELS;
+        let mut images = vec![];
+        if !self.placed.is_empty()
+            && let Some(palette) = self.palettes.get(&self.palette)
+        {
+            let colours = palette.map(|[y, cr, cb, a]| colour::from_ycbcr(y, cb, cr, a, hd));
+            // PGS-D08
+            images.extend(
+                self.placed
+                    .iter()
+                    .filter_map(|p| self.image(p, &colours, &mut room)),
+            );
+        }
+        Ok(Page {
+            canvas: (self.canvas.0.into(), self.canvas.1.into()),
+            images,
+            until: None,
+        })
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}

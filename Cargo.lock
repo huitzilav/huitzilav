@@ -420,6 +420,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "huitzil-subtitles"
+version = "0.1.0"
+dependencies = [
+ "huitzil-container",
+ "huitzil-core",
+]
+
+[[package]]
 name = "huitzil-transport-http"
 version = "0.1.0"
 dependencies = [
