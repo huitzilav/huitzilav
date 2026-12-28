@@ -132,6 +132,8 @@ impl<'a> Cursor<'a> {
         }
     }
     fn seek(&mut self, session: &Session, o: &'a Options, time: i64) -> Result<()> {
+        let subtitles = session.state.lock().unwrap().subtitles.shown();
+        self.input.show_subtitle(subtitles.filter(|_| !self.replay));
         if !self.input.seek_to(time)? {
             self.input = input::open(o, session.interrupt.clone()).map_err(|_| Failure::Read)?;
         }
@@ -260,10 +262,10 @@ fn split<'a>(
     drop(s);
     first.lane = hungry;
     let mut replay = Cursor::new(input::open(o, session.interrupt.clone())?);
+    replay.replay = true;
     if let Some(t) = time {
         replay.seek(session, o, t)?;
     }
-    replay.replay = true;
     replay.lane = hungry.other();
     replay.skip = consumed;
     Ok(replay)

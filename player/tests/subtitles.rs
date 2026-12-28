@@ -39,6 +39,20 @@ fn text_tracks() {
     }
 }
 
+/// The second line begins a moment before the keyframe that the skip lands at.
+#[test]
+fn skip_into_a_line() {
+    if cros_codecs::libva::Display::open().is_none() {
+        eprintln!("Skipping subtitle playback because VA-API is unavailable");
+        return;
+    }
+    for file in ["lines", "styled"] {
+        let play = ["--subtitle", "2", "--play", "go 1.8; pause 3; quit"];
+        let json = run(file, &play, 0);
+        assert!(json.contains("\"subtitles_shown\":1,"), "{json}");
+    }
+}
+
 #[test]
 fn switch_and_seek_while_paused() {
     if cros_codecs::libva::Display::open().is_none() {

@@ -34,6 +34,10 @@ pub struct Lane {
 }
 
 impl Lane {
+    /// The id of the selected track.
+    pub fn shown(&self) -> Option<u32> {
+        self.selected.map(|i| self.tracks[i].id)
+    }
     /// Forget everything, for a seek or another track.
     pub fn clear(&mut self) {
         self.change += 1;
@@ -174,10 +178,7 @@ impl State {
 
     pub fn subtitle_packet(&mut self, p: &Packet) {
         let lane = &mut self.subtitles;
-        if lane
-            .selected
-            .is_some_and(|i| lane.tracks[i].id == p.track_id)
-        {
+        if lane.shown() == Some(p.track_id) {
             lane.packets.push_back(p.clone());
             lane.idle = None;
         }

@@ -82,6 +82,9 @@ The player shows embedded PGS, DVD and DVB subtitles, SRT and WebVTT with their
 styles and places, and the bare words of ASS. `huitzil-subtitles` draws them, with the letters
 from [`ass-rs`](https://github.com/Zorro92/ass-rs) and the fonts of the system.
 
+After a skip, and when you switch subtitles on, a line that is already on the screen appears
+too if the MKV file lists it in its index.
+
 They are drawn up to two seconds ahead on a thread of their own, so a slow one never
 holds up the film. The first text needs up to a quarter of a second for finding the
 fonts. [Known issues](../docs/known-issues.md#drawing-subtitles) lists what is missing.

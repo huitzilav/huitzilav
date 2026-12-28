@@ -214,11 +214,14 @@ pub trait Input {
     fn origin(&mut self) -> Option<f64> {
         None
     }
+    /// The subtitle track that is shown. After a seek the lines that are already on the screen
+    /// come too, where the container lists them.
+    fn show_subtitle(&mut self, _id: Option<u32>) {}
     fn seek_to(&mut self, time: i64) -> Result<bool>;
 }
 
 macro_rules! input {
-    ($ty:ty $(, $origin:item)?) => {
+    ($ty:ty $(, $special:item)*) => {
         impl Input for $ty {
             fn tracks(&self) -> &[Track] {
                 self.tracks()
@@ -231,12 +234,14 @@ macro_rules! input {
             fn packet(&mut self) -> Result<Option<Packet>> {
                 self.read_packet().map_err(|_| Failed)
             }
-            $($origin)?
+            $($special)*
         }
     };
 }
 input!(AnyDemuxer<Source, HeapAllocator>, fn origin(&mut self) -> Option<f64> {
     Some(self.first_times().ok()?.zero_us? as f64 / 1e6)
+}, fn show_subtitle(&mut self, id: Option<u32>) {
+    self.deliver_earlier_subtitles(id.into_iter().collect())
 });
 input!(HlsDemuxer<Fetcher<'_>, HeapAllocator>);
 
