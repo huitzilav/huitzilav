@@ -73,16 +73,21 @@ impl Decoder {
         }
         if let Some(x @ 0x10..=0x1f) = a {
             let Some(y @ 0x20..=0x7f) = b else { return };
-            self.repeat = Some((x, y, time));
-            self.xds = false;
             let code = x & !8;
             let misc = code == 0x14 || field == 1 && code == 0x15;
-            if !(y >= 0x40 && (code != 0x10 || y < 0x60)
-                || misc && y <= 0x2f
-                || matches!((code,y),(0x10,0x20..=0x2f)|(0x11..=0x13,0x20..=0x3f)|(0x17,0x21..=0x23|0x2d..=0x2f)))
-            {
+            let assigned = match (code, y) {
+                (0x10, 0x60..=0x7f) => false,
+                (_, 0x40..=0x7f)
+                | (0x10, 0x20..=0x2f)
+                | (0x11..=0x13, 0x20..=0x3f)
+                | (0x17, 0x21..=0x23 | 0x2d..=0x2f) => true,
+                _ => misc && matches!(y, 0x20 | 0x21 | 0x24..=0x2f),
+            };
+            if !assigned {
                 return;
             }
+            self.repeat = Some((x, y, time));
+            self.xds = false;
             let interrupted = self.second != second || self.text;
             self.second = x & 8 != 0;
             if self.second == second {
@@ -115,9 +120,12 @@ impl Decoder {
             if !self.text {
                 self.control(b, interrupted)
             }
-        } else if self.text {
             return;
-        } else if b >= 64 {
+        }
+        if self.text {
+            return;
+        }
+        if b >= 64 {
             self.address(a, b);
         } else if a == 0x11 && b < 0x30 {
             self.attributes(b);

@@ -532,3 +532,17 @@ fn backspace_keeps_preamble() {
     feed(&mut d, &[[20, 41], [20, 104], [65, 0], [20, 33], *b"BC"]);
     assert_eq!(d.screen.rows[14][0].style.color, Some([255, 0, 0]));
 }
+
+#[test]
+fn reserved_pairs_do_not_switch_services() {
+    let mut d = Decoder::new();
+    feed(
+        &mut d,
+        &[[20, 41], *b"AA", [28, 34], *b"BB", [28, 35], *b"CC"],
+    );
+    assert_eq!(line(&d, 15), "AABBCC");
+    for p in [[1, 2], [22, 32], *b"no", [15, 99]] {
+        d.pair(p.map(parity), 0, 1, false);
+    }
+    assert_eq!(line(&d, 15), "AABBCC");
+}
