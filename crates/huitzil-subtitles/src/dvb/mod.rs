@@ -253,7 +253,8 @@ impl Dvb {
             self.pts = Some(start);
         }
         let mut segments = MAX_SEGMENTS;
-        while !data.is_empty() && data != [0xff] {
+        // Whatever follows the end marker is padding.
+        while data.first().is_some_and(|&b| b != 0xff) {
             segments = segments.checked_sub(1)?;
             let [0x0f, kind] = take(&mut data)? else {
                 return None;
