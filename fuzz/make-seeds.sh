@@ -104,6 +104,8 @@ for f in "$container"/mkv/*.mkv "$container"/mkv/*.webm; do
     seeds mkv "$(basename "$f")" "$f"
     head_seed mkv "$(basename "$f")" "$f" 6000
 done
+# A film with subtitles whose cues tell where they are and how long they last.
+seeds mkv lines "$repo/test-media/open/lines.mkv"
 
 for f in "$hls"/*/index.m3u8; do
     cp "$f" "$FUZZ_DIR/hls_playlist/seeds/$(basename "$(dirname "$f")").m3u8"

@@ -2,10 +2,10 @@
 #![no_main]
 
 use huitzil_container::SeekOutcome;
-use huitzil_container::any::OpenOptions;
+use huitzil_container::any::{AnyDemuxer, OpenOptions};
 use huitzil_container::matroska::{Error, MkvDemuxer};
 use huitzil_core::{
-    ByteSource, HeapAllocator, HintPriority, IoError, Limits, Packet, TransportHint,
+    ByteSource, HeapAllocator, HintPriority, IoError, Limits, Packet, TrackKind, TransportHint,
 };
 use huitzil_fuzz::{Control, Demux, Host, MemSource, drive, timeline_for};
 use libfuzzer_sys::fuzz_target;
@@ -57,6 +57,59 @@ fn compare_with_unhinted(input: &[u8]) {
     }
 }
 
+/// Opens the file as an app does that shows all subtitles, and returns their ids.
+fn with_subtitles<S: ByteSource>(
+    source: S,
+    start_time_us: Option<i64>,
+) -> Option<(AnyDemuxer<S, HeapAllocator>, Vec<u32>)> {
+    let mut options = OpenOptions::default();
+    options.start_time_us = start_time_us;
+    let limits = Limits::default();
+    let mut d = AnyDemuxer::open_with("mkv", source, HeapAllocator, limits, &options).ok()?;
+    let subtitles = d.tracks().iter().filter(|t| t.kind == TrackKind::Subtitle);
+    let ids: Vec<_> = subtitles.map(|t| t.id).collect();
+    d.deliver_earlier_subtitles(ids.clone());
+    Some((d, ids))
+}
+
+/// MKV-D54: after a seek, earlier subtitles only add packets, and none before the first one.
+fn compare_with_earlier(input: &[u8]) {
+    let Some((control, data)) = Control::split(input) else {
+        return;
+    };
+    if control.start_hint().is_some() || control.interrupts() {
+        return;
+    }
+    let host = Host::new(control);
+    let source = || host.source(data.into());
+    let Some((mut with, subtitles)) = with_subtitles(source(), None) else {
+        return;
+    };
+    let Ok(mut plain) = open(source(), None) else {
+        panic!("open differs");
+    };
+    if subtitles.is_empty() {
+        return;
+    }
+    for time in control.seek_targets() {
+        assert_eq!(plain.seek(time).ok(), with.seek(time).ok());
+        for i in 0..COMPARED_PACKETS {
+            let expected = plain.read_packet().ok().flatten();
+            loop {
+                let found = with.read_packet().ok().flatten();
+                if found == expected {
+                    break;
+                }
+                let more = found.is_some_and(|p| subtitles.contains(&p.track_id));
+                assert!(more && i > 0, "packet {i} after {time} differs");
+            }
+            if expected.is_none() {
+                break;
+            }
+        }
+    }
+}
+
 /// Says that nothing but the bytes read last has arrived, so that part of the cues decides
 /// (MKV-D48).
 struct Distant {
@@ -100,7 +153,7 @@ impl ByteSource for Distant {
 }
 
 struct Remote {
-    inner: MkvDemuxer<Distant, HeapAllocator>,
+    inner: AnyDemuxer<Distant, HeapAllocator>,
     host: Host,
     data: Rc<[u8]>,
 }
@@ -136,7 +189,7 @@ fn drive_distant(input: &[u8]) {
     };
     let host = Host::new(control);
     let data: Rc<[u8]> = data.into();
-    if let Ok(inner) = open(distant(&host, &data), control.start_hint()) {
+    if let Some((inner, _)) = with_subtitles(distant(&host, &data), control.start_hint()) {
         host.set_opened();
         drive(&mut Remote { inner, host, data }, control);
     }
@@ -145,5 +198,6 @@ fn drive_distant(input: &[u8]) {
 fuzz_target!(|data: &[u8]| {
     huitzil_fuzz::container_target!(MkvDemuxer, data, open);
     compare_with_unhinted(data);
+    compare_with_earlier(data);
     drive_distant(data);
 });
