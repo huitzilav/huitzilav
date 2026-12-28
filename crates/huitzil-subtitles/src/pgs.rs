@@ -4,6 +4,7 @@ use crate::{
     Error, Format, Image, Page,
     colour::{self, Rgba},
 };
+use huitzil_core::SideData;
 use std::collections::HashMap;
 
 const PALETTE: u8 = 0x14;
@@ -226,7 +227,7 @@ fn line(
 }
 
 impl Format for Pgs {
-    fn read(&mut self, mut d: &[u8], _: i64, _: Option<i64>) -> Result<(), Error> {
+    fn read(&mut self, mut d: &[u8], _: &[SideData], _: i64, _: Option<i64>) -> Result<(), Error> {
         // PGS-D01
         while !d.is_empty() {
             let (kind, body) = u16_at(d, 1)

@@ -19,7 +19,7 @@
 //! Packets wait undecoded until their time has come, so a track costs little memory and nothing at all while the
 //! subtitle stays the same.
 #![forbid(unsafe_code)]
-use huitzil_core::{CodecId, Packet, Rational, Track};
+use huitzil_core::{CodecId, Packet, Rational, SideData, Track};
 use std::{collections::VecDeque, fmt, sync::Arc};
 
 mod colour;
@@ -28,6 +28,8 @@ mod dvd;
 mod pgs;
 #[cfg(test)]
 mod tests;
+mod text;
+pub use text::{TextRenderer, TextStyle};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -165,7 +167,13 @@ struct Page {
 /// One subtitle format. All times are in microseconds.
 trait Format: Send {
     /// Take in a packet whose time has come. The end is only known if the container says so.
-    fn read(&mut self, data: &[u8], start: i64, end: Option<i64>) -> Result<(), Error>;
+    fn read(
+        &mut self,
+        data: &[u8],
+        side_data: &[SideData],
+        start: i64,
+        end: Option<i64>,
+    ) -> Result<(), Error>;
     /// What the packets so far show at this time, which never goes back without a reset.
     fn show(&mut self, time: i64, size: (u32, u32)) -> Result<Page, Error>;
     /// Whether the picture depends on the size.
@@ -180,6 +188,12 @@ struct Waiting {
     start: i64,
     end: Option<i64>,
     data: Vec<u8>,
+    side_data: Vec<SideData>,
+}
+impl Waiting {
+    fn bytes(&self) -> usize {
+        self.data.len() + self.side_data.iter().map(|s| s.data.len()).sum::<usize>()
+    }
 }
 
 // IMG-D01
@@ -211,6 +225,16 @@ impl Subtitles {
         )
     }
 
+    /// For the formats that are text: SRT, WebVTT, and the bare words of ASS without styles and effects.
+    pub fn text(
+        track: &Track,
+        renderer: Box<dyn TextRenderer>,
+        style: TextStyle,
+    ) -> Result<Self, Error> {
+        let format = text::Text::new(track.codec.codec, renderer, style)?;
+        Self::with(track, Box::new(format))
+    }
+
     fn with(track: &Track, format: Box<dyn Format>) -> Result<Self, Error> {
         if track.time_base.num == 0 || track.time_base.den == 0 {
             return Err(Error::Unsupported);
@@ -235,24 +259,21 @@ impl Subtitles {
     /// Hand over a packet, usually well before its time.
     pub fn push(&mut self, packet: &Packet) -> Result<(), Error> {
         let pts = packet.pts.ok_or(Error::Damaged)?;
-        let data = packet.data.as_slice();
+        let waiting = Waiting {
+            start: self.time(pts),
+            end: (packet.duration > 0).then(|| self.time(pts.saturating_add(packet.duration))),
+            data: packet.data.as_slice().to_vec(),
+            side_data: packet.side_data.clone(),
+        };
+        let bytes = self.bytes + waiting.bytes();
         if self.waiting.len() == MAX_WAITING_PACKETS
-            || self.bytes + data.len() > MAX_WAITING_BYTES && !self.waiting.is_empty()
+            || bytes > MAX_WAITING_BYTES && !self.waiting.is_empty()
         {
             return Err(Error::Full);
         }
-        let start = self.time(pts);
-        let end = (packet.duration > 0).then(|| self.time(pts.saturating_add(packet.duration)));
-        let at = self.waiting.partition_point(|w| w.start <= start);
-        self.bytes += data.len();
-        self.waiting.insert(
-            at,
-            Waiting {
-                start,
-                end,
-                data: data.to_vec(),
-            },
-        );
+        self.bytes = bytes;
+        let at = self.waiting.partition_point(|w| w.start <= waiting.start);
+        self.waiting.insert(at, waiting);
         Ok(())
     }
 
@@ -268,8 +289,8 @@ impl Subtitles {
         while self.waiting.front().is_some_and(|w| w.start <= time_us)
             && let Some(w) = self.waiting.pop_front()
         {
-            self.bytes -= w.data.len();
-            result = self.format.read(&w.data, w.start, w.end);
+            self.bytes -= w.bytes();
+            result = self.format.read(&w.data, &w.side_data, w.start, w.end);
             stale = true;
         }
         self.size = size;

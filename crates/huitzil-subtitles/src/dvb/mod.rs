@@ -2,6 +2,7 @@
 //! DVB bitmap subtitles, ETSI EN 300 743 V1.6.1.
 use crate::{Error, Format, Image, Page, Pixels};
 use clut::{Clut, DEFAULT};
+use huitzil_core::SideData;
 use std::{collections::HashMap, sync::Arc};
 
 mod clut;
@@ -299,7 +300,13 @@ impl Dvb {
 }
 
 impl Format for Dvb {
-    fn read(&mut self, data: &[u8], start: i64, _: Option<i64>) -> Result<(), Error> {
+    fn read(
+        &mut self,
+        data: &[u8],
+        _: &[SideData],
+        start: i64,
+        _: Option<i64>,
+    ) -> Result<(), Error> {
         self.packet(data, start).ok_or_else(|| {
             self.reset();
             Error::Damaged

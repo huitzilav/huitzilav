@@ -71,7 +71,13 @@ struct Dots {
     kept: Vec<Image>,
 }
 impl Format for Dots {
-    fn read(&mut self, data: &[u8], start: i64, end: Option<i64>) -> Result<(), Error> {
+    fn read(
+        &mut self,
+        data: &[u8],
+        _: &[huitzil_core::SideData],
+        start: i64,
+        end: Option<i64>,
+    ) -> Result<(), Error> {
         self.seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let &[x, red] = data else {
             return Err(Error::Damaged);

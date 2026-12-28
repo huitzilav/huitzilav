@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Subtitles of DVDs, also known as VobSub. The format is only known from public descriptions, see docs/provenance.md.
 use crate::{Error, Format, Image, Page, colour};
+use huitzil_core::SideData;
 
 // DVD-D06
 const MAX_PIXELS: usize = 1920 * 1088;
@@ -205,7 +206,13 @@ impl Nibbles<'_> {
 }
 
 impl Format for Dvd {
-    fn read(&mut self, data: &[u8], start: i64, end: Option<i64>) -> Result<(), Error> {
+    fn read(
+        &mut self,
+        data: &[u8],
+        _: &[SideData],
+        start: i64,
+        end: Option<i64>,
+    ) -> Result<(), Error> {
         // DVD-D08: a long subtitle can come in several packets, and only the first one has a header.
         let continued = (1..=self.missing).contains(&data.len())
             && start.saturating_sub(self.start) <= MAX_PART_DELAY;
