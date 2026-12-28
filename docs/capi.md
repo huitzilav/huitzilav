@@ -67,7 +67,7 @@ The calls for HLS are in [capi-hls.md](capi-hls.md). `huitzil_ass_font_names` is
 | `HUITZIL_E_IO` | A callback failed |
 | `HUITZIL_E_UNSUPPORTED` | Not handled, for example an unknown format or encrypted HLS |
 | `HUITZIL_E_NOMEM` | The allocator returned NULL |
-| `HUITZIL_E_LIMIT` | A size above one of the `Limits`, or a buffer too short in `huitzil_ass_font_names` |
+| `HUITZIL_E_LIMIT` | A size above one of the `Limits`, a buffer too short in `huitzil_ass_font_names`, or a full queue in `huitzil_subtitles_push` |
 | `HUITZIL_E_ABORTED` | The interrupt or the abort callback stopped the call |
 | `HUITZIL_E_NOT_CONTINUATION` | `huitzil_resume` got a stream that doesn't match, or the tracks changed within an HLS stream |
 | `HUITZIL_E_NOT_READY` | A growing HLS playlist needs more segments. Retry later |

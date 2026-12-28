@@ -17,7 +17,7 @@ This page describes what is in the repository today and why it is built that way
 | C interface | One header for hosts that are not written in Rust | |
 
 Hosts can pass sound packets to [huitzil-audio](rules/audio.md), [from C too](capi.md#sound-decoders). It handles cuts and settings changes for built-in and host-supplied decoders.
-The host handles video decoding and display. `huitzil-subtitles` hands it finished images with their places, which it lays over the film. It is only for Rust so far.
+The host handles video decoding and display. `huitzil-subtitles` hands it finished images with their places, which it lays over the film.
 A track says whether its H.264 or HEVC packets are Annex B or length-prefixed, and carries the decoder configuration the file has.
 
 No crate in the workspace links FFmpeg. Its programs are run separately, to produce reference output and for the benchmarks.
@@ -39,7 +39,7 @@ behind the same interface.
 | `huitzil-container` | All container and subtitle demuxers, one cargo feature per format. `detect_format` names a format, `AnyDemuxer` opens it | `huitzil-core` |
 | `huitzil-hls` | Playlist parser and `HlsDemuxer`. The host fetches through `SegmentFetcher` | core, container |
 | `huitzil-transport-http` | `HttpSource` and `SharedReader` over HTTP/1.1, optionally HTTP/2 and HTTP/3 | core |
-| `huitzil-capi` | The C interface with its header `huitzil.h`. See [capi.md](capi.md) | core, audio, container, HLS |
+| `huitzil-capi` | The C interface with its header `huitzil.h`. See [capi.md](capi.md) | core, audio, container, HLS, subtitles |
 | `huitzil-packet-source` | An HLS worker thread with a packet queue behind a small C table. See [its rules](rules/packet-source.md) | `huitzil-capi` |
 | `huitzil-audio` | `AudioDecoder`, the `Codec` and `Decoder` traits and the default features `pcm`, `flac`, `alac`, `mp3`, `vorbis` and `opus` | core |
 | `huitzil-audio-adapters` | `Ruaac` and `FdkAac` for AAC and `OpusPure` for Opus, each behind a feature that is off by default. See [its rules](rules/audio-adapters.md) | core, audio |
@@ -146,5 +146,4 @@ These are possible later additions. No code for them exists:
 - packaging streams as fMP4, for system players that only accept a container
 - packing audio for passthrough to a receiver (IEC 61937)
 - styles, positions and effects of ASS subtitles, of which only the bare words are shown
-- a C interface for drawing subtitles
 - software video decoders
