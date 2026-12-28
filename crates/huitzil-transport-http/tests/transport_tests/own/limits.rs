@@ -21,12 +21,14 @@ impl Limit {
     }
 }
 
-/// Sends so many bytes every 16 ms.
+const TURN: Duration = Duration::from_millis(16);
+
+/// Sends so many bytes in every turn.
 pub(crate) fn paced(stream: &mut TcpStream, body: &[u8], bytes: usize) -> std::io::Result<()> {
     let mut due = Instant::now();
     for piece in body.chunks(bytes) {
         stream.write_all(piece)?;
-        due += Duration::from_millis(16);
+        due += TURN;
         thread::sleep(due.saturating_duration_since(Instant::now()));
     }
     Ok(())
@@ -65,10 +67,15 @@ fn play(b: &ServerBehavior, patience: u32) -> Duration {
 }
 
 fn limited(limit: Limit) {
+    // Virtual Macs take 30 ms and more for a turn.
+    let start = Instant::now();
+    (0..20).for_each(|_| thread::sleep(TURN));
+    let turn = start.elapsed() / 20;
     // One that says nothing must not hold up the others until its time is over.
+    let short = turn.as_millis() as u32 * 10;
     let patience = match limit {
-        Limit::Silent => &[150, 20_000][..],
-        _ => &[150],
+        Limit::Silent => &[short, 20_000][..],
+        _ => &[short],
     };
     for &patience in patience {
         // A server that takes time for each request gets them on all connections in turn.
@@ -78,10 +85,10 @@ fn limited(limit: Limit) {
             b.rtt = Duration::from_millis(think);
             let took = play(&b, patience);
             // Two work. The third one is tried again as soon as it is known to have failed.
-            let tries = if patience > 1000 { 3 } else { 4 };
+            let tries = if patience > short { 3 } else { 4 };
             assert!(b.behavior.attempts.load(Ordering::Relaxed) >= tries);
-            // One connection takes 320 turns of 16 ms. Allow for timer granularity.
-            assert!(took < Duration::from_secs(6), "{patience} {think} {took:?}");
+            // One connection takes 320 turns.
+            assert!(took < turn * 375, "{patience} {think} {took:?} {turn:?}");
         }
     }
 }

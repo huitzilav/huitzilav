@@ -33,7 +33,8 @@ impl Both {
         let both = Self::new(tcp, quic);
         let r = both.tcp.open();
         wait("the handshake", || confirmed(&both.tcp));
-        assert_eq!(both.quic.server.log.accepted.load(Relaxed), 1);
+        // On a busy machine, one of the film's own connections can come after that and use it too.
+        assert_ne!(both.quic.server.log.accepted.load(Relaxed), 0);
         assert_eq!(both.quic.requests(), []);
         both.quic_first(true);
         (both, r)

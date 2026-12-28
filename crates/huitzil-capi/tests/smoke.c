@@ -33,12 +33,26 @@ LAYOUT(huitzil_side_data,64,data,8,48);
 _Static_assert(offsetof(huitzil_side_data,mapping_type)==40,"mapping_type");
 #endif
 
-static pthread_barrier_t gate;
+// Not a pthread_barrier_t, which macOS doesn't have.
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static int step;
+static void reach(int next) {
+    assert(!pthread_mutex_lock(&lock));
+    step=next;
+    assert(!pthread_cond_broadcast(&changed));
+    assert(!pthread_mutex_unlock(&lock));
+}
+static void wait_for(int wanted) {
+    assert(!pthread_mutex_lock(&lock));
+    while (step!=wanted) assert(!pthread_cond_wait(&changed,&lock));
+    assert(!pthread_mutex_unlock(&lock));
+}
 static int slow, damage;
 static void *interrupt(void *h) {
-    pthread_barrier_wait(&gate);
+    wait_for(1);
     assert(huitzil_interrupt(h)==HUITZIL_OK);
-    pthread_barrier_wait(&gate);
+    reach(2);
     return NULL;
 }
 static int live, stopped, failed, reject, forward;
@@ -47,8 +61,8 @@ static int64_t read_at(void *opaque, uint64_t off, uint8_t *buf, uint64_t len) {
     FILE *file = opaque;
     if (slow) {
         slow=0;
-        pthread_barrier_wait(&gate);
-        pthread_barrier_wait(&gate);
+        reach(1);
+        wait_for(2);
     }
     if (failed) return -1;
     assert(!forward || off >= end);
@@ -369,7 +383,6 @@ int main(int argc, char **argv) {
         config.flags=HUITZIL_NO_PADDING;
         assert(huitzil_open(&io,NULL,&config,&h)==HUITZIL_OK);
         pthread_t thread;
-        assert(!pthread_barrier_init(&gate,NULL,2));
         assert(!pthread_create(&thread,NULL,interrupt,h));
         slow=1;
         huitzil_packet interrupted={.struct_size=sizeof interrupted};
@@ -378,7 +391,6 @@ int main(int argc, char **argv) {
             assert(huitzil_packet_free(h,&interrupted)==HUITZIL_OK);
         assert(rc==HUITZIL_E_ABORTED && !slow);
         assert(!pthread_join(thread,NULL));
-        assert(!pthread_barrier_destroy(&gate));
         assert(huitzil_clear_interrupt(h)==HUITZIL_OK);
         assert(huitzil_seek(h,0,0,&interrupted.pts)==HUITZIL_OK);
         assert(huitzil_destroy(h)==HUITZIL_OK);
