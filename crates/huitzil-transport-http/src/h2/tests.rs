@@ -166,7 +166,12 @@ fn connection_window() {
     let (s, mut peer, url) = pair();
     let mib = 1 << 20;
     frame(&mut peer, 4, 1, 0, &[]);
-    assert_eq!(65535 + allowance(&mut peer), mib);
+    // The driver may answer the first ping before it asks for more.
+    let (mut credit, until) = (65535, Instant::now() + Duration::from_secs(3));
+    while credit < mib && Instant::now() < until {
+        credit += allowance(&mut peer);
+    }
+    assert_eq!(credit, mib);
     let (_, rx) = post(&s, &url);
     next(&mut peer, 0);
     frame(&mut peer, 1, 4, 1, &[0x88]);

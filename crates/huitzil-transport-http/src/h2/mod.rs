@@ -64,6 +64,7 @@ enum Command {
 struct Shared {
     commands: Mutex<Option<VecDeque<Command>>>,
     usable: AtomicBool,
+    closed: AtomicBool,
     limit: AtomicUsize,
     last: Mutex<Instant>,
     meter: Arc<wire::Meter>,
@@ -100,6 +101,7 @@ impl Session {
         let shared = Arc::new(Shared {
             commands: Mutex::new(Some(VecDeque::new())),
             usable: AtomicBool::new(true),
+            closed: AtomicBool::new(false),
             limit: AtomicUsize::new(usize::MAX),
             last: Mutex::new(Instant::now()),
             meter: Default::default(),
@@ -209,6 +211,7 @@ impl Session {
     }
     pub fn close(&self) {
         self.shared.usable.store(false, Relaxed);
+        self.shared.closed.store(true, Relaxed);
         let _ = self.tcp.shutdown(Shutdown::Both);
         self.driver.unpark();
     }
@@ -276,6 +279,7 @@ impl Shared {
             match handshake.as_mut().poll(cx) {
                 Poll::Ready(Ok(pair)) => break pair,
                 Poll::Ready(Err(_)) => return,
+                Poll::Pending if self.closed.load(Relaxed) => return,
                 Poll::Pending => thread::park(),
             }
         };
@@ -393,11 +397,13 @@ impl Shared {
                     Err(e) => sink.end(Err(e.into())),
                 }
             }
-            if let Poll::Ready(result) = done {
-                let error = result
-                    .err()
-                    .map(StreamError::from)
-                    .unwrap_or(StreamError::Lost);
+            let error = match done {
+                Poll::Ready(Err(e)) => Some(e.into()),
+                Poll::Ready(Ok(())) => Some(StreamError::Lost),
+                // Windows doesn't wake the receiving thread when its socket is shut down here (HTTP-D97).
+                Poll::Pending => self.closed.load(Relaxed).then_some(StreamError::Lost),
+            };
+            if let Some(error) = error {
                 for mut s in active {
                     s.sink.end(Err(error))
                 }
