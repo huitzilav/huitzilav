@@ -78,3 +78,68 @@ fn readiness() {
     l.pictures.extend(lane(&[(2., 1)]).pictures);
     assert!(l.ready(9.), "no room for more");
 }
+
+/// CC1 is found after CC3 was selected.
+#[test]
+fn late_channels() {
+    let options = crate::Options {
+        input: "../test-media/open/captions.mkv".into(),
+        ..Default::default()
+    };
+    let film = crate::input::open(&options, huitzil_transport_http::Interrupter::new()).unwrap();
+    let mut s = State::default();
+    s.video.track = Some(film.tracks()[0].clone());
+    s.report.captions.insert(Cc3);
+    s.select_subtitle(s.next_subtitle()).unwrap();
+    s.report.captions.insert(Cc1);
+    assert_eq!(s.subtitles.channel(), Some(Cc3));
+    assert!(s.next_subtitle().is_none(), "off comes after CC3");
+    s.select_subtitle(None).unwrap();
+    assert!(matches!(s.next_subtitle(), Some(Choice::Caption(Cc1))));
+}
+
+/// The thread that draws, without any pictures of the film.
+#[test]
+fn captions_of_a_whole_film() {
+    let options = crate::Options {
+        input: "../test-media/open/captions.mkv".into(),
+        ..Default::default()
+    };
+    let mut film =
+        crate::input::open(&options, huitzil_transport_http::Interrupter::new()).unwrap();
+    let session = Session {
+        start: std::time::Instant::now(),
+        state: Default::default(),
+        changed: Default::default(),
+        interrupt: huitzil_transport_http::Interrupter::new(),
+    };
+    let mut s = session.state.lock().unwrap();
+    s.video.track = Some(film.tracks()[0].clone());
+    s.subtitles.size = (800, 600);
+    s.select_subtitle(Some(Choice::Caption(Cc1))).unwrap();
+    while let Some(packet) = film.packet().unwrap() {
+        s.caption_packet(&packet);
+    }
+    s.end_captions();
+    drop(s);
+    std::thread::scope(|scope| {
+        scope.spawn(|| run(&session));
+        let mut s = session.state.lock().unwrap();
+        s.video.shown = true;
+        for step in 0..100 {
+            let time = f64::from(step) / 25.;
+            s.subtitles.clock = time;
+            while !s.subtitles.ready(time) {
+                s = session
+                    .changed
+                    .wait_timeout(s, Duration::from_millis(100))
+                    .unwrap()
+                    .0;
+            }
+            s.update_subtitles(time);
+        }
+        assert_eq!(s.report.subtitles_shown, 3);
+        drop(s);
+        session.finish(Ok(()));
+    });
+}

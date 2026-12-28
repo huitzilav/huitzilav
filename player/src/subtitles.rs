@@ -2,8 +2,39 @@
 //! Subtitles are drawn on a thread of their own and a little ahead, so that the film never waits for them.
 use crate::{Failure, Result, Session, State, text::Letters};
 use huitzil_core::{CodecId, Packet, Track, TrackKind};
-use huitzil_subtitles::{Error, Image, Subtitles, TextStyle};
+use huitzil_subtitles::{CaptionChannel, Error, Image, Subtitles, TextStyle, caption_channels};
 use std::{collections::VecDeque, time::Duration};
+
+use CaptionChannel::*;
+const CHANNELS: [CaptionChannel; 4] = [Cc1, Cc2, Cc3, Cc4];
+
+pub fn name(c: CaptionChannel) -> &'static str {
+    match c {
+        Cc1 => "CC1",
+        Cc2 => "CC2",
+        Cc3 => "CC3",
+        Cc4 => "CC4",
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Choice {
+    Track(u32),
+    Caption(CaptionChannel),
+}
+impl std::str::FromStr for Choice {
+    type Err = std::num::ParseIntError;
+    fn from_str(id: &str) -> std::result::Result<Self, Self::Err> {
+        if let Some(c) = CHANNELS
+            .into_iter()
+            .find(|&c| name(c).eq_ignore_ascii_case(id))
+        {
+            Ok(Self::Caption(c))
+        } else {
+            id.parse().map(Self::Track)
+        }
+    }
+}
 
 /// How many seconds before its time a picture is drawn, at most, and how many wait.
 const AHEAD: f64 = 2.;
@@ -20,12 +51,17 @@ pub struct Shown {
 #[derive(Default)]
 pub struct Lane {
     pub tracks: Vec<Track>,
-    pub selected: Option<usize>,
+    /// A track, or behind them one of the four [`CHANNELS`], each with a place of its own.
+    selected: Option<usize>,
+    /// What the HLS playlist calls the captions.
+    pub names: Vec<huitzil_hls::MediaRendition>,
     /// The size of the film on the screen.
     pub size: (u32, u32),
     /// Counts seeks and selections. What was drawn before the last one is of no use.
     change: u64,
     packets: VecDeque<Packet>,
+    /// No more packets come.
+    ended: bool,
     pictures: VecDeque<Shown>,
     clock: f64,
     /// The drawing thread has nothing to do until this time, or at all.
@@ -36,12 +72,20 @@ pub struct Lane {
 impl Lane {
     /// The id of the selected track.
     pub fn shown(&self) -> Option<u32> {
-        self.selected.map(|i| self.tracks[i].id)
+        self.tracks.get(self.selected?).map(|t| t.id)
+    }
+
+    /// The selected captions.
+    pub fn channel(&self) -> Option<CaptionChannel> {
+        CHANNELS
+            .get(self.selected?.checked_sub(self.tracks.len())?)
+            .copied()
     }
     /// Forget everything, for a seek or another track.
     pub fn clear(&mut self) {
         self.change += 1;
         self.packets.clear();
+        self.ended = false;
         self.pictures.clear();
         self.idle = None;
         self.clock = f64::MIN;
@@ -76,7 +120,10 @@ pub fn tracks(tracks: &[Track]) -> Vec<Track> {
         .collect()
 }
 
-fn open(track: &Track) -> std::result::Result<Subtitles, Error> {
+fn open(track: &Track, channel: Option<CaptionChannel>) -> std::result::Result<Subtitles, Error> {
+    if let Some(c) = channel {
+        return Subtitles::captions(track, c, Box::new(Letters::new()?), TextStyle::default());
+    }
     match track.codec.codec {
         CodecId::SubRip | CodecId::Ass | CodecId::WebVtt => {
             Subtitles::text(track, Box::new(Letters::new()?), TextStyle::default())
@@ -88,29 +135,34 @@ fn open(track: &Track) -> std::result::Result<Subtitles, Error> {
 /// The drawing thread.
 pub fn run(session: &Session) {
     let mut change = 0;
-    let mut current: Option<(u32, Subtitles)> = None;
+    let mut current: Option<(usize, Subtitles)> = None;
     let mut s = session.state.lock().unwrap();
     while s.done.is_none() {
-        let lane = &mut s.subtitles;
-        let track = lane.selected.map(|i| &lane.tracks[i]);
+        let lane = &s.subtitles;
+        let selected = lane.selected;
         if lane.change != change {
             change = lane.change;
-            if let Some(track) = track
-                && current.as_ref().is_none_or(|(id, _)| *id != track.id)
+            if let Some(i) = selected
+                && current.as_ref().is_none_or(|(slot, _)| *slot != i)
             {
-                let track = track.clone();
+                let channel = lane.channel();
+                let Some(track) = lane.tracks.get(i).or(s.video.track.as_ref()).cloned() else {
+                    current = None;
+                    continue;
+                };
                 drop(s);
-                current = open(&track)
+                current = open(&track, channel)
                     .inspect_err(|e| eprintln!("no subtitles: {e}"))
                     .ok()
-                    .map(|subtitles| (track.id, subtitles));
+                    .map(|subtitles| (i, subtitles));
                 s = session.state.lock().unwrap();
             } else if let Some((_, subtitles)) = &mut current {
                 subtitles.reset();
             }
             continue;
         }
-        let Some((_, subtitles)) = current.as_mut().filter(|_| track.is_some()) else {
+        let lane = &mut s.subtitles;
+        let Some((_, subtitles)) = current.as_mut().filter(|_| selected.is_some()) else {
             lane.packets.clear();
             lane.idle = Some(None);
             s = session.changed.wait(s).unwrap();
@@ -120,6 +172,9 @@ pub fn run(session: &Session) {
             && subtitles.push(packet) != Err(Error::Full)
         {
             lane.packets.pop_front();
+        }
+        if lane.ended && lane.packets.is_empty() {
+            subtitles.end()
         }
         let next = subtitles.next_change().map(|us| us as f64 / 1e6);
         if let Some(time) = next.filter(|t| *t <= lane.clock + AHEAD)
@@ -160,20 +215,83 @@ pub fn run(session: &Session) {
 }
 
 impl State {
-    pub fn select_subtitle(&mut self, id: Option<u32>) -> Result<()> {
+    /// What comes after the selected one: tracks, captions found so far, nothing.
+    pub fn next_subtitle(&self) -> Option<Choice> {
+        let lane = &self.subtitles;
+        let next = lane.selected.map_or(0, |i| i + 1);
+        if let Some(t) = lane.tracks.get(next) {
+            return Some(Choice::Track(t.id));
+        }
+        CHANNELS
+            .into_iter()
+            .skip(next - lane.tracks.len())
+            .find(|c| self.report.captions.contains(c))
+            .map(Choice::Caption)
+    }
+
+    pub fn select_subtitle(&mut self, id: Option<Choice>) -> Result<()> {
         let lane = &mut self.subtitles;
         lane.selected = match id {
             None => None,
-            Some(id) => Some(
+            Some(Choice::Track(id)) => Some(
                 lane.tracks
                     .iter()
                     .position(|t| t.id == id)
                     .ok_or(Failure::Unsupported(None))?,
             ),
+            Some(Choice::Caption(c)) => {
+                if !self.video.track.as_ref().is_some_and(|t| {
+                    matches!(
+                        t.codec.codec,
+                        CodecId::H264 | CodecId::Hevc | CodecId::Mpeg2Video
+                    )
+                }) {
+                    return Err(Failure::Unsupported(None));
+                }
+                Some(lane.tracks.len() + CHANNELS.iter().position(|&x| x == c).unwrap())
+            }
         };
         lane.clear();
-        self.report.subtitle_codec = lane.selected.map(|i| lane.tracks[i].codec.codec);
+        self.report.subtitle_codec = lane.selected.map(|i| {
+            lane.tracks
+                .get(i)
+                .map_or_else(|| "Cea608".into(), |t| format!("{:?}", t.codec.codec))
+        });
         Ok(())
+    }
+
+    /// Look for captions in a packet of the film, and keep it if they are selected.
+    pub fn caption_packet(&mut self, p: &Packet) {
+        let track = self.video.track.as_ref().unwrap();
+        let lane = &mut self.subtitles;
+        for c in caption_channels(track, p) {
+            if self.report.captions.insert(c)
+                && let Some(r) = lane
+                    .names
+                    .iter()
+                    .find(|r| r.instream_id.as_deref() == Some(name(c)))
+            {
+                eprintln!(
+                    "{}: {:?} {:?}",
+                    name(c),
+                    r.name,
+                    r.language.as_deref().unwrap_or_default()
+                );
+            }
+        }
+        if lane.channel().is_some() {
+            lane.packets.push_back(p.clone());
+            lane.idle = None;
+        }
+    }
+
+    /// No more packets come, so all captions can be shown.
+    pub fn end_captions(&mut self) {
+        let lane = &mut self.subtitles;
+        if lane.channel().is_some() {
+            lane.ended = true;
+            lane.idle = None;
+        }
     }
 
     pub fn subtitle_packet(&mut self, p: &Packet) {

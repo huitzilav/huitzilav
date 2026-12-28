@@ -112,6 +112,7 @@ struct Cursor<'a> {
     skip: usize,
     ended: bool,
     replay: bool,
+    caption_skip: usize,
 }
 
 enum Step {
@@ -129,6 +130,7 @@ impl<'a> Cursor<'a> {
             skip: 0,
             ended: false,
             replay: false,
+            caption_skip: 0,
         }
     }
     fn seek(&mut self, session: &Session, o: &'a Options, time: i64) -> Result<()> {
@@ -166,7 +168,8 @@ impl<'a> Cursor<'a> {
                 s.eof = true
             }
             if video {
-                s.video.eof = true
+                s.video.eof = true;
+                s.end_captions();
             }
             session.changed.notify_all();
             return Ok(Step::Progress);
@@ -221,6 +224,11 @@ impl<'a> Cursor<'a> {
         if lane == Lane::Sound {
             s.queue.push(p, s.track.as_ref().unwrap())
         } else {
+            if self.caption_skip > 0 {
+                self.caption_skip -= 1
+            } else {
+                s.caption_packet(&p)
+            }
             s.video.queue.push(p, s.video.track.as_ref().unwrap())
         }
         s.report.queue_bytes = s
@@ -255,6 +263,12 @@ fn split<'a>(
         &mut s.queue
     };
     let consumed = backlog.consumed;
+    // The backed-up video packets have already reached the subtitle thread.
+    let caption_skip = if hungry == Lane::Sound {
+        backlog.packets.len()
+    } else {
+        0
+    };
     *backlog = Queue {
         consumed,
         ..Default::default()
@@ -268,6 +282,7 @@ fn split<'a>(
     }
     replay.lane = hungry.other();
     replay.skip = consumed;
+    replay.caption_skip = caption_skip;
     Ok(replay)
 }
 
@@ -279,7 +294,8 @@ pub fn run(session: &Session, o: &Options) -> Result<()> {
     read(session, o, 64 << 20)
 }
 fn read(session: &Session, o: &Options, limit: usize) -> Result<()> {
-    let mut input = input::open(o, session.interrupt.clone())?;
+    let mut names = vec![];
+    let mut input = input::open_named(o, session.interrupt.clone(), &mut names)?;
     let video = input
         .tracks()
         .iter()
@@ -305,6 +321,8 @@ fn read(session: &Session, o: &Options, limit: usize) -> Result<()> {
     let mut s = session.state.lock().unwrap();
     s.origin = origin;
     s.subtitles.tracks = crate::subtitles::tracks(input.tracks());
+    s.subtitles.names = names;
+    s.video.track = video.clone();
     s.select_subtitle(o.subtitle)?;
     s.tracks = input
         .tracks()
@@ -313,7 +331,6 @@ fn read(session: &Session, o: &Options, limit: usize) -> Result<()> {
         .cloned()
         .collect();
     s.track = audio.clone();
-    s.video.track = video.clone();
     if let Some(t) = &video {
         s.video.interval = t
             .codec

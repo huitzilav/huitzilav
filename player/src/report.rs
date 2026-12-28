@@ -6,7 +6,8 @@ use nix::sys::{
 
 #[derive(Default)]
 pub struct Report {
-    pub subtitle_codec: Option<huitzil_core::CodecId>,
+    pub subtitle_codec: Option<String>,
+    pub captions: std::collections::BTreeSet<huitzil_subtitles::CaptionChannel>,
     pub subtitles_shown: u64,
     pub subtitle_late_ms: f64,
     #[cfg(test)]
@@ -45,7 +46,7 @@ impl Report {
                 r#"{{"codec":"{}","rate":{},"channels":{},"first_sound_ms":{},"#,
                 r#""wall_seconds":{:.6},"played_seconds":{:.6},"position":{:.6},"underruns":{},"underrun_seconds":{:.6},"#,
                 r#""jumps":{},"damaged_packets":{},"skips":[{}],"queue_bytes":{},"queue_seconds":{:.6},"#,
-                r#""subtitle_codec":{},"subtitles_shown":{},"subtitle_late_ms":{:.3},"#,
+                r#""subtitle_codec":{},"captions":[{}],"subtitles_shown":{},"subtitle_late_ms":{:.3},"#,
                 r#""cpu_seconds":{:.6},"peak_kib":{}, {}}}"#
             ),
             self.codec,
@@ -63,7 +64,13 @@ impl Report {
             self.queue_bytes,
             self.queue_seconds,
             self.subtitle_codec
-                .map_or("null".into(), |codec| format!("\"{codec:?}\"")),
+                .as_ref()
+                .map_or("null".into(), |codec| format!("\"{codec}\"")),
+            self.captions
+                .iter()
+                .map(|&c| format!("{:?}", crate::subtitles::name(c)))
+                .collect::<Vec<_>>()
+                .join(","),
             self.subtitles_shown,
             self.subtitle_late_ms,
             cpu,

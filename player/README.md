@@ -82,8 +82,13 @@ The player shows embedded PGS, DVD and DVB subtitles, SRT and WebVTT with their
 styles and places, and the bare words of ASS. `huitzil-subtitles` draws them, with the letters
 from [`ass-rs`](https://github.com/Zorro92/ass-rs) and the fonts of the system.
 
+CEA-608 closed captions lie inside the video itself, so a file doesn't list them. Use `--subtitle cc1`
+to `cc4`, for example `huitzil-player --subtitle cc1 ../test-media/open/captions.mkv`. When a channel
+first appears in an HLS stream whose playlist has a name for it, the player prints the name and the
+language.
+
 After a skip, and when you switch subtitles on, a line that is already on the screen appears
-too if the MKV file lists it in its index.
+too if the MKV file lists it in its index. Captions are missing until the next one comes.
 
 They are drawn up to two seconds ahead on a thread of their own, so a slow one never
 holds up the film. The first text needs up to a quarter of a second for finding the
@@ -93,8 +98,8 @@ fonts. [Known issues](../docs/known-issues.md#drawing-subtitles) lists what is m
 
 In the window or a terminal, press space to pause or resume, left or right
 to skip 10 seconds, and down or up to skip 60 seconds. Press `a` for the next
-decodable audio track, `s` to cycle through subtitle tracks and back to off,
-`i` to print the current numbers to standard error and `q` to quit.
+decodable audio track, `s` for the next subtitle track, then the captions found so far, then
+off, `i` to print the current numbers to standard error and `q` to quit.
 Press `f` for full screen. Closing the window or pressing Ctrl-C stops playback.
 Terminal keys are disabled for scripts and nonterminal input.
 
@@ -103,7 +108,8 @@ Separate commands with a semicolon. Times are in seconds and may have decimals.
 `wait 5` lets playback run for five seconds of wall time. `pause 1` pauses for
 one second. `skip -10` goes back ten seconds and `go 60` goes to minute one.
 `track 3` switches audio tracks at the current position. `subtitle 3` selects
-subtitle track 3 and seeks to the current position. `subtitle off` removes them.
+subtitle track 3 and seeks to the current position. `subtitle cc3` does the same for
+captions, `subtitle next` does what `s` does, and `subtitle off` removes them.
 Consecutive seeks without a wait resolve to one target. `quit` ends the script.
 
 `--hidden` uses SDL's dummy video and audio drivers. If its timer falls behind, the player
@@ -134,7 +140,8 @@ On playback failure some fields may still be zero or empty.
 | `pictures_late` | Presented pictures more than half a frame behind the clock |
 | `longest_gap_ms` | Longest wall-time gap between presentations within one seek generation, including pauses |
 | `offset_ms` | Picture timestamp minus clock at presentation, in milliseconds. `median`, `p95` and `worst` rank by absolute offset and retain the sign. Fast mode has zero offset |
-| `subtitle_codec` | Selected subtitle codec or null when off |
+| `subtitle_codec` | Selected subtitle codec, `Cea608` for captions or null when off |
+| `captions` | Channels found in the played video, for example `["CC1","CC3"]` |
 | `subtitles_shown` | Changes to a new subtitle, including simulated ones in hidden mode. With overlapping lines each change of the set counts. A seek can show a subtitle again |
 | `subtitle_late_ms` | Worst delay in milliseconds from the time of a subtitle to its presentation, excluding those already due at a seek target |
 | `queue_bytes`, `queue_seconds` | High-water marks for queued packet bytes (including 256 bytes per packet for overhead) and buffered seconds on the fuller track |
@@ -159,7 +166,8 @@ use the actual frames taken by SDL.
 
 Exit codes are 0 for success, 1 for invalid arguments, 2 for an input or audio
 device that cannot open, 3 for a playback or read error and 4 for no playable
-track, a missing audio track ID or a subtitle ID that does not name a subtitle track.
+track, a missing audio track ID, a subtitle ID that does not name a subtitle track, or
+captions in a video that can't have any.
 Selecting a track with an unsupported codec still lets the picture play silently.
 
 ## Checks

@@ -16,7 +16,7 @@ pub enum Action {
     Skip(f64),
     Track(u32),
     Next,
-    Subtitle(Option<u32>),
+    Subtitle(Option<crate::subtitles::Choice>),
     NextSubtitle,
     Toggle,
     Info,
@@ -31,6 +31,7 @@ pub fn parse(text: &str) -> Result<Vec<Action>> {
         let action = match words.as_slice() {
             [] => continue,
             ["quit"] => Action::Quit,
+            ["subtitle", "next"] => Action::NextSubtitle,
             ["subtitle", "off"] => Action::Subtitle(None),
             ["subtitle", id] => Action::Subtitle(Some(id.parse().map_err(|_| Usage)?)),
             ["track", id] => Action::Track(id.parse().map_err(|_| Usage)?),
@@ -221,10 +222,7 @@ fn apply(s: &mut State, action: Action, target: &mut Option<f64>) -> Result<()> 
             let id = if let Action::Subtitle(id) = action {
                 id
             } else {
-                s.subtitles
-                    .tracks
-                    .get(s.subtitles.selected.map_or(0, |i| i + 1))
-                    .map(|t| t.id)
+                s.next_subtitle()
             };
             s.select_subtitle(id)?;
             if id.is_some() {

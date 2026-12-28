@@ -41,7 +41,7 @@ struct Options {
     input: String,
     headers: Vec<(String, String)>,
     track: Option<u32>,
-    subtitle: Option<u32>,
+    subtitle: Option<subtitles::Choice>,
     hidden: bool,
     fast: bool,
     no_picture: bool,
@@ -226,7 +226,7 @@ fn main() -> ExitCode {
     let (code, message) = match failure {
         Failure::Usage => (
             1,
-            "usage: huitzil-player [--hidden [--fast]] [--no-picture] [--pictures FILE] [--report] [--play SCRIPT] [--track ID] [--subtitle ID] [-H HEADER] INPUT",
+            "usage: huitzil-player [--hidden [--fast]] [--no-picture] [--pictures FILE] [--report] [--play SCRIPT] [--track ID] [--subtitle ID|cc1..cc4] [-H HEADER] INPUT",
         ),
         Failure::Open => (2, "cannot open input or audio device"),
         Failure::Read => (3, "playback failed"),

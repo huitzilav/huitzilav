@@ -246,6 +246,14 @@ input!(AnyDemuxer<Source, HeapAllocator>, fn origin(&mut self) -> Option<f64> {
 input!(HlsDemuxer<Fetcher<'_>, HeapAllocator>);
 
 pub fn open(options: &Options, interrupt: Interrupter) -> Result<Box<dyn Input + '_>> {
+    open_named(options, interrupt, &mut Vec::new())
+}
+
+pub fn open_named<'a>(
+    options: &'a Options,
+    interrupt: Interrupter,
+    names: &mut Vec<huitzil_hls::MediaRendition>,
+) -> Result<Box<dyn Input + 'a>> {
     let fetch = Fetcher {
         options,
         interrupt,
@@ -271,7 +279,16 @@ pub fn open(options: &Options, interrupt: Interrupter) -> Result<Box<dyn Input +
     let mut playlist = src.playlist(&base, None)?;
     let mut imports = None;
     if let Playlist::Multivariant(master) = playlist {
-        let uri = &master.variants.first().ok_or(Open)?.uri;
+        let variant = master.variants.first().ok_or(Open)?;
+        if let Some(group) = variant.closed_captions.as_deref().filter(|g| *g != "NONE") {
+            names.extend(
+                master
+                    .media
+                    .into_iter()
+                    .filter(|r| r.media_type == "CLOSED-CAPTIONS" && r.group_id == group),
+            );
+        }
+        let uri = &variant.uri;
         playlist = fetch
             .source(uri, Some(Mode::Progressive))
             .map_err(|_| Open)?
