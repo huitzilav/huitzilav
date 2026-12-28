@@ -82,3 +82,4 @@ of each listed boundary, including the boundary itself. All five passed.
 | --- | --- | --- | --- | --- | --- |
 | `kani_fits_slice` | `huitzil-capi` (`lib.rs`) | Length fits in `isize` and the end address does not wrap | Unbounded | PASS | 0.07 s |
 | `kani_sample_count` | `huitzil-capi` (`audio.rs`) | Exact frame count times channels if the bytes fit in `isize`, otherwise `None` | Unbounded | PASS | 17.17 s |
+| `kani_image_bytes` | `huitzil-capi` (`subtitles.rs`) | Exact RGBA or mask byte count if it fits in `isize`, otherwise `None`. Reject other kinds | Unbounded | PASS | 13.49 s |

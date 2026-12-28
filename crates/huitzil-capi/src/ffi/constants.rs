@@ -166,3 +166,9 @@ pub const HUITZIL_HLS_UNCHANGED: u32 = 1;
 pub const HUITZIL_HLS_ENDED: u32 = 1;
 
 pub const HUITZIL_BUILTIN_FIRST: u32 = 1;
+
+pub const HUITZIL_RGBA: u32 = 1;
+pub const HUITZIL_MASK: u32 = 2;
+pub const HUITZIL_IMAGE_FORCED: u32 = 1;
+pub const HUITZIL_TEXT_BOLD: u32 = 1;
+pub const HUITZIL_TEXT_BOX: u32 = 2;

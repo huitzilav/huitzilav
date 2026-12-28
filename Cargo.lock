@@ -374,6 +374,7 @@ dependencies = [
  "huitzil-container",
  "huitzil-core",
  "huitzil-hls",
+ "huitzil-subtitles",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 # C interface (`huitzil-capi`)
 
 The engine's C interface, ABI 1.14: a shared library, a static library and one hand-written header,
-[huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files, [HLS](capi-hls.md) and [sound decoders](#sound-decoders).
+[huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files, [HLS](capi-hls.md), [sound decoders](#sound-decoders) and [subtitle drawing](#subtitle-drawing).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
 
 The header is the reference for layouts and numbers. This page explains the contracts and the reasons for them. The
@@ -74,8 +74,8 @@ The calls for HLS are in [capi-hls.md](capi-hls.md). `huitzil_ass_font_names` is
 | `HUITZIL_E_NO_MEDIA` | An ended HLS list had only runs without a map and without a byte |
 | `HUITZIL_E_INTERNAL` | A caught panic. The handle is now poisoned, and every later call except interrupt and destroy returns this code |
 
-On errors outputs stay unchanged, with three exceptions. `huitzil_read_packet` clears the side data pointer and count, `huitzil_audio_decode` clears
-the samples, and `huitzil_ass_font_names` still reports the size it needs.
+On errors outputs stay unchanged, with four exceptions. `huitzil_read_packet` clears the side data pointer and count, `huitzil_audio_decode` clears
+the samples, `huitzil_subtitles_draw` clears the image pointer and count, and `huitzil_ass_font_names` still reports the size it needs.
 
 ## I/O descriptor
 
@@ -276,6 +276,52 @@ on the demuxer handle, so it must not run at the same time as a read. With your 
 Some decoders are translations of code under other licences: ALAC (Apache-2.0) and Opus (BSD-3-Clause) ask you to pass on their notices with your app. They are in [LICENSES](../LICENSES), and
 [provenance.md](provenance.md) says which files they are about. MP1, MP2 and MP3 come from code in the public domain (CC0-1.0).
 
+## Subtitle drawing
+
+ABI 1.14 (65550) adds the default feature and capability `subtitles`. Without it the calls below return `HUITZIL_E_UNSUPPORTED`.
+The demuxer call `huitzil_deliver_earlier_subtitles` works in either build.
+
+| Call | What it does |
+|---|---|
+| `huitzil_text_style_default(out)` | Fills in the default style. Its font name is a static string |
+| `huitzil_subtitles_open(track, renderer, style, out)` | Opens one track. NULL style selects the defaults |
+| `huitzil_subtitles_push(h, packet)` | Copies a packet to show when its time comes |
+| `huitzil_subtitles_draw(h, time_us, width, height, out)` | All images at this time on the packet clock, for the given width and height of the film on screen in pixels |
+| `huitzil_subtitles_reset(h)` | Forgets the packets and clears the picture. Call after each seek |
+| `huitzil_subtitles_destroy(h)` | Closes the renderer and releases the images. Accepts NULL |
+
+The track can come from another demuxer. Only `codec`, `tb_num`, `tb_den` and `extradata` count. PGS, DVB and DVD need no renderer.
+SRT, WebVTT and ASS need one or open returns `HUITZIL_E_UNSUPPORTED`. For now ASS keeps only the words, without styles or effects.
+
+Push packets ahead of playback. Pass `data`, `size`, `pts` and `duration` in track ticks, and any `HUITZIL_BLOCK_ADDITIONAL` entries
+(WebVTT settings have id 1). A missing `pts` gives `HUITZIL_E_DATA`. A duration of zero or less is unknown.
+On `HUITZIL_E_LIMIT` the queue is full. Draw to make room and retry the same packet.
+Before a Matroska seek call `huitzil_deliver_earlier_subtitles` with the track indices you want. Keep the packets with times
+before the landing that follow the first picture. A line may still be on screen at the target.
+
+Draw at increasing times. The picture and pixels last until the next call on this subtitle handle.
+Even when `changed` is zero you get the full list, from bottom to top. With no images the pointer is NULL and the count is zero.
+On error clear the display until the next picture. `next_change_us` says when to draw again if no packet comes first.
+`INT64_MIN` means there is no known change.
+
+Scale the canvas to the rectangle in `place` (left, top, width, height from the upper left of the film).
+Images can extend beyond it. Rows are packed from top to bottom. `HUITZIL_RGBA` has four bytes per pixel with RGB already
+multiplied by alpha. `HUITZIL_MASK` has one byte of coverage per pixel. Multiply the alpha of its straight RGBA `color`
+by coverage divided by 255. `HUITZIL_IMAGE_FORCED` marks images meant to show even with subtitles off.
+Cache pixels by `id` within one handle, including across resets. Position, colour and flags can change with the same id.
+
+### Text renderer
+
+Open copies the callback table, style and UTF-8 font name. Set renderer flags to zero. Style lengths are fractions of picture
+height from 0 to 1. Colours are straight RGBA. `HUITZIL_TEXT_BOLD` selects bold type and `HUITZIL_TEXT_BOX` a background
+instead of outline and shadow.
+
+The required `draw` callback gets a complete UTF-8 ASS v4.00+ script with a trailing NUL outside its length. Render all lines
+at time zero at the given size. Return `HUITZIL_OK` with up to 4096 images and 256 MiB of pixels in total.
+Keep the array and pixels until the next callback. The library copies them, skips empty images and assigns its own ids.
+Any renderer error or bad image gives `HUITZIL_E_DATA`. The optional `close` runs once at destroy after a successful open,
+even for a track that never used the renderer. A failed open leaves it with the caller.
+
 ## Start hints
 
 Check the capability `start_hint` and set `HUITZIL_START_HINT` to announce in `start_time_us` where playback will start. The library can then request
@@ -284,5 +330,5 @@ HLS has its own capability and [counts differently](capi-hls.md#start-hint).
 
 ## Rust hosts
 
-Rust hosts that link the crate as a Rust library can use `huitzil::ffi` for the descriptors, constants and unsafe C calls. Enable the `hls` feature for
-the HLS declarations. The caller contracts in `huitzil.h` apply unchanged.
+Rust hosts that link the crate as a Rust library can use `huitzil::ffi` for the descriptors, constants and unsafe C calls. Enable `hls`, `audio` and `subtitles` for
+the corresponding declarations. The caller contracts in `huitzil.h` apply unchanged.

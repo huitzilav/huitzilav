@@ -251,6 +251,67 @@ pub struct AudioCodec {
     pub reserved: [u64; 3],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Image {
+    pub struct_size: u32,
+    pub kind: u32,
+    pub id: u64,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub pixels: *const u8,
+    pub size: u64,
+    pub color: [u8; 4],
+    pub flags: u32,
+    pub reserved: [u64; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Picture {
+    pub struct_size: u32,
+    pub changed: u32,
+    pub canvas_width: u32,
+    pub canvas_height: u32,
+    pub place: [f64; 4],
+    pub images: *const Image,
+    pub image_count: u64,
+    pub next_change_us: i64,
+    pub reserved: [u64; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TextStyle {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub font: *const c_char,
+    pub size: f32,
+    pub outline: f32,
+    pub shadow: f32,
+    pub margin: f32,
+    pub color: [u8; 4],
+    pub outline_color: [u8; 4],
+    pub background: [u8; 4],
+    pub reserved0: u32,
+    pub reserved: [u64; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TextRenderer {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub opaque: Ptr,
+    pub draw: Option<
+        extern "C" fn(Ptr, *const c_char, u64, u32, u32, *mut *const Image, *mut u64) -> i32,
+    >,
+    pub close: Option<extern "C" fn(Ptr)>,
+    pub reserved: [u64; 3],
+}
+
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::offset_of;
@@ -285,6 +346,10 @@ const _: () = {
     layout!(Format, 64, track_count, 16, 32);
     layout!(Track, 232, extradata, 72, 208);
     layout!(Packet, 112, data, 56, 88);
+    layout!(Image, 72, pixels, 32, 56);
+    layout!(Picture, 96, images, 48, 72);
+    layout!(TextStyle, 72, font, 8, 48);
+    layout!(TextRenderer, 56, draw, 16, 32);
     layout!(AudioFormat, 56, codec, 16, 24);
     layout!(Samples, 72, data, 16, 48);
     layout!(AudioCodec, 80, open, 24, 56);

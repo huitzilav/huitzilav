@@ -25,6 +25,8 @@ mod hls;
 mod metadata;
 mod source;
 mod storage;
+#[cfg(feature = "subtitles")]
+mod subtitles;
 mod types;
 use huitzil_container::{
     SeekOutcome,
@@ -383,6 +385,7 @@ extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
             name,
             b"hls" | b"hls_start_hint" | b"hls_seek_tolerance" | b"hls_set_seek_tolerance"
         ) && cfg!(feature = "hls"))
+            || (name == b"subtitles" && cfg!(feature = "subtitles"))
             || (name == b"audio" && cfg!(feature = "audio"))
         {
             return 1;
@@ -809,6 +812,41 @@ extern "C" fn huitzil_audio_reset(_: Ptr) -> i32 {
 #[cfg(not(feature = "audio"))]
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_audio_destroy(_: Ptr) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_text_style_default(_: *mut TextStyle) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_subtitles_open(
+    _: *const Track,
+    _: *const TextRenderer,
+    _: *const TextStyle,
+    _: *mut Ptr,
+) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_subtitles_push(_: Ptr, _: *const Packet) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_subtitles_draw(_: Ptr, _: i64, _: u32, _: u32, _: *mut Picture) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_subtitles_reset(_: Ptr) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_subtitles_destroy(_: Ptr) -> i32 {
     Status::Unsupported as i32
 }
 #[cfg(test)]

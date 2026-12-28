@@ -24,6 +24,10 @@ impl ByteSource for File {
 }
 fn compile(sources: &[&str], archive: &Path, exe: &Path) {
     let status = Command::new("cc")
+        .arg(format!(
+            "-DEXPECT_SUBTITLES={}",
+            u8::from(cfg!(feature = "subtitles"))
+        ))
         .arg(format!("-DEXPECT_HLS={}", u8::from(cfg!(feature = "hls"))))
         .arg(format!(
             "-DEXPECT_AUDIO={}",
@@ -265,4 +269,12 @@ fn compare_hls(mut bytes: &[u8]) {
         }
     }
     assert!(bytes.is_empty());
+}
+
+#[test]
+fn c_subtitles() {
+    let exe = program("subtitles");
+    compile(&["tests/subtitles_smoke.c"], &archive(), &exe);
+    assert!(Command::new(&exe).status().unwrap().success());
+    fs::remove_file(exe).unwrap();
 }

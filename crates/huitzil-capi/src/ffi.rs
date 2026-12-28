@@ -3,6 +3,10 @@
 //! ownership and threading guarantees in include/huitzil.h.
 #[cfg(feature = "audio")]
 pub use crate::audio::Audio;
+#[cfg(feature = "subtitles")]
+use crate::subtitles;
+#[cfg(feature = "subtitles")]
+pub use crate::subtitles::Subtitles;
 pub use crate::{Handle, types::*};
 use std::ffi::c_char;
 mod constants;
@@ -68,4 +72,16 @@ declarations! {
     audio::huitzil_audio_reset(h: *mut Audio) -> i32;
     #[cfg(feature="audio")]
     audio::huitzil_audio_destroy(h: *mut Audio) -> i32;
+    #[cfg(feature="subtitles")]
+    subtitles::huitzil_text_style_default(out: *mut TextStyle) -> i32;
+    #[cfg(feature="subtitles")]
+    subtitles::huitzil_subtitles_open(t: *const Track, r: *const TextRenderer, s: *const TextStyle, out: *mut *mut Subtitles) -> i32;
+    #[cfg(feature="subtitles")]
+    subtitles::huitzil_subtitles_push(h: *mut Subtitles, p: *const Packet) -> i32;
+    #[cfg(feature="subtitles")]
+    subtitles::huitzil_subtitles_draw(h: *mut Subtitles, time: i64, width: u32, height: u32, out: *mut Picture) -> i32;
+    #[cfg(feature="subtitles")]
+    subtitles::huitzil_subtitles_reset(h: *mut Subtitles) -> i32;
+    #[cfg(feature="subtitles")]
+    subtitles::huitzil_subtitles_destroy(h: *mut Subtitles) -> i32;
 }

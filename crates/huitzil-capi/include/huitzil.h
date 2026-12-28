@@ -332,10 +332,73 @@ typedef struct huitzil_audio_codec {
     uint64_t reserved[3];
 } huitzil_audio_codec;
 
+/* Subtitle drawing. Check the capability "subtitles". */
+typedef struct huitzil_subtitles huitzil_subtitles;
+enum { HUITZIL_RGBA=1, HUITZIL_MASK=2 };          /* kind of an image */
+enum { HUITZIL_IMAGE_FORCED=1 };                  /* flag of an image */
+enum { HUITZIL_TEXT_BOLD=1, HUITZIL_TEXT_BOX=2 }; /* flags of a text style */
+
+typedef struct huitzil_image {
+    uint32_t struct_size;
+    uint32_t kind;        /* RGBA: 4 bytes per pixel, premultiplied. MASK: 1 byte per pixel, how much of color covers it */
+    uint64_t id;          /* the same number means the same pixels, over all pictures of this handle. Place, color and flags can differ */
+    int32_t x, y;         /* on the canvas. Images can reach beyond it */
+    uint32_t width, height;
+    const uint8_t *pixels; /* rows from top to bottom without gaps */
+    uint64_t size;        /* in bytes */
+    uint8_t color[4];     /* R, G, B, A for a MASK, not premultiplied */
+    uint32_t flags;
+    uint64_t reserved[2];
+} huitzil_image;
+
+typedef struct huitzil_picture {
+    uint32_t struct_size;
+    uint32_t changed;       /* anything differs from the last huitzil_subtitles_draw */
+    uint32_t canvas_width, canvas_height;
+    double place[4];        /* left, top, width, height of the canvas on the screen, from the upper left corner of the film's picture */
+    const huitzil_image *images; /* from bottom to top, NULL without images */
+    uint64_t image_count;
+    int64_t next_change_us; /* INT64_MIN if unknown */
+    uint64_t reserved[3];
+} huitzil_picture;
+
+typedef struct huitzil_text_style {  /* lengths are parts of the picture's height, 0 to 1 */
+    uint32_t struct_size;
+    uint32_t flags;         /* HUITZIL_TEXT_BOLD, HUITZIL_TEXT_BOX: background instead of outline and shadow */
+    const char *font;       /* family name, UTF-8, copied */
+    float size, outline, shadow, margin;
+    uint8_t color[4], outline_color[4], background[4]; /* R, G, B, A, not premultiplied */
+    uint32_t reserved0;
+    uint64_t reserved[3];
+} huitzil_text_style;
+
+typedef struct huitzil_text_renderer {  /* the host's own renderer for ASS scripts */
+    uint32_t struct_size;
+    uint32_t flags;         /* 0 */
+    void *opaque;
+    /* Draw all lines of a complete ASS script (UTF-8, v4.00+, len bytes and a NUL) as they look at time zero, in a picture of this size.
+     * Set *images and *count. They live until the next callback and are copied. id is ignored. Returns HUITZIL_OK or an error. */
+    int32_t (*draw)(void *opaque, const char *script, uint64_t len, uint32_t width, uint32_t height, const huitzil_image **images, uint64_t *count);
+    void (*close)(void *opaque); /* optional, once for every successful huitzil_subtitles_open, at destroy */
+    uint64_t reserved[3];
+} huitzil_text_renderer;
+
+int32_t huitzil_text_style_default(huitzil_text_style *);   /* fills in TextStyle::default(); font points to a static string */
+/* Only codec, tb_num, tb_den and extradata count. SRT, WebVTT and plain ASS need a renderer.
+ * PGS, DVB and DVD need none. The renderer and style are copied. NULL style selects the defaults. */
+int32_t huitzil_subtitles_open(const huitzil_track *, const huitzil_text_renderer *, const huitzil_text_style *, huitzil_subtitles **);
+/* Copies the packet and BlockAdditional entries. On HUITZIL_E_LIMIT try the same packet again later. */
+int32_t huitzil_subtitles_push(huitzil_subtitles *, const huitzil_packet *);
+/* Draw at increasing times for the given screen size of the film. Reset after a seek.
+ * All images live until the next call on this handle. On error show nothing. */
+int32_t huitzil_subtitles_draw(huitzil_subtitles *, int64_t time_us, uint32_t width, uint32_t height, huitzil_picture *);
+int32_t huitzil_subtitles_reset(huitzil_subtitles *);
+int32_t huitzil_subtitles_destroy(huitzil_subtitles *);
+
 /* Major in high 16 bits. Capabilities are NUL-terminated format names
  * (mkv, mp4, ts, flac, ogg, wav, avi, rawaudio, srt, webvtt, ass, sup, hls) or
  * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance",
- * "hls_set_seek_tolerance", "audio" or "earlier_subtitles". */
+ * "hls_set_seek_tolerance", "audio", "subtitles" or "earlier_subtitles". */
 uint32_t huitzil_abi_version(void);
 int32_t huitzil_has_capability(const char *name);
 /* kind 0 = header, 1 = packet. needed includes each NUL. Short buffers are unchanged. */
