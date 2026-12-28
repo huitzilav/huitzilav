@@ -72,7 +72,8 @@ enum { HUITZIL_CODEC_UNKNOWN=0,
        HUITZIL_CODEC_GIF=40,
        HUITZIL_CODEC_TIFF=41,
        HUITZIL_CODEC_TTF=42,
-       HUITZIL_CODEC_OTF=43
+       HUITZIL_CODEC_OTF=43,
+       HUITZIL_CODEC_CEA608=44 /* a QuickTime sample: cdat and cdt2 boxes with byte pairs */
 };
 enum { HUITZIL_PROFILE_UNKNOWN=0,
        HUITZIL_PROFILE_DTSCORE=1,
@@ -396,8 +397,9 @@ int32_t huitzil_subtitles_draw(huitzil_subtitles *, int64_t time_us, uint32_t wi
 int32_t huitzil_subtitles_reset(huitzil_subtitles *);
 int32_t huitzil_subtitles_destroy(huitzil_subtitles *);
 
-/* Closed captions (CEA-608) lie inside H.264, HEVC and MPEG-2 video, and no track lists them. ABI 1.15, check the
- * capability "captions". Sets the bits of the channels that this packet of a video track has commands for, or 0.
+/* Closed captions (CEA-608) lie inside H.264, HEVC and MPEG-2 video, where no track lists them, or rarely in an MP4
+ * track with HUITZIL_CODEC_CEA608. Take that track instead of the video track then. ABI 1.15, check the
+ * capability "captions". Sets the bits of the channels that this packet has commands for, or 0.
  * Cheap enough for every packet: a channel can first appear late in a film. Of the track codec and bitstream count. */
 int32_t huitzil_caption_channels(const huitzil_track *, const huitzil_packet *, uint32_t *channels);
 /* Draws one channel. Needs a renderer. Then use the calls for subtitles above, and push every packet of the video track

@@ -318,6 +318,9 @@ pub enum CodecId {
     Tiff,
     Ttf,
     Otf,
+    /// Closed captions in a track of their own. A packet is a QuickTime sample: boxes with byte pairs, `cdat` for the
+    /// first field and `cdt2` for the second.
+    Cea608,
 }
 
 /// NAL unit framing format for H.264/HEVC streams.

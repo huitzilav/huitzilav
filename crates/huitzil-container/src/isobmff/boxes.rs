@@ -588,7 +588,7 @@ pub fn parse_hdlr(payload: &[u8]) -> Option<TrackKind> {
     Some(match &handler_type {
         b"vide" => TrackKind::Video,
         b"soun" => TrackKind::Audio,
-        b"subt" | b"sbtl" | b"text" => TrackKind::Subtitle,
+        b"subt" | b"sbtl" | b"text" | b"clcp" => TrackKind::Subtitle,
         _ => TrackKind::Other,
     })
 }
@@ -688,6 +688,7 @@ fn parse_sample_entry(fourcc: FourCc, data: &[u8]) -> Option<CodecConfig> {
         b"Opus" => CodecId::Opus,
         b"fLaC" => CodecId::Flac,
         b"alac" => CodecId::Alac,
+        b"c608" => CodecId::Cea608, // MP4-D51
         b"lpcm" => lpcm(data).unwrap_or(CodecId::Unknown(fourcc)),
         b"sowt" | b"twos" => match *data.get(18..20)? {
             [0, bits @ (16 | 24 | 32)] => CodecId::Pcm {

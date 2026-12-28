@@ -8,6 +8,11 @@ pub(super) fn pairs(
     framing: Option<NalFormat>,
     mut data: &[u8],
 ) -> impl Iterator<Item = (u8, [u8; 2])> {
+    let own = if codec == CodecId::Cea608 {
+        std::mem::take(&mut data)
+    } else {
+        &[]
+    };
     from_fn(move || {
         if codec != CodecId::Mpeg2Video
             && let Some(NalFormat::LengthPrefixed(n)) = framing
@@ -36,6 +41,24 @@ pub(super) fn pairs(
         }
     })
     .flat_map(move |payload| messages(payload, codec == CodecId::Mpeg2Video))
+    .chain(quicktime(own))
+}
+
+/// CC-D15. The boxes of a sample.
+fn quicktime(mut data: &[u8]) -> impl Iterator<Item = (u8, [u8; 2])> {
+    from_fn(move || {
+        let (size, rest) = data.split_first_chunk()?;
+        let (kind, rest) = rest.split_first_chunk::<4>()?;
+        let (body, rest) =
+            rest.split_at_checked((u32::from_be_bytes(*size) as usize).checked_sub(8)?)?;
+        data = rest;
+        Some(match kind {
+            b"cdat" => (0, body),
+            b"cdt2" => (1, body),
+            _ => (0, &[][..]),
+        })
+    })
+    .flat_map(|(field, body)| body.as_chunks().0.iter().map(move |&pair| (field, pair)))
 }
 
 /// Looks at every third byte as long as they are neither 0 nor 1.

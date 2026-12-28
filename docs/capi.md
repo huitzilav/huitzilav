@@ -319,11 +319,14 @@ ABI 1.15 (65551) adds the capability `captions`, which comes with the feature `s
 | Call | What it does |
 |---|---|
 | `huitzil_caption_channels(track, packet, channels)` | Sets the bits `HUITZIL_CC1` to `HUITZIL_CC4` for the channels this video packet has commands for, or 0 |
-| `huitzil_captions_open(track, channel, renderer, style, out)` | Opens one channel of a video track. It needs a [renderer](#text-renderer) |
+| `huitzil_captions_open(track, channel, renderer, style, out)` | Opens one channel. It needs a [renderer](#text-renderer) |
 | `huitzil_subtitles_end(h)` | Says that no more packets come |
 
 Ask every video packet for its channels and collect the bits. The call reads the packet in place and costs next to nothing. A channel can first
 appear late in a film. CC1 is usually English and CC3 Spanish. An HLS playlist can name them (`INSTREAM-ID`), and the language is known only there.
+
+Some MP4 files have the captions in a track of their own too, a subtitle track with `HUITZIL_CODEC_CEA608`. The same calls work with
+that track and its packets, and it is less work than looking through the video.
 
 Of the track, `codec`, `tb_num`, `tb_den` and `bitstream` count. Another codec gives `HUITZIL_E_UNSUPPORTED`. Push every packet of
 the video track in the order they come, with `dts` too, and not only those with captions. Only the few caption bytes are copied. A missing

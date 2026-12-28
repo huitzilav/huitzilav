@@ -223,7 +223,8 @@ fn play(
         if track.kind == ffi::HUITZIL_SUBTITLE {
             indices.push(i);
             subtitles::huitzil_subtitles_open(&track, &renderer, ptr::null(), &mut sub);
-        } else if track.kind == ffi::HUITZIL_VIDEO {
+        }
+        if track.kind == ffi::HUITZIL_VIDEO || track.codec == ffi::HUITZIL_CODEC_CEA608 {
             let channel = 1 << (format.track_count % 4);
             subtitles::huitzil_captions_open(&track, channel, &renderer, ptr::null(), &mut sub);
         }

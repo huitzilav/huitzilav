@@ -352,4 +352,5 @@ text=$FUZZ_DIR/subtitle_text/seeds
 { printf '\x82'; line 2 'line:10%,center position:20%,line-left size:50% align:left' '<v A><c.red.bg_blue>One</c> &amp; <ruby>two<rt>2</rt></ruby>'; line 33 'line:-2' '<00:01.000>&#65;'; } > "$text/vtt"
 { printf '\x23'; line 2 '' '0,0,Default,,0,0,0,,{\b1}One\Ntwo{\p1}m 0 0{\p0}\hthree'; } > "$text/ass"
 printf '\x02\x00\x06\x14\x29Hi\x14\x28' > "$FUZZ_DIR/captions/seeds/paint"
+printf '\xff\x10\x08\x14\x29Hi\x00\x00Yo' > "$FUZZ_DIR/captions/seeds/quicktime"
 rm -r "$work"

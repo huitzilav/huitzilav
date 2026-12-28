@@ -35,6 +35,7 @@ fn captioned(t: Track) -> Result<huitzil_core::Track, Status> {
         ffi::HUITZIL_CODEC_H264 => CodecId::H264,
         ffi::HUITZIL_CODEC_HEVC => CodecId::Hevc,
         ffi::HUITZIL_CODEC_MPEG2VIDEO => CodecId::Mpeg2Video,
+        ffi::HUITZIL_CODEC_CEA608 => CodecId::Cea608,
         _ => return Err(Status::Unsupported),
     };
     let nal_format = match t.bitstream {
@@ -43,19 +44,18 @@ fn captioned(t: Track) -> Result<huitzil_core::Track, Status> {
         ffi::HUITZIL_ANNEX_B => Some(NalFormat::AnnexB),
         _ => return Err(Status::Arg),
     };
-    Ok(track(t, TrackKind::Video, codec, &[], nal_format))
+    Ok(track(t, codec, &[], nal_format))
 }
 
 fn track(
     t: Track,
-    kind: TrackKind,
     codec: CodecId,
     extradata: &[u8],
     nal_format: Option<NalFormat>,
 ) -> huitzil_core::Track {
     huitzil_core::Track {
         id: 0,
-        kind,
+        kind: TrackKind::Subtitle, // nobody asks
         time_base: Rational::new(t.tb_num, t.tb_den),
         codec: CodecConfig {
             codec,
@@ -348,7 +348,7 @@ pub(super) extern "C" fn huitzil_subtitles_open(
         let t = input(t)?;
         let codec = subtitle_codec(t.codec).ok_or(Status::Unsupported)?;
         let extradata = bytes(t.extradata, t.extradata_size)?;
-        let track = track(t, TrackKind::Subtitle, codec, extradata, None);
+        let track = track(t, codec, extradata, None);
         open(r, s, out, |renderer, style| {
             Ok(match codec {
                 CodecId::SubRip | CodecId::Ass | CodecId::WebVtt => {
@@ -578,7 +578,7 @@ mod tests {
 
     #[test]
     fn every_subtitle_codec_comes_back() {
-        let ids: Vec<_> = (0..=43)
+        let ids: Vec<_> = (0..=44)
             .filter(|&n| {
                 subtitle_codec(n).is_some_and(|c| {
                     assert_eq!(codec(c), n);

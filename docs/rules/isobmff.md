@@ -57,6 +57,7 @@ Some sources name files that are not in this repository: `10_fragments.mp4`, `21
 | `MP4-D48` | TS 102 366 F.4 and F.6 | Take the channels of AC-3 and E-AC-3 from `dac3` or `dec3`, because many files write 2 into the sample entry whatever the sound has. For E-AC-3 count the first independent substream and the places that its dependent ones add. Keep the entry's number if the box is damaged. | dolby_box_channels |
 | `MP4-D49` | QTFF, Sound Sample Description Version 2, LPCM flag values | Read packed interleaved `lpcm` with one frame per packet and matching byte count. Accept unsigned 8-bit, signed 16/24/32-bit and float 32/64-bit in either byte order. Other forms stay unknown. | quicktime_lpcm |
 | `MP4-D50` | Black-box fixture (`ffprobe` on `tiny_h264_aac.mp4`, `skip_samples`) | Report how many samples of a sound packet the edit list puts before zero as `trim_start_samples`, for a packet wholly before zero its full duration. Count at the rate of the decoded sound, as MKV-D22 does: with a configuration that names SBR that is not the rate of the sample entry. The times stay as they are. The padding at the end is not reported yet. | sound_before_the_start_is_to_be_cut, sound_to_be_cut_counts_at_the_decoded_rate, sound_before_the_start_of_an_mp4_file |
+| `MP4-D51` | QTFF, Closed Captioning Media | A `clcp` track is a subtitle track, and `c608` is CEA-608. Samples go on as they are. `c708` stays unknown. | `films_in_picture_order` in `huitzil-subtitles` |
 
 ### MP4-D40 — Decoder configuration at open
 

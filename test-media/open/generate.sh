@@ -190,3 +190,6 @@ for file in captions.mkv captions.mp4 captions.ts captions-hevc.mkv captions-mpe
         -fflags +bitexact -flags +bitexact "${opts[@]}" -bf 2 -a53cc 1 "$file"
 done
 rm blank.m2v line21.m2v
+# CC1 again as a track of its own, the only way FFmpeg writes one.
+ffmpeg -nostdin -v error -y -fflags +bitexact -f lavfi -i 'movie=captions.ts[out+subcc]' -fflags +bitexact -i captions.mp4 \
+    -map 1:v -map 0:s -c copy -map_metadata -1 -fflags +bitexact captions.mov

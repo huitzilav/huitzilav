@@ -49,6 +49,7 @@ fn codec(id: CodecId) -> String {
         DvbTeletext => "dvb_teletext".into(),
         DvdSubtitle => "dvd_subtitle".into(),
         BinData => "bin_data".into(),
+        Cea608 => "eia_608".into(),
         MsMpeg4V3 => "msmpeg4".into(),
         Unknown(_) => "unknown".into(),
         _ => format!("{id:?}").to_ascii_lowercase(),

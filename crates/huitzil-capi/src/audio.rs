@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn every_sound_codec_comes_back() {
-        let sound: Vec<u32> = (0..=43)
+        let sound: Vec<u32> = (0..=44)
             .filter(|&n| {
                 let t = Track {
                     codec: n,

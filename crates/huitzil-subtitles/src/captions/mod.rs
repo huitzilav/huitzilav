@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Line 21 captions carried in video packets.
+//! Line 21 captions carried in video packets or in a QuickTime track of their own.
 use crate::{
     Error, Format, Image, Page, Subtitles, TextRenderer, TextStyle, Waiting, text::script,
 };
@@ -21,7 +21,8 @@ pub enum CaptionChannel {
     Cc4,
 }
 
-/// The caption channels that this video packet has commands for. Channels can repeat.
+/// The caption channels that this packet of a video or [`Cea608`](CodecId::Cea608) track has commands for. Channels can
+/// repeat.
 pub fn caption_channels(track: &Track, packet: &Packet) -> impl Iterator<Item = CaptionChannel> {
     use CaptionChannel::*;
     find::pairs(
@@ -48,7 +49,7 @@ fn odd(byte: u8) -> Option<u8> {
 }
 
 impl Subtitles {
-    /// For captions inside the video. `track` is the video track, and `push` takes its packets.
+    /// For captions inside the video, or in a [`Cea608`](CodecId::Cea608) track. `push` takes the packets of `track`.
     pub fn captions(
         track: &Track,
         channel: CaptionChannel,
@@ -57,7 +58,10 @@ impl Subtitles {
     ) -> Result<Self, Error> {
         use CaptionChannel::*;
         let codec = track.codec.codec;
-        if !matches!(codec, CodecId::H264 | CodecId::Hevc | CodecId::Mpeg2Video) {
+        if !matches!(
+            codec,
+            CodecId::H264 | CodecId::Hevc | CodecId::Mpeg2Video | CodecId::Cea608
+        ) {
             return Err(Error::Unsupported);
         }
         Self::with(
@@ -98,31 +102,63 @@ struct Captions {
     images: Vec<Image>,
 }
 
+/// As many pairs of one packet count.
+const MOST: usize = 4096;
+
+/// CC-D15. How long a pair of a QuickTime sample lasts, in microseconds: one picture of the film. A sample can be longer
+/// than its pairs, and then the rate of American television counts.
+fn step(sample: i64, pairs: usize) -> i64 {
+    let step = sample / (pairs as i64).max(1);
+    if (1..=1_000_000 / 23).contains(&step) {
+        step
+    } else {
+        33_367
+    }
+}
+
 impl Format for Captions {
     fn keep(
         &self,
         packet: &Packet,
         pts: Option<i64>,
-        _: Option<i64>,
-    ) -> Result<Option<Waiting>, Error> {
+        end: Option<i64>,
+    ) -> Result<Vec<Waiting>, Error> {
         // CC-D10: a second field may have no timestamp of its own.
         let Some(start) = pts.or(self.times.previous) else {
-            return Ok(None);
+            return Ok(vec![]);
         };
-        let data: Vec<_> = find::pairs(self.codec, self.framing, packet.data.as_slice())
-            .filter(|&(field, [a, b])| field == self.field && (a | b) & 127 != 0)
-            .take(4096)
-            .flat_map(|(_, pair)| pair)
-            .collect();
-        Ok((!data.is_empty()).then_some(Waiting {
+        let pairs = find::pairs(self.codec, self.framing, packet.data.as_slice());
+        let said = |[a, b]: &[u8; 2]| (a | b) & 127 != 0;
+        let waiting = |start, data| Waiting {
             start,
             end: None,
             data,
             side_data: vec![],
-        }))
+        };
+        if self.codec == CodecId::Cea608 {
+            let (second, first): (Vec<_>, Vec<_>) = pairs.take(MOST).partition(|p| p.0 == 1);
+            let length = end.map_or(0, |end| end.saturating_sub(start));
+            let step = step(length, first.len().max(second.len()));
+            let pairs = if self.field == 1 { second } else { first };
+            return Ok((0..)
+                .zip(pairs)
+                .filter(|(_, (_, pair))| said(pair))
+                .map(|(i, (_, pair))| waiting(start.saturating_add(i * step), pair.to_vec()))
+                .collect());
+        }
+        let data: Vec<_> = pairs
+            .filter(|(field, pair)| *field == self.field && said(pair))
+            .take(MOST)
+            .flat_map(|(_, pair)| pair)
+            .collect();
+        Ok(if data.is_empty() {
+            vec![]
+        } else {
+            vec![waiting(start, data)]
+        })
     }
 
-    fn accepted(&mut self, pts: Option<i64>, dts: Option<i64>) {
+    fn accepted(&mut self, pts: Option<i64>, dts: Option<i64>, end: Option<i64>) {
         let t = &mut self.times;
         t.previous = pts.or(t.previous);
         if pts > t.latest {
@@ -132,6 +168,10 @@ impl Format for Captions {
             t.latest = pts;
         }
         t.complete = t.complete.max(dts);
+        if self.codec == CodecId::Cea608 {
+            // In a track of its own the next sample begins where this one ends.
+            t.complete = t.complete.max(end.map(|end| end - 1));
+        }
     }
 
     fn complete(&self, time: i64) -> bool {

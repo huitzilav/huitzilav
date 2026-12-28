@@ -17,6 +17,7 @@ The sidecars have no reported container duration. Their last cue ends at 2.1 s.
 | captions-hevc.mkv | CEA-608 CC1 and CC3, B-frames | hevc | 5848 | 4.000000 | 2cd73b9a013c02c461cca23eb4fa3e7d2f4fd21cdc79080c5242fe04e1302d0b |
 | captions-mpeg2.ts | CEA-608 CC1 and CC3, B-frames | mpeg2video | 34780 | 4.000000 | 32039ee9f8a9b9e2166fea62a1e75c686b5ec6effc78066add9731e922edb7fd |
 | captions.mkv | CEA-608 CC1 and CC3, B-frames | h264 | 3862 | 4.000000 | b886e2f443a2b50e8196fb1a4fec6739c3a5632d88a8d8f1c8b25d2906b50852 |
+| captions.mov | CEA-608 CC1 in a track of its own | h264 + eia_608 | 5414 | 4.000000 | a2a31386354d476cdd437f0ce0b7b361b8df9d920cf151732a23395c5726d62d |
 | captions.mp4 | CEA-608 CC1 and CC3, B-frames | h264 | 4478 | 4.000000 | f6faa7e4c646b31fd805c7193ed0ee05d8704bcc83bd980ab98d20245a0c88ac |
 | captions.ts | CEA-608 CC1 and CC3, B-frames | h264 | 33840 | 4.000000 | 6269f434545c0206d697849ce0f611fee6679dcbb5e56d93f643d6c0e7b6ecba |
 | visual.avi | AVI idx1 | mpeg4, mp3 | 75926 | 2.100000 | e73af2656ab9a6eb1d3581102012a9140ba373bf2248270f922c75562916724b |

@@ -248,6 +248,13 @@ static void captions(void) {
     assert(huitzil_caption_channels(&t,&p,&found)==0 && found==HUITZIL_CC4);
     p=picture(buf,0,0,'H','i');
     assert(huitzil_caption_channels(&t,&p,&found)==0 && found==0);
+    huitzil_track own=track(HUITZIL_CODEC_CEA608);
+    uint8_t sample[]={0,0,0,10,'c','d','t','2',odd(0x15),odd(0x29)};
+    p=(huitzil_packet){.struct_size=sizeof p,.data=sample,.size=sizeof sample};
+    assert(huitzil_caption_channels(&own,&p,&found)==0 && found==HUITZIL_CC3);
+    assert(huitzil_captions_open(&own,HUITZIL_CC3,&r,NULL,&h)==0 && huitzil_subtitles_destroy(h)==0 && calls==100);
+    assert(huitzil_subtitles_open(&own,&r,NULL,&h)==HUITZIL_E_UNSUPPORTED);
+    calls=0;
     p=picture(buf,1,1,0x15,0x29);
     avc.bitstream=HUITZIL_LENGTH_PREFIXED_4;
     assert(huitzil_caption_channels(&avc,&p,&found)==0 && found==HUITZIL_CC3);

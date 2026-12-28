@@ -126,6 +126,7 @@ pub const HUITZIL_CODEC_GIF: u32 = 40;
 pub const HUITZIL_CODEC_TIFF: u32 = 41;
 pub const HUITZIL_CODEC_TTF: u32 = 42;
 pub const HUITZIL_CODEC_OTF: u32 = 43;
+pub const HUITZIL_CODEC_CEA608: u32 = 44;
 
 pub const HUITZIL_PROFILE_UNKNOWN: u32 = 0;
 pub const HUITZIL_PROFILE_DTSCORE: u32 = 1;

@@ -64,7 +64,11 @@ fuzz_target!(|input: &[u8]| {
         kind: TrackKind::Video,
         time_base: Rational::new(1, 1000),
         codec: CodecConfig {
-            codec: [CodecId::H264, CodecId::Hevc, CodecId::Mpeg2Video][usize::from(format % 3)],
+            codec: if format == 255 {
+                CodecId::Cea608
+            } else {
+                [CodecId::H264, CodecId::Hevc, CodecId::Mpeg2Video][usize::from(format % 3)]
+            },
             extradata: vec![],
             audio: None,
             video: None,
@@ -122,7 +126,7 @@ fuzz_target!(|input: &[u8]| {
             track_id: 1,
             pts: (flags & 8 == 0).then_some(time + i64::from(flags >> 4 & 3) * 20),
             dts: (format & 128 == 0).then_some(time),
-            duration: 0,
+            duration: i64::from(flags >> 1) * 8,
             keyframe: true,
             pos: 0,
             data: PacketBuf::Vec(payload),
@@ -148,15 +152,19 @@ fuzz_target!(|input: &[u8]| {
 
 // Give the screen decoder a chance without having to discover all the headers.
 fn wrap(t: &Track, flags: u8, data: &[u8]) -> Vec<u8> {
+    let odd = |&b: &u8| if b.count_ones() % 2 == 0 { b ^ 128 } else { b };
+    if t.codec.codec == CodecId::Cea608 {
+        let mut sample = (data.len() as u32 + 8).to_be_bytes().to_vec();
+        sample.extend(if flags & 2 == 0 { b"cdat" } else { b"cdt2" });
+        sample.extend(data.iter().map(odd));
+        return sample;
+    }
     let n = (data.len() / 2).min(31);
     let mut body = b"GA94\x03".to_vec();
     body.extend([0xc0 | n as u8, 255]);
     for pair in data.chunks_exact(2).take(n) {
         body.push(0xfc | (flags >> 1 & 1));
-        body.extend(
-            pair.iter()
-                .map(|&b| if b.count_ones() % 2 == 0 { b ^ 128 } else { b }),
-        );
+        body.extend(pair.iter().map(odd));
     }
     body.push(255);
     let mut prefix = vec![0, 0, 1];

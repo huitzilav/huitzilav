@@ -611,3 +611,67 @@ fn start_codes() {
         }
     }
 }
+
+/// CC-D15. Pairs follow each other picture by picture, empty ones too, and need no later packet if the length is known.
+#[test]
+fn quicktime_samples() {
+    let sample = |boxes: &[(&[u8; 4], &[[u8; 2]])]| {
+        let mut data = vec![];
+        for (kind, pairs) in boxes {
+            data.extend((8 + 2 * pairs.len() as u32).to_be_bytes());
+            data.extend(*kind);
+            data.extend(pairs.as_flattened().iter().map(|&b| parity(b)));
+        }
+        data
+    };
+    let track = track(CodecId::Cea608, None);
+    let first = [[20, 41], *b"Hi", [0, 0], *b"Yo"];
+    let data = sample(&[
+        (b"cdat", &first),
+        (b"free", &[[20, 41]]),
+        (b"cdt2", &[[21, 41], *b"Si"]),
+    ]);
+    // The length, and when the second and the fourth pair of the first field come.
+    for (duration, hi, yo) in [
+        (160_000, 40_000, 120_000),
+        (5_000_000, 33_367, 100_101),
+        (0, 33_367, 100_101),
+    ] {
+        for (channel, times, words) in [(Cc1, &[hi, yo][..], "HiYo"), (Cc3, &[hi], "Si")] {
+            let log = Log::default();
+            let mut sub = Subtitles::captions(
+                &track,
+                channel,
+                Box::new(Recorder(log.clone())),
+                TextStyle::default(),
+            )
+            .unwrap();
+            let mut p = packet(data.clone());
+            p.duration = duration;
+            assert_eq!(caption_channels(&track, &p).collect::<Vec<_>>(), [Cc1, Cc3]);
+            sub.push(&p).unwrap();
+            if duration == 0 {
+                assert_eq!(sub.next_change(), None);
+                sub.end();
+            }
+            assert_eq!(sub.next_change(), Some(0));
+            for &time in times {
+                assert!(!sub.draw(time - 1, (100, 100)).unwrap().changed);
+                assert_eq!(sub.next_change(), Some(time));
+                assert!(sub.draw(time, (100, 100)).unwrap().changed);
+            }
+            assert!(log.lock().unwrap().last().unwrap().contains(words));
+            // They go after 16 seconds, but the next sample can come before that.
+            assert_eq!(sub.next_change().is_some(), duration == 0);
+        }
+    }
+    for cut in 0..data.len() {
+        let p = packet(data[..cut].to_vec());
+        assert!(
+            caption_channels(&track, &p).count() < 2,
+            "a box that was cut off"
+        );
+    }
+    let zero = packet(vec![0, 0, 0, 0, b'c', b'd', b'a', b't', 148, 41]);
+    assert_eq!(caption_channels(&track, &zero).count(), 0);
+}

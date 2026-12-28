@@ -59,6 +59,22 @@ fn both_fields() {
 }
 
 #[test]
+fn a_track_of_its_own() {
+    if cros_codecs::libva::Display::open().is_none() {
+        return;
+    }
+    let json = play(
+        "../test-media/open/captions.mov",
+        &["--fast", "--subtitle", "2"],
+        0,
+    );
+    assert!(
+        json.contains(r#""subtitle_codec":"Cea608""#) && json.contains(r#""subtitles_shown":4,"#),
+        "{json}"
+    );
+}
+
+#[test]
 fn cycle_and_seek() {
     if cros_codecs::libva::Display::open().is_none() {
         return;

@@ -46,6 +46,7 @@ pub(super) fn codec(id: CodecId) -> u32 {
         CodecId::Tiff => 41,
         CodecId::Ttf => 42,
         CodecId::Otf => 43,
+        CodecId::Cea608 => 44,
     }
 }
 /// The other way round, as far as sound goes. `None` for a number that is no sound codec.

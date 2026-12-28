@@ -81,7 +81,7 @@ Off by default. [http3.md](http3.md#open) has its own list. The most important p
 
 ## Drawing subtitles
 
-- **Closed captions** are drawn from CEA-608 inside H.264, HEVC and MPEG-2 video. CEA-708, caption tracks of their own in MP4, captions on DVDs, in AV1 and in VC-1, and the older
+- **Closed captions** are drawn from CEA-608 inside H.264, HEVC and MPEG-2 video, and from MP4 tracks with them. CEA-708, captions on DVDs, in AV1 and in VC-1, and the older
   form SCTE 20 are missing. After a skip, a caption that began before the new place is missing until the next one. Roll-up captions jump by a row instead of sliding.
 - **After a skip,** a subtitle that began before the place where reading resumes appears only in MKV files whose index lists the subtitles, as mkvmerge and FFmpeg write it. In
   other files it is missing until the next one. On a distant server the first skip may read only a part of a long index, which can miss a text that has been there for minutes.

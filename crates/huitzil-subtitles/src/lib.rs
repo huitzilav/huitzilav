@@ -168,22 +168,22 @@ struct Page {
 
 /// One subtitle format. All times are in microseconds.
 trait Format: Send {
-    /// Keep only what the format will read when the picture is due.
+    /// Keep only what the format will read when the picture is due, in order.
     fn keep(
         &self,
         packet: &Packet,
         pts: Option<i64>,
         end: Option<i64>,
-    ) -> Result<Option<Waiting>, Error> {
-        Ok(Some(Waiting {
+    ) -> Result<Vec<Waiting>, Error> {
+        Ok(vec![Waiting {
             start: pts.ok_or(Error::Damaged)?,
             end,
             data: packet.data.as_slice().to_vec(),
             side_data: packet.side_data.clone(),
-        }))
+        }])
     }
     /// Even pictures without captions tell us how far ahead we may draw.
-    fn accepted(&mut self, _pts: Option<i64>, _dts: Option<i64>) {}
+    fn accepted(&mut self, _pts: Option<i64>, _dts: Option<i64>, _end: Option<i64>) {}
     fn complete(&self, _time: i64) -> bool {
         true
     }
@@ -286,20 +286,20 @@ impl Subtitles {
             .pts
             .filter(|_| packet.duration > 0)
             .map(|t| self.time(t.saturating_add(packet.duration)));
-        let Some(waiting) = self.format.keep(packet, pts, end)? else {
-            self.format.accepted(pts, dts);
-            return Ok(());
-        };
-        let bytes = self.bytes + waiting.bytes();
-        if self.waiting.len() == MAX_WAITING_PACKETS
-            || bytes > MAX_WAITING_BYTES && !self.waiting.is_empty()
+        let new = self.format.keep(packet, pts, end)?;
+        let bytes = self.bytes + new.iter().map(Waiting::bytes).sum::<usize>();
+        if !self.waiting.is_empty()
+            && !new.is_empty()
+            && (self.waiting.len() + new.len() > MAX_WAITING_PACKETS || bytes > MAX_WAITING_BYTES)
         {
             return Err(Error::Full);
         }
-        self.format.accepted(pts, dts);
+        self.format.accepted(pts, dts, end);
         self.bytes = bytes;
-        let at = self.waiting.partition_point(|w| w.start <= waiting.start);
-        self.waiting.insert(at, waiting);
+        for waiting in new {
+            let at = self.waiting.partition_point(|w| w.start <= waiting.start);
+            self.waiting.insert(at, waiting);
+        }
         Ok(())
     }
 
@@ -354,7 +354,7 @@ impl Subtitles {
     /// The film has no more packets. Only captions inside the video need this: [`next_change`](Self::next_change) names
     /// a caption once no picture before it can come any more, which nothing else tells about the last ones.
     pub fn end(&mut self) {
-        self.format.accepted(None, Some(i64::MAX));
+        self.format.accepted(None, Some(i64::MAX), None);
     }
 
     /// Forget all packets, for example after a seek. Nothing is shown until new ones arrive.

@@ -501,7 +501,8 @@ pub(crate) fn codec_to_kind(codec: CodecId) -> TrackKind {
         | CodecId::SubRip
         | CodecId::Ass
         | CodecId::WebVtt
-        | CodecId::DvdSubtitle => TrackKind::Subtitle,
+        | CodecId::DvdSubtitle
+        | CodecId::Cea608 => TrackKind::Subtitle,
         CodecId::BinData
         | CodecId::Unknown(_)
         | CodecId::Png

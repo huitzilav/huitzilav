@@ -113,7 +113,7 @@ pub fn tracks(tracks: &[Track]) -> Vec<Track> {
             t.kind == TrackKind::Subtitle
                 && matches!(
                     t.codec.codec,
-                    SubRip | Ass | WebVtt | HdmvPgs | DvdSubtitle | DvbSubtitle
+                    SubRip | Ass | WebVtt | HdmvPgs | DvdSubtitle | DvbSubtitle | Cea608
                 )
         })
         .cloned()
@@ -121,7 +121,8 @@ pub fn tracks(tracks: &[Track]) -> Vec<Track> {
 }
 
 fn open(track: &Track, channel: Option<CaptionChannel>) -> std::result::Result<Subtitles, Error> {
-    if let Some(c) = channel {
+    let own = (track.codec.codec == CodecId::Cea608).then_some(Cc1);
+    if let Some(c) = channel.or(own) {
         return Subtitles::captions(track, c, Box::new(Letters::new()?), TextStyle::default());
     }
     match track.codec.codec {

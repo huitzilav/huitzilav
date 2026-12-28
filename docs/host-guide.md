@@ -45,6 +45,7 @@ For the chosen channel use `Subtitles::captions(&track, channel, renderer, style
 Push every video packet in decode order, even pictures without captions. Only caption pairs are kept.
 Use `next_change()` to draw ahead safely across B-frames. It can return `None` until another packet arrives.
 After the last packet call `end()`, so that `next_change()` names the last captions too. Call `reset()` after seeking.
+Some MP4 files have a track of their own for them, with `CodecId::Cea608`. The same calls take that track and its packets.
 The [C interface](capi.md#closed-captions) has the same calls.
 
 **Which network reader?**

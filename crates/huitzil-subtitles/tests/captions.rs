@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CC-D14. Compare all changes to a synthetic film's 25 Hz picture clock.
 use huitzil_container::any::AnyDemuxer;
-use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits};
+use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, TrackKind};
 use huitzil_subtitles::{
     CaptionChannel::*, Error, Image, Pixels, Subtitles, TextRenderer, TextStyle, caption_channels,
 };
@@ -61,13 +61,18 @@ fn films_in_picture_order() {
         "captions.ts",
         "captions-hevc.mkv",
         "captions-mpeg2.ts",
+        "captions.mov",
     ] {
-        for channel in [Cc1, Cc3] {
-            let format = file.rsplit_once('.').unwrap().1;
+        // A track of its own with CC1 only.
+        let own = file == "captions.mov";
+        let there: &[_] = if own { &[Cc1] } else { &[Cc1, Cc3] };
+        for &channel in there {
+            let format = file.rsplit_once('.').unwrap().1.replace("mov", "mp4");
             let bytes = std::fs::read(format!("../../test-media/open/{file}")).unwrap();
             let mut film =
-                AnyDemuxer::open(format, Film(bytes), HeapAllocator, Limits::default()).unwrap();
-            let track = film.tracks()[0].clone();
+                AnyDemuxer::open(&format, Film(bytes), HeapAllocator, Limits::default()).unwrap();
+            let track = film.tracks()[usize::from(own)].clone();
+            assert_eq!(track.kind == TrackKind::Subtitle, own);
             let reader = Reader::default();
             let mut sub = Subtitles::captions(
                 &track,
@@ -78,8 +83,11 @@ fn films_in_picture_order() {
             .unwrap();
             let mut channels = BTreeSet::new();
             let mut changes = vec![];
-            let mut first = None;
+            let mut first = own.then_some(0);
             while let Some(packet) = film.read_packet().unwrap() {
+                if packet.track_id != track.id {
+                    continue;
+                }
                 if let Some(pts) = packet.pts {
                     first.get_or_insert(
                         pts * 1_000_000 * i64::from(track.time_base.num)
@@ -100,21 +108,35 @@ fn films_in_picture_order() {
                     }
                 }
             }
-            assert_eq!(channels, BTreeSet::from([Cc1, Cc3]), "{file}");
-            let expected = if channel == Cc1 {
+            assert_eq!(channels, there.iter().copied().collect(), "{file}");
+            let expected = if own {
+                // The film has five pairs in one picture. In a track each one has a picture of its own.
+                let pair = 1001.0 / 1200.0;
                 vec![
-                    (13, "Blue sky/Café sun"),
-                    (37, "Up"),
-                    (63, "Up/Go"),
-                    (88, ""),
+                    (13.0, "Blue sky/Café sun"),
+                    (37.0, ""),
+                    (37.0 + 4.0 * pair, "Up"),
+                    (63.0, "Up"),
+                    (63.0 + 2.0 * pair, "Up/Go"),
+                    (88.0, ""),
+                ]
+            } else if channel == Cc1 {
+                vec![
+                    (13.0, "Blue sky/Café sun"),
+                    (37.0, "Up"),
+                    (63.0, "Up/Go"),
+                    (88.0, ""),
                 ]
             } else {
-                vec![(10, "Gold"), (31, "")]
+                vec![(10.0, "Gold"), (31.0, "")]
             };
             assert_eq!(changes.len(), expected.len(), "{file} {changes:?}");
             for ((time, text), (frame, words)) in changes.into_iter().zip(expected) {
                 assert_eq!(text, words, "{file}");
-                assert!(time.abs_diff(frame * 40_000) <= 1, "{file} {time} {frame}");
+                assert!(
+                    (time as f64 - frame * 40_000.0).abs() <= 2.0,
+                    "{file} {time} {frame}"
+                );
             }
         }
     }

@@ -86,7 +86,7 @@ from [`ass-rs`](https://github.com/Zorro92/ass-rs) and the fonts of the system.
 CEA-608 closed captions lie inside the video itself, so a file doesn't list them. Use `--subtitle cc1`
 to `cc4`, for example `huitzil-player --subtitle cc1 ../test-media/open/captions.mkv`. When a channel
 first appears in an HLS stream whose playlist has a name for it, the player prints the name and the
-language.
+language. A caption track of its own in an MP4 file has an ID like other subtitles, and shows CC1.
 
 After a skip, and when you switch subtitles on, a line that is already on the screen appears
 too if the MKV file lists it in its index. Captions are missing until the next one comes.
