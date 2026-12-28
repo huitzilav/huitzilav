@@ -214,3 +214,10 @@ path = "fuzz_targets/subtitle_images.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "subtitle_text"
+path = "fuzz_targets/subtitle_text.rs"
+test = false
+doc = false
+bench = false

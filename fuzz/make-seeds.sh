@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 container=$repo/crates/huitzil-container/tests/fixtures
 hls=$repo/crates/huitzil-hls/tests/fixtures
 
-for t in audio audio_alac audio_mp3 audio_opus audio_vorbis mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup subtitle_images; do
+for t in audio audio_alac audio_mp3 audio_opus audio_vorbis mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup subtitle_images subtitle_text; do
     mkdir -p "$FUZZ_DIR/$t/seeds" "$FUZZ_DIR/$t/corpus" "$FUZZ_DIR/$t/artifacts"
 done
 
@@ -338,4 +338,13 @@ done
 settings='size: 720x480\npalette: 000000, ff0000, 00ff00, 0000ff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ffffff\n'
 { printf '\x01%b%b' "\\x$(printf '%02x' "$(printf '%b' "$settings" | wc -c)")" "$settings"; packet 2 "$work/dvd"; packet 64 "$work/dvd"; } > "$images/dvd"
 { printf '\x02\x05\x00\x01\x00\x01\x10'; packet 0 "$work/dvb"; packet 64 "$work/dvb"; } > "$images/dvb"
+
+line() { # <flags> <settings> <text>
+    printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' "$1" ${#2} $((${#3} % 256)) $((${#3} / 256)))"
+    printf '%s%s' "$2" "$3"
+}
+text=$FUZZ_DIR/subtitle_text/seeds
+{ printf '\x00'; line 2 '' '{\an8}<b>One</b> <font color="#ff0">two</font>'; line 33 '' '<i>a < b {c} \d</i>'; } > "$text/srt"
+{ printf '\x82'; line 2 'line:10%,center position:20%,line-left size:50% align:left' '<v A><c.red.bg_blue>One</c> &amp; <ruby>two<rt>2</rt></ruby>'; line 33 'line:-2' '<00:01.000>&#65;'; } > "$text/vtt"
+{ printf '\x23'; line 2 '' '0,0,Default,,0,0,0,,{\b1}One\Ntwo{\p1}m 0 0{\p0}\hthree'; } > "$text/ass"
 rm -r "$work"
