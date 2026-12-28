@@ -144,6 +144,8 @@ pub struct VariantStream {
     pub audio: Option<String>,
     /// Optional `SUBTITLES` rendition group ID.
     pub subtitles: Option<String>,
+    /// HLS-D34: CLOSED-CAPTIONS group. NONE means no captions, as attributes lose quotes.
+    pub closed_captions: Option<String>,
 }
 
 /// An alternative rendition from `EXT-X-MEDIA`.
@@ -167,6 +169,8 @@ pub struct MediaRendition {
     pub uri: Option<String>,
     /// Optional `CHANNELS`.
     pub channels: Option<String>,
+    /// INSTREAM-ID of an embedded service, for example CC1 or SERVICE3.
+    pub instream_id: Option<String>,
 }
 
 /// Parsed HLS multivariant playlist.
@@ -503,6 +507,7 @@ pub fn parse_with_options(
                     video_range: attrs.get("VIDEO-RANGE").cloned(),
                     audio: attrs.get("AUDIO").cloned(),
                     subtitles: attrs.get("SUBTITLES").cloned(),
+                    closed_captions: attrs.get("CLOSED-CAPTIONS").cloned(),
                 });
             } else if let Some(attrs_str) = tag_rest.strip_prefix("-X-MEDIA:") {
                 is_multivariant = true;
@@ -538,6 +543,7 @@ pub fn parse_with_options(
                     forced: attrs.get("FORCED").is_some_and(|v| v == "YES"),
                     uri,
                     channels: attrs.get("CHANNELS").cloned(),
+                    instream_id: attrs.get("INSTREAM-ID").cloned(),
                 });
             } else if tag_rest.starts_with("-X-I-FRAME-STREAM-INF:")
                 || tag_rest.starts_with("-X-IMAGE-STREAM-INF:")
@@ -571,6 +577,7 @@ pub fn parse_with_options(
                     video_range: inf.video_range,
                     audio: inf.audio,
                     subtitles: inf.subtitles,
+                    closed_captions: inf.closed_captions,
                 });
             } else if let Some((duration_secs, title)) = pending_inf.take() {
                 if segments.len() >= limits.max_hls_segments {
@@ -695,6 +702,7 @@ struct PendingStreamInf {
     video_range: Option<String>,
     audio: Option<String>,
     subtitles: Option<String>,
+    closed_captions: Option<String>,
 }
 
 fn push_diag(diagnostics: &mut Vec<Diagnostic>, rule: &'static str, line_no: u64) {
@@ -900,6 +908,37 @@ fn parse_attr_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caption_groups() {
+        let data = br#"#EXTM3U
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="letters",NAME="One",INSTREAM-ID="CC1"
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="letters",NAME="Three",INSTREAM-ID="SERVICE3"
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="letters",NAME="Other"
+#EXT-X-STREAM-INF:BANDWIDTH=1,CLOSED-CAPTIONS="letters"
+a
+#EXT-X-STREAM-INF:BANDWIDTH=2,CLOSED-CAPTIONS=NONE
+b
+#EXT-X-STREAM-INF:BANDWIDTH=3
+c"#;
+        let Playlist::Multivariant(m) = parse(data, "master.m3u8").unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            m.variants
+                .iter()
+                .map(|v| v.closed_captions.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("letters"), Some("NONE"), None]
+        );
+        assert_eq!(
+            m.media
+                .iter()
+                .map(|r| r.instream_id.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("CC1"), Some("SERVICE3"), None]
+        );
+    }
 
     #[test]
     fn missing_extm3u_fails() {

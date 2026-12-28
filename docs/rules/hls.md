@@ -37,6 +37,7 @@ Every behaviour, recovery, or design choice in `huitzil-hls` is recorded here an
 | `HLS-D31` | Empty runs | Skip byte-free unmapped runs. See below. | growing.rs (empty_tail_seek_hint_and_return, empty_runs_and_short_data, empty_open_and_later_media) |
 | `HLS-D32` | Decoder configuration | Announce configuration on delivery. See below. | growing.rs (decoder_configuration_at_delivery, in_band_parameter_sets_are_not_announced) |
 | `HLS-D33` | ISO BMFF box size 0 & own choice | A reader can be done before its segment is, such as behind a box of size zero, which reaches to the end of its file. Leave out the rest of that segment, report it and open a new run at the next one, whose times go on as in HLS-D11. In an init section this leaves out every segment that uses it. | early_end.rs |
+| `HLS-D34` | RFC 8216 §§4.3.4.1–2 | Keep optional INSTREAM-ID and CLOSED-CAPTIONS so the host can name channels found in video. Attribute parsing removes quotes, so NONE always means no group. Missing or unfamiliar IDs do not prevent playback. | `caption_groups` |
 
 ### HLS-D30 — HDR metadata at open
 
