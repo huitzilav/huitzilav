@@ -21,6 +21,7 @@ const CUES_FRONT: &[u8] =
 const HDR_IN_PICTURE: &[u8] =
     include_bytes!("../../huitzil-container/tests/fixtures/mkv/hdr_in_picture.mkv");
 const SUB: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_subs_attach.mkv");
+const LINES: &[u8] = include_bytes!("../../../test-media/open/lines.mkv");
 
 #[derive(Default)]
 struct Control {
@@ -114,7 +115,7 @@ impl Session {
             FileConfig {
                 format,
                 start_us,
-                subtitle_track: Some(2),
+                subtitle_track: Some(if data == LINES { 1 } else { 2 }),
             },
         )
         .unwrap();
@@ -179,17 +180,39 @@ fn interrupt_each_read() {
 }
 #[test]
 fn interrupt_each_read_after_opening_in_the_middle() {
-    for data in [MKV, MULTI, TABLE] {
-        let s = Session::new(data, 900_000, 0, 0);
+    for (data, start) in [
+        (MKV, 900_000),
+        (MULTI, 900_000),
+        (TABLE, 900_000),
+        (LINES, 1_800_000),
+    ] {
+        let s = Session::new(data, start, 0, 0);
         s.open().unwrap();
         let first = s.1.calls.load(SeqCst) + 1;
         let packets = s.drain();
         for call in first..=s.1.calls.load(SeqCst) {
-            let s = Session::new(data, 900_000, call, INTERRUPTED);
+            let s = Session::new(data, start, call, INTERRUPTED);
             s.open().unwrap();
             assert_eq!(s.drain(), packets, "call {call}");
         }
     }
+}
+/// The second line is on the screen from 1 s to 2.1 s, the keyframe before 1.8 s comes after 1 s.
+#[test]
+fn a_subtitle_that_began_before_the_landing() {
+    let packets = |s: &Session| [s.read().unwrap(), s.read().unwrap()].map(|p| (p.0, p.1));
+    let s = Session::new(LINES, 1_800_000, 0, 0);
+    s.open().unwrap();
+    assert_eq!(packets(&s), [(0, 1001), (1, 1000)]);
+    assert_eq!(s.drain().iter().filter(|p| p.0 == 1).count(), 0);
+
+    let s = Session::new(LINES, 0, 0, 0);
+    s.open().unwrap();
+    let mut landed = 0;
+    // SAFETY: one reference, writable output.
+    let code = unsafe { ((*api()).seek)(s.0, 1_800_000, 0, &mut landed) };
+    assert_eq!((code, landed), (OK, 1_001_000));
+    assert_eq!(packets(&s), [(0, 1001), (1, 1000)]);
 }
 #[test]
 fn cancel_each_read() {

@@ -263,6 +263,9 @@ impl<S: ByteSource> File<S> {
         )
         .map_err(error)?;
         self.live()?;
+        // PKS-D23
+        let subtitle = cfg.subtitle_track.and_then(|i| d.tracks().get(i as usize));
+        d.deliver_earlier_subtitles(subtitle.map(|t| t.id).into_iter().collect());
         if d.take_diagnostics().iter().any(|x| {
             matches!(
                 x.rule,
