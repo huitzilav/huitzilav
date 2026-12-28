@@ -62,6 +62,7 @@ The code and the [rule tables](rules/) cite them by section. Their text isn't co
 | Video headers | ITU-T H.262, H.264, H.265 and H.273, SMPTE ST 2084, 2086 and 2094-40, ITU-T T.35 |
 | Audio headers | ETSI TS 102 366 and ATSC A/52 (AC-3), TS 103 420 (Atmos in E-AC-3), TS 102 114 and TS 103 491 (DTS), Dolby's TrueHD bitstream description, RFC 6716 and 7845 (Opus), for the settings of AAC the [media notes of ntrrgc](https://github.com/ntrrgc/media-notes/wiki/AAC-and-MPEG-4-Audio-introduction) |
 | Sound decoders | RFC 9639 (FLAC), Vorbis I in the edition of 4 July 2020, RFC 6716 and 7845 (Opus) |
+| Closed captions | 47 CFR §15.119 (2007), W3C community draft on 608/708 to WebVTT, ATSC A/53 Part 4 (2009), A/72 Part 1 (2023), ETSI TS 101 154 V2.10.1 Annex B. Generated SCC and video samples read by the FFmpeg executable checked extended characters, colours and timing. See the [rules](rules/closed-captions.md). |
 | Subtitles | W3C WebVTT, the Matroska pages on subtitles, ETSI EN 300 743 (DVB), for PGS and DVD see [below](#image-subtitles). SRT has no specification |
 | Network | RFC 9110 to 9114 and the RFCs on TLS, TCP, QUIC and congestion control that the rules name |
 

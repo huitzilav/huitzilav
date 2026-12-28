@@ -81,6 +81,9 @@ Off by default. [http3.md](http3.md#open) has its own list. The most important p
 
 ## Drawing subtitles
 
+- **CEA-608** supports GA94 in H.264, HEVC and MPEG-2 video through Rust. Separate caption tracks, DVD and SCTE 20 carriage, AV1, VC-1, CEA-708, Text and programme data are left out.
+  A seek loses text loaded earlier. Roll-up moves in whole rows. Proportional fonts can change line widths. Transparent backgrounds use the viewer’s settings.
+
 - **After a skip,** a subtitle that began before the place where reading resumes appears only in MKV files whose index lists the subtitles, as mkvmerge and FFmpeg write it. In
   other files it is missing until the next one. On a distant server the first skip may read only a part of a long index, which can miss a text that has been there for minutes.
 - **SRT and WebVTT:** when two lines overlap in time and the first one ends, the second moves into its place.

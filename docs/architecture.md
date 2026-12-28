@@ -13,7 +13,7 @@ This page describes what is in the repository today and why it is built that way
 | HLS | Reads playlists, chains TS and fMP4 segments, seeks | One stream across segments, growing lists |
 | HTTP | Ranged reads with a cache, read-ahead, retries, progressive streams | Few requests and short waits |
 | Subtitle files | SRT, WebVTT, ASS and SSA files. Also splits PGS (`.sup`) files into display sets | One subtitle path for files and embedded tracks |
-| Drawing subtitles | Turns PGS, DVD and DVB subtitles into images, and the lines of SRT, WebVTT and ASS into a script for a text renderer that the host brings | The server never has to burn subtitles into the picture |
+| Drawing subtitles | Turns PGS, DVD and DVB subtitles into images, and the lines of SRT, WebVTT, ASS and CEA-608 into a script for a text renderer that the host brings | The server never has to burn subtitles into the picture |
 | C interface | One header for hosts that are not written in Rust | |
 
 Hosts can pass sound packets to [huitzil-audio](rules/audio.md), [from C too](capi.md#sound-decoders). It handles cuts and settings changes for built-in and host-supplied decoders.
@@ -43,7 +43,7 @@ behind the same interface.
 | `huitzil-packet-source` | An HLS worker thread with a packet queue behind a small C table. See [its rules](rules/packet-source.md) | `huitzil-capi` |
 | `huitzil-audio` | `AudioDecoder`, the `Codec` and `Decoder` traits and the default features `pcm`, `flac`, `alac`, `mp3`, `vorbis` and `opus` | core |
 | `huitzil-audio-adapters` | `Ruaac` and `FdkAac` for AAC and `OpusPure` for Opus, each behind a feature that is off by default. See [its rules](rules/audio-adapters.md) | core, audio |
-| `huitzil-subtitles` | `Subtitles`, which draws one track, and the `TextRenderer` trait for letters. See the rules for [images](rules/subtitle-images.md), [DVB](rules/subtitle-images-dvb.md) and [text](rules/subtitle-text.md) | core |
+| `huitzil-subtitles` | `Subtitles`, which draws one track, and the `TextRenderer` trait for letters. See the rules for [images](rules/subtitle-images.md), [DVB](rules/subtitle-images-dvb.md), [text](rules/subtitle-text.md) and [closed captions](rules/closed-captions.md) | core |
 | `huitzil-probe` | Command line tool that shows tracks and packets and exports sound to WAV | core, audio, container, HLS, HTTP |
 | `huitzil-bench` | Benchmarks against FFmpeg's programs over a local test server | core, container, HLS, HTTP, C interface as an option |
 

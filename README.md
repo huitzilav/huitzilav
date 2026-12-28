@@ -17,7 +17,7 @@ extra request is a wait. It hands out compressed packets with exact times, and y
 
 - **Reads** MP4 (also fragmented), Matroska and WebM, MPEG-TS, HLS, AVI, WAV, Ogg, FLAC and raw audio streams.
 - **Subtitles:** SRT, WebVTT, ASS and SSA, and PGS (`.sup`), as separate files or inside a film. It also draws them: the image formats PGS, DVD and DVB on its own, and
-  SRT, WebVTT and the bare words of ASS together with a text renderer that your app brings.
+  SRT, WebVTT and the bare words of ASS together with a text renderer that your app brings. Rust apps can also draw CEA-608 closed captions from H.264, HEVC and MPEG-2 video.
 - **Sound:** turns PCM, FLAC, ALAC, MP1, MP2, MP3, Vorbis and Opus into samples. The lossless formats come out exactly as from FFmpeg, the others with differences far below what can be heard. You
   can plug in a decoder of your own for the rest. A ready adapter connects another Rust library for AAC.
 - **Network:** HTTP/1.1, with reading ahead, retries and logins that expire. The fast reader adapts to the line and the server and can also use HTTP/2 and, as a build option, HTTP/3. All three
@@ -92,7 +92,7 @@ the sound of a film, [subtitles.c](crates/huitzil-capi/examples/subtitles.c) dra
 | `crates/huitzil-container` | All file formats and subtitles |
 | `crates/huitzil-audio` | Sound decoders |
 | `crates/huitzil-audio-adapters` | Connects sound decoders from other libraries |
-| `crates/huitzil-subtitles` | Draws subtitles |
+| `crates/huitzil-subtitles` | Draws subtitles and CEA-608 closed captions |
 | `crates/huitzil-hls` | HLS playlists and segments |
 | `crates/huitzil-transport-http` | The network readers |
 | `crates/huitzil-capi` | The C library |
