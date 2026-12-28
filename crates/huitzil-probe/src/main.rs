@@ -355,11 +355,13 @@ fn probe(o: &Options) -> Result<()> {
             "hls" => {
                 // URI resolution removes leading parent components from relative bases.
                 let base = if input::origin(&o.input).is_none() {
-                    std::path::absolute(&o.input)
-                        .map_err(|_| OPEN)?
-                        .to_str()
-                        .ok_or(OPEN)?
-                        .to_owned()
+                    let path = std::path::absolute(&o.input).map_err(|_| OPEN)?;
+                    let path = path.to_str().ok_or(OPEN)?;
+                    if cfg!(windows) {
+                        path.replace('\\', "/")
+                    } else {
+                        path.to_owned()
+                    }
                 } else {
                     o.input.clone()
                 };

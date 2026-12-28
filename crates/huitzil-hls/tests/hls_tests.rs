@@ -20,6 +20,11 @@ fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
+/// The addresses in a playlist are resolved with `/`, also on Windows.
+fn address(path: &Path) -> String {
+    path.to_str().unwrap().replace('\\', "/")
+}
+
 struct RangeFileSource {
     file: File,
     base: u64,
@@ -116,7 +121,7 @@ fn read_all_packets<F: SegmentFetcher>(demuxer: &mut HlsDemuxer<F, HeapAllocator
 fn open_fixture(name: &str, uri_suffix: &str) -> HlsDemuxer<LocalFetcher, HeapAllocator> {
     let m3u8_path = fixtures_dir().join(name).join("index.m3u8");
     let bytes = fs::read(&m3u8_path).expect("read fixture playlist");
-    let uri = format!("{}{}", m3u8_path.to_string_lossy(), uri_suffix);
+    let uri = format!("{}{}", address(&m3u8_path), uri_suffix);
     let Playlist::Media(pl) = parse(&bytes, &uri).expect("parse playlist") else {
         panic!("expected media playlist");
     };
@@ -370,7 +375,7 @@ fn retry_mid_segment_read_error_on_forward_only_source() {
 
     let m3u8_path = fixtures_dir().join("ts_vod/index.m3u8");
     let bytes = fs::read(&m3u8_path).unwrap();
-    let Playlist::Media(pl) = parse(&bytes, &m3u8_path.to_string_lossy()).unwrap() else {
+    let Playlist::Media(pl) = parse(&bytes, &address(&m3u8_path)).unwrap() else {
         panic!("expected media");
     };
     let mut flaky = HlsDemuxer::open(
@@ -407,7 +412,7 @@ fn retry_mid_segment_read_error_on_forward_only_source() {
 fn seek_stops_and_lands_without_dropping_packets_at_hold_limit() {
     let m3u8_path = fixtures_dir().join("ts_vod/index.m3u8");
     let bytes = fs::read(&m3u8_path).unwrap();
-    let Playlist::Media(pl) = parse(&bytes, &m3u8_path.to_string_lossy()).unwrap() else {
+    let Playlist::Media(pl) = parse(&bytes, &address(&m3u8_path)).unwrap() else {
         panic!("expected media");
     };
 
@@ -483,7 +488,7 @@ fn gap_segment_is_skipped_with_diagnostic() {
 fn encrypted_playlist_returns_unsupported() {
     let m3u8_path = fixtures_dir().join("encrypted/index.m3u8");
     let bytes = fs::read(&m3u8_path).unwrap();
-    let Playlist::Media(pl) = parse(&bytes, &m3u8_path.to_string_lossy()).unwrap() else {
+    let Playlist::Media(pl) = parse(&bytes, &address(&m3u8_path)).unwrap() else {
         panic!("expected media");
     };
     let err = match HlsDemuxer::open(LocalFetcher::new(), HeapAllocator, Limits::default(), pl) {
@@ -525,7 +530,7 @@ fn retry_after_transient_fetch_error() {
 
     let m3u8_path = fixtures_dir().join("ts_vod/index.m3u8");
     let bytes = fs::read(&m3u8_path).unwrap();
-    let Playlist::Media(pl) = parse(&bytes, &m3u8_path.to_string_lossy()).unwrap() else {
+    let Playlist::Media(pl) = parse(&bytes, &address(&m3u8_path)).unwrap() else {
         panic!("expected media");
     };
     let mut flaky = HlsDemuxer::open(
@@ -562,7 +567,7 @@ fn retry_after_transient_fetch_error() {
 #[test]
 fn event_playlist_grows_across_reloads() {
     let dir = fixtures_dir().join("ts_vod");
-    let uri = dir.join("event.m3u8").to_string_lossy().into_owned();
+    let uri = address(&dir.join("event.m3u8"));
 
     let pl0 = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:2.0,\nseg1.ts\n";
     let pl2 = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:2.0,\nseg1.ts\n#EXTINF:2.0,\nseg2.ts\n#EXT-X-ENDLIST\n";
@@ -636,7 +641,7 @@ fn event_playlist_grows_across_reloads() {
 #[test]
 fn ext_x_start_seeks_on_open() {
     let dir = fixtures_dir().join("ts_vod");
-    let uri = dir.join("start.m3u8").to_string_lossy().into_owned();
+    let uri = address(&dir.join("start.m3u8"));
     let m3u8 = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-START:TIME-OFFSET=2.5,PRECISE=YES\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:2.0,\nseg1.ts\n#EXTINF:2.0,\nseg2.ts\n#EXT-X-ENDLIST\n";
     let Playlist::Media(pl) = parse(m3u8.as_bytes(), &uri).unwrap() else {
         panic!("expected media");
@@ -656,7 +661,7 @@ fn ext_x_start_seeks_on_open() {
 fn upcoming_is_at_most_one_ahead() {
     let m3u8_path = fixtures_dir().join("ts_vod/index.m3u8");
     let bytes = fs::read(&m3u8_path).unwrap();
-    let Playlist::Media(pl) = parse(&bytes, &m3u8_path.to_string_lossy()).unwrap() else {
+    let Playlist::Media(pl) = parse(&bytes, &address(&m3u8_path)).unwrap() else {
         panic!("expected media");
     };
 
@@ -985,7 +990,7 @@ fn seek_uses_observed_segment_starts_to_avoid_step_back() {
 
     let m3u8_path = fixtures_dir().join("nominal_extinf/index.m3u8");
     let bytes = fs::read(&m3u8_path).unwrap();
-    let uri = m3u8_path.to_string_lossy().into_owned();
+    let uri = address(&m3u8_path);
 
     // 1. Fresh demuxer: seeking to base + 1.5s with EXTINF=1.0s guesses seg1, then steps back to seg0 (2 opens).
     let opens_cold = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1642,7 +1647,7 @@ fn seek_no_timestamps_on_any_track_lands_at_playlist_position() {
 fn seek_stops_and_lands_at_hold_byte_cap() {
     let m3u8_path = fixtures_dir().join("ts_vod/index.m3u8");
     let bytes = fs::read(&m3u8_path).unwrap();
-    let Playlist::Media(pl) = parse(&bytes, &m3u8_path.to_string_lossy()).unwrap() else {
+    let Playlist::Media(pl) = parse(&bytes, &address(&m3u8_path)).unwrap() else {
         panic!("expected media");
     };
 

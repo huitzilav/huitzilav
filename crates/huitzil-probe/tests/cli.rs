@@ -62,7 +62,7 @@ fn fragmented_and_master() {
     fs::write(&file, data).unwrap();
     assert!(probe(&["--packets", "1", file.to_str().unwrap()], 0).contains("container=\"mp4\""));
     let master = dir.join("master");
-    fs::write(&master,format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n{}\n#EXT-X-STREAM-INF:BANDWIDTH=2000\nunused\n",fs::canonicalize(HLS).unwrap().display())).unwrap();
+    fs::write(&master,format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n{}\n#EXT-X-STREAM-INF:BANDWIDTH=2000\nunused\n",std::path::absolute(HLS).unwrap().display().to_string().replace('\\', "/"))).unwrap();
     let s = probe(&[master.to_str().unwrap()], 0);
     assert!(s.contains("selected=0") && s.contains("bandwidth=2000"));
     fs::remove_dir_all(dir).unwrap();

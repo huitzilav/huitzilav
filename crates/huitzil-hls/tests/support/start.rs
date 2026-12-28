@@ -107,8 +107,7 @@ impl SegmentFetcher for Fetch {
 
 fn playlist(name: &str) -> MediaPlaylist {
     let path = fixtures_dir().join(name).join("index.m3u8");
-    let Playlist::Media(pl) = parse(&fs::read(&path).unwrap(), path.to_str().unwrap()).unwrap()
-    else {
+    let Playlist::Media(pl) = parse(&fs::read(&path).unwrap(), &address(&path)).unwrap() else {
         unreachable!()
     };
     pl

@@ -86,6 +86,7 @@ fn archive() -> PathBuf {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "builds with cc and libhuitzil.a")]
 fn c_demux() {
     let (exe, archive) = (program("smoke"), archive());
     compile(&["tests/smoke.c", "tests/hls_smoke.c"], &archive, &exe);
@@ -137,6 +138,7 @@ fn c_demux() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "builds with cc and libhuitzil.a")]
 fn c_audio() {
     let (exe, archive) = (program("audio"), archive());
     compile(&["tests/audio_smoke.c"], &archive, &exe);
@@ -272,6 +274,7 @@ fn compare_hls(mut bytes: &[u8]) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "builds with cc and libhuitzil.a")]
 fn c_subtitles() {
     let exe = program("subtitles");
     compile(&["tests/subtitles_smoke.c"], &archive(), &exe);
@@ -281,6 +284,7 @@ fn c_subtitles() {
 
 #[cfg(all(feature = "subtitles", feature = "sup"))]
 #[test]
+#[cfg_attr(windows, ignore = "builds with cc and libhuitzil.a")]
 fn subtitles_example() {
     let exe = program("subtitles-example");
     compile(&["examples/subtitles.c"], &archive(), &exe);

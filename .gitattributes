@@ -1,0 +1,2 @@
+# No changed line endings on Windows. Tests compare the bytes of playlists and subtitles.
+* -text
