@@ -23,6 +23,7 @@ use huitzil_core::{CodecId, Packet, Rational, Track};
 use std::{collections::VecDeque, fmt, sync::Arc};
 
 mod colour;
+mod dvb;
 mod dvd;
 mod pgs;
 #[cfg(test)]
@@ -197,12 +198,13 @@ pub struct Subtitles {
     changed: bool,
 }
 impl Subtitles {
-    /// For the formats that are images: PGS and DVD.
+    /// For the formats that are images: PGS, DVB and DVD.
     pub fn new(track: &Track) -> Result<Self, Error> {
         Self::with(
             track,
             match track.codec.codec {
                 CodecId::HdmvPgs => Box::new(pgs::Pgs::default()),
+                CodecId::DvbSubtitle => Box::new(dvb::Dvb::new(&track.codec.extradata)),
                 CodecId::DvdSubtitle => Box::new(dvd::Dvd::new(&track.codec.extradata)),
                 _ => return Err(Error::Unsupported),
             },
