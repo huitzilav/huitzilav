@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* ABI 1.13. Zero initialize descriptors and set struct_size = sizeof(object)
+/* ABI 1.14. Zero initialize descriptors and set struct_size = sizeof(object)
  * including on outputs. Future trailing bytes are ignored. All pointers must
  * be aligned, live, and non-overlapping. Serialize the calls on a handle, except huitzil_interrupt. Callbacks
  * must not throw, reenter (except huitzil_interrupt), or retain borrowed buffers. Keep opaque contexts
@@ -335,7 +335,7 @@ typedef struct huitzil_audio_codec {
 /* Major in high 16 bits. Capabilities are NUL-terminated format names
  * (mkv, mp4, ts, flac, ogg, wav, avi, rawaudio, srt, webvtt, ass, sup, hls) or
  * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance",
- * "hls_set_seek_tolerance" or "audio". */
+ * "hls_set_seek_tolerance", "audio" or "earlier_subtitles". */
 uint32_t huitzil_abi_version(void);
 int32_t huitzil_has_capability(const char *name);
 /* kind 0 = header, 1 = packet. needed includes each NUL. Short buffers are unchanged. */
@@ -389,6 +389,9 @@ int32_t huitzil_set_track_enabled(huitzil_handle *, uint32_t index, int32_t on);
  * huitzil_packet_free once with the original handle before destroying it. */
 int32_t huitzil_read_packet(huitzil_handle *, huitzil_packet *);
 int32_t huitzil_packet_free(huitzil_handle *, huitzil_packet *);
+/* Before a Matroska seek, select track indices whose earlier subtitles should follow the first picture.
+ * Their times can precede the landing. A count of zero switches this off. Other formats ignore the selection. */
+int32_t huitzil_deliver_earlier_subtitles(huitzil_handle *, const uint32_t *tracks, uint32_t count);
 /* flags must be zero. Output is landing time or requested reopen time. */
 int32_t huitzil_seek(huitzil_handle *, int64_t time_us, uint32_t flags, int64_t *out_us);
 /* On success only, io replaces the previous descriptor and context. */

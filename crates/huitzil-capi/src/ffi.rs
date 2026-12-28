@@ -45,6 +45,7 @@ declarations! {
     root::huitzil_interrupt(h: *mut Handle) -> i32;
     root::huitzil_clear_interrupt(h: *mut Handle) -> i32;
     root::huitzil_resume(h: *mut Handle, io: *const Io, timeline: u32, start: i64) -> i32;
+    extra::huitzil_deliver_earlier_subtitles(h: *mut Handle, tracks: *const u32, count: u32) -> i32;
     extra::huitzil_chapter_info(h: *mut Handle, index: u32, out: *mut Chapter) -> i32;
     extra::huitzil_attachment_info(h: *mut Handle, index: u32, out: *mut Attachment) -> i32;
     extra::huitzil_read_attachment(h: *mut Handle, index: u32, out: *mut Packet) -> i32;

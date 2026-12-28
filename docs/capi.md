@@ -1,6 +1,6 @@
 # C interface (`huitzil-capi`)
 
-The engine's C interface, ABI 1.13: a shared library, a static library and one hand-written header,
+The engine's C interface, ABI 1.14: a shared library, a static library and one hand-written header,
 [huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files, [HLS](capi-hls.md) and [sound decoders](#sound-decoders).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
 
@@ -42,6 +42,7 @@ All calls return an `int32_t`. For most it is a status code, where 0 and above m
 | `huitzil_set_track_enabled(h, index, on)` | Packets of a disabled track are read, dropped and counted. The parsers have no per-track filter |
 | `huitzil_read_packet(h, out)` | Next packet, or `HUITZIL_END` |
 | `huitzil_packet_free(h, packet)` | Frees a packet or attachment from the engine's own heap |
+| `huitzil_deliver_earlier_subtitles(h, tracks, count)` | Before a Matroska seek, select track indices to get subtitles that began before the landing. They follow the first video packet with their original times. Pass NULL and zero to switch it off. An invalid index leaves the selection unchanged. Other formats and HLS ignore a valid selection. Capability `earlier_subtitles` is always present since ABI 1.14 (65550) |
 | `huitzil_seek(h, time_us, flags, out)` | `time_us` is on the packet clock: for MPEG-TS, add the stream's start time to a position counted from zero. `HUITZIL_OK` with the landing time, or `HUITZIL_NEEDS_REOPEN` with the time to reopen at (forward-only source) |
 | `huitzil_resume(h, io, timeline, start_us)` | Continues on a reopened source: `HUITZIL_CONTINUES` (same timeline) or `HUITZIL_STARTS_AT` (`start_us`) |
 | `huitzil_interrupt(h)` | **Callable from any thread.** Sets the abort flag. The running call returns `HUITZIL_E_ABORTED` at its next check |

@@ -321,3 +321,29 @@ pub(super) extern "C" fn huitzil_ass_font_names(
         Ok(Status::Ok)
     })
 }
+
+// CAPI-D31. Translate the whole list before changing the next seek.
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_deliver_earlier_subtitles(
+    h: *mut Handle,
+    tracks: *const u32,
+    count: u32,
+) -> i32 {
+    call(h, |h| {
+        let mut ids = Vec::new();
+        if count != 0 {
+            check(tracks)?;
+            if !fits_slice(tracks.addr(), u64::from(count) * 4) {
+                return Err(Status::Arg);
+            }
+            // SAFETY: the host supplies count readable indices for this call.
+            for &index in unsafe { std::slice::from_raw_parts(tracks, count as usize) } {
+                ids.push(h.tracks.get(index as usize).ok_or(Status::Arg)?.id);
+            }
+        }
+        if let Ok((file, _)) = h.demux.file() {
+            file.deliver_earlier_subtitles(ids);
+        }
+        Ok(Status::Ok)
+    })
+}

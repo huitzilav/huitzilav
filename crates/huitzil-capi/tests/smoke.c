@@ -207,10 +207,46 @@ static void sup_subtitle(void) {
     end=0;
 }
 void hls_smoke(huitzil_allocator *a);
+static void earlier_subtitles(void) {
+    FILE *file = fopen("../../test-media/open/lines.mkv","rb");
+    assert(file && !fseek(file,0,SEEK_END));
+    huitzil_io io = {.struct_size=sizeof io,.flags=HUITZIL_IO_SEEKABLE,.size=ftell(file),.opaque=file,.read_at=read_at};
+    huitzil_handle *h = NULL;
+    assert(huitzil_has_capability("earlier_subtitles"));
+    assert(huitzil_open(&io,NULL,NULL,&h)==HUITZIL_OK);
+    uint32_t tracks[] = {1,2};
+    assert(huitzil_deliver_earlier_subtitles(NULL,NULL,0)==HUITZIL_E_ARG);
+    assert(huitzil_deliver_earlier_subtitles(h,NULL,1)==HUITZIL_E_ARG);
+    for (int pass=0; pass<3; pass++) {
+        if (pass==1) {
+            assert(huitzil_deliver_earlier_subtitles(h,tracks,1)==HUITZIL_OK);
+            tracks[0]=0;
+            assert(huitzil_deliver_earlier_subtitles(h,tracks,2)==HUITZIL_E_ARG);
+        }
+        if (pass==2) assert(huitzil_deliver_earlier_subtitles(h,NULL,0)==HUITZIL_OK);
+        int64_t landed;
+        assert(huitzil_seek(h,1800000,0,&landed)==HUITZIL_OK);
+        huitzil_packet p = {.struct_size=sizeof p};
+        int status, earlier=0, video=0;
+        while ((status=huitzil_read_packet(h,&p))==HUITZIL_OK) {
+            if (!p.track) video++;
+            if (p.track==1 && p.pts*1000<landed) {
+                assert(video==1 && (p.pts+p.duration)*1000>1800000);
+                earlier++;
+            }
+            assert(huitzil_packet_free(h,&p)==HUITZIL_OK);
+        }
+        assert(status==HUITZIL_END && video && earlier==(pass==1));
+    }
+    assert(huitzil_destroy(h)==HUITZIL_OK);
+    fclose(file);
+    end=0;
+}
 int main(int argc, char **argv) {
     if (argc==1) {
         huitzil_allocator a={.struct_size=sizeof a,.alloc=allocate,.release=release};
         hls_smoke(&a);
+        earlier_subtitles();
         assert(!live);
         return 0;
     }
@@ -226,7 +262,7 @@ int main(int argc, char **argv) {
     }
     assert(huitzil_has_capability("resident"));
     assert(HUITZIL_LANDING == 6 && huitzil_has_capability("landing"));
-    assert(huitzil_abi_version() == 65549 && huitzil_has_capability("start_hint") && huitzil_has_capability("mkv"));
+    assert(huitzil_abi_version() == 65550 && huitzil_has_capability("start_hint") && huitzil_has_capability("mkv"));
     assert(huitzil_destroy(NULL) == HUITZIL_OK);
     FILE *f = fopen(argv[1],"rb");
     assert(f && !fseek(f,0,SEEK_END));

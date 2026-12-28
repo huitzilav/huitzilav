@@ -366,7 +366,7 @@ fn call(h: *mut Handle, f: impl FnOnce(&mut State) -> Call) -> i32 {
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_abi_version() -> u32 {
-    catch_unwind(|| (1 << 16) | 13).unwrap_or(0)
+    catch_unwind(|| (1 << 16) | 14).unwrap_or(0)
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
@@ -376,11 +376,13 @@ extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
         }
         // SAFETY: Capability names are caller-provided NUL-terminated strings.
         let name = unsafe { CStr::from_ptr(p) }.to_bytes();
-        if matches!(name, b"start_hint" | b"resident" | b"landing")
-            || (matches!(
-                name,
-                b"hls" | b"hls_start_hint" | b"hls_seek_tolerance" | b"hls_set_seek_tolerance"
-            ) && cfg!(feature = "hls"))
+        if matches!(
+            name,
+            b"start_hint" | b"resident" | b"landing" | b"earlier_subtitles"
+        ) || (matches!(
+            name,
+            b"hls" | b"hls_start_hint" | b"hls_seek_tolerance" | b"hls_set_seek_tolerance"
+        ) && cfg!(feature = "hls"))
             || (name == b"audio" && cfg!(feature = "audio"))
         {
             return 1;
