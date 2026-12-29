@@ -11,7 +11,8 @@
 #if UINTPTR_MAX == UINT64_MAX
 #define LAYOUT(T,S,F,O,R) _Static_assert(sizeof(T)==S && offsetof(T,struct_size)==0 && offsetof(T,F)==O && offsetof(T,reserved)==R, #T)
 LAYOUT(huitzil_hint,64,len,16,32);
-LAYOUT(huitzil_hls_request,72,sequence,32,40);
+LAYOUT(huitzil_hls_request,72,sequence,32,48);
+_Static_assert(offsetof(huitzil_hls_request,list)==40, "ABI 1.18");
 LAYOUT(huitzil_hls_stream,64,uri,24,32);
 LAYOUT(huitzil_hls_io,88,open,16,56);
 LAYOUT(huitzil_hls_window,64,dropped,32,40);
@@ -280,7 +281,7 @@ int main(int argc, char **argv) {
     }
     assert(huitzil_has_capability("resident"));
     assert(HUITZIL_LANDING == 6 && huitzil_has_capability("landing"));
-    assert(huitzil_abi_version() == 65553 && huitzil_has_capability("start_hint") && huitzil_has_capability("mkv"));
+    assert(huitzil_abi_version() == 65554 && huitzil_has_capability("start_hint") && huitzil_has_capability("mkv"));
     assert(huitzil_destroy(NULL) == HUITZIL_OK);
     FILE *f = fopen(argv[1],"rb");
     assert(f && !fseek(f,0,SEEK_END));

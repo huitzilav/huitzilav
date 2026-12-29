@@ -43,12 +43,18 @@ fn url(s: &Server) -> String {
 }
 
 fn reference(data: &Files, cfg: &Config) -> *mut Handle {
+    reference_flags(data, cfg, 0, 0)
+}
+fn reference_flags(data: &Files, cfg: &Config, flags: u32, expected: i32) -> *mut Handle {
     extern "C" fn open(p: Ptr, req: *const HlsRequest, out: *mut HlsStream) -> i32 {
         // SAFETY: The fixture map outlives the handle. Each stream borrows a
         // subslice from it and owns just its slice descriptor until close.
         unsafe {
             let req = &*req;
             let name = CStr::from_ptr(req.uri).to_str().unwrap();
+            if req.list != u32::from(name.starts_with("fmp4-audio")) {
+                return -1;
+            }
             let bytes = &(&*p.cast::<Files>())[name];
             let bytes = &bytes[req.offset as usize..];
             let bytes = &bytes[..bytes.len().min(req.len as usize)];
@@ -73,6 +79,7 @@ fn reference(data: &Files, cfg: &Config) -> *mut Handle {
         drop(unsafe { Box::from_raw(p.cast::<&[u8]>()) });
     }
     let io = HlsIo {
+        flags,
         struct_size: size_of::<HlsIo>() as _,
         opaque: ptr::from_ref(data).cast_mut().cast(),
         open: Some(open),
@@ -85,7 +92,7 @@ fn reference(data: &Files, cfg: &Config) -> *mut Handle {
     unsafe {
         assert_eq!(
             huitzil_open_hls(c"index.m3u8".as_ptr(), &io, null(), cfg, &mut film),
-            0
+            expected
         );
     }
     film

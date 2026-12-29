@@ -305,7 +305,9 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
 
 - `load_media_playlist` follows one distinct variant, resolving references after redirects. Several variants
   and separate audio are unsupported. HLS-D25 reports skipped subtitles, I-frame or image playlists once.
-- For live TV, open a single media list with sound in the same segments. `window()` returns the playable interval and
+- Use `load_with_sound` for a separate audio playlist. Pass the returned sound and its own fetcher to `HlsDemuxer::open_with_sound`.
+  Give both lists the master’s imports through the same options. Keep reload timing and redirect history per list.
+- For live TV, `window()` returns the playable interval and
   recommended live position on the packet clock. `refresh()` asks once for a newer list and preserves queued packets.
   After BehindWindow, seek to `window().oldest_us` or `window().live_us`. Reopen on Restarted.
   A rolling list uses a nonnegative hint, then EXT-X-START, then a delay of three target durations.

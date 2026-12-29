@@ -163,6 +163,7 @@ pub const HUITZIL_HLS_PLAYLIST: u32 = 1;
 pub const HUITZIL_HLS_INIT: u32 = 2;
 pub const HUITZIL_HLS_MEDIA: u32 = 3;
 
+pub const HUITZIL_HLS_SEPARATE_AUDIO: u32 = 1;
 pub const HUITZIL_HLS_UNCHANGED: u32 = 1;
 
 pub const HUITZIL_HLS_ROLLING: u32 = 2;

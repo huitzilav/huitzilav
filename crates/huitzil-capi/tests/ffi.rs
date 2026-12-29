@@ -52,7 +52,7 @@ fn rust_host_hls() {
     // SAFETY: descriptors live through destroy, callbacks use static storage,
     // and the single owner frees the heap packet before destroying the handle.
     unsafe {
-        assert_eq!(huitzil_abi_version(), 65553);
+        assert_eq!(huitzil_abi_version(), 65554);
         assert_eq!(
             huitzil_open_hls(c"list".as_ptr(), &io, ptr::null(), ptr::null(), &mut h),
             HUITZIL_OK

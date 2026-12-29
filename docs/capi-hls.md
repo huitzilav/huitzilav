@@ -3,7 +3,7 @@
 For HTTP and HTTPS without your own network code, use [`huitzil_open_http`](capi.md#files-from-the-network)
 with capability `http_hls`. The callback interface below lets an app supply its own transport.
 
-This page is part of [the C interface](capi.md), ABI 1.17. The library parses the playlist, picks segments, demuxes and seeks. The host does all the
+This page is part of [the C interface](capi.md), ABI 1.18. The library parses the playlist, picks segments, demuxes and seeks. The host does all the
 fetching, so its login headers, connection pool and cancelling stay in one place.
 
 ## What the host does
@@ -18,6 +18,7 @@ The declarations below are taken from [the header](../crates/huitzil-capi/includ
 enum { HUITZIL_FORMAT_HLS = 13 };
 enum { HUITZIL_E_NOT_READY = -10, HUITZIL_E_NO_MEDIA = -11, HUITZIL_E_BEHIND_WINDOW = -12 };
 enum { HUITZIL_HLS_PLAYLIST = 1, HUITZIL_HLS_INIT, HUITZIL_HLS_MEDIA };
+enum { HUITZIL_HLS_SEPARATE_AUDIO = 1 };
 enum { HUITZIL_HLS_UNCHANGED = 1 };          /* open result, playlist reloads only */
 enum { HUITZIL_HLS_ENDED = 1, HUITZIL_HLS_ROLLING = 2 };
 
@@ -26,7 +27,8 @@ typedef struct huitzil_hls_request {
     const char *uri;                    /* resolved, UTF-8, valid during the call only */
     uint64_t offset, len;               /* byte range. 0 and UINT64_MAX: the whole resource */
     uint64_t sequence;                  /* media sequence number, HUITZIL_HLS_MEDIA only */
-    uint64_t reserved[4];
+    uint32_t list, padding;             /* 0 master or picture, 1 sound */
+    uint64_t reserved[3];
 } huitzil_hls_request;
 
 typedef struct huitzil_hls_stream {          /* filled in by open */
@@ -38,7 +40,7 @@ typedef struct huitzil_hls_stream {          /* filled in by open */
 } huitzil_hls_stream;
 
 typedef struct huitzil_hls_io {
-    uint32_t struct_size, flags;        /* flags 0 */
+    uint32_t struct_size, flags;        /* 0 or HUITZIL_HLS_SEPARATE_AUDIO */
     void *opaque;
     int32_t (*open)(void *, const huitzil_hls_request *, huitzil_hls_stream *);
     int64_t (*read_at)(void *, void *stream, uint64_t offset, uint8_t *, uint64_t);
@@ -97,9 +99,15 @@ As for files, a blocked callback can't be broken by the library: the host cancel
 
 - **The library asks for the playlist through `open`,** like any other resource, instead of taking its bytes. One path then covers the
   first load, the variant behind a master playlist and reloads. A host that already has the bytes serves them from memory.
-- **Master playlists:** with one distinct variant, the library follows it. Jellyfin and Plex serve such lists. With several, or with audio in a
-  playlist of its own, it returns `HUITZIL_E_UNSUPPORTED` instead of picking silently or playing without sound. The host can always
-  pass a media playlist directly.
+- **Master playlists** must have one distinct variant address. Several qualities return `HUITZIL_E_UNSUPPORTED`.
+- **Separate sound** requires `hls_separate_audio` (ABI 1.18, 65554). HTTP follows it automatically.
+  For callbacks set `HUITZIL_HLS_SEPARATE_AUDIO` in `huitzil_hls_io.flags`, or the call returns `HUITZIL_E_UNSUPPORTED`.
+  With this flag the open stream limits, hint replacement and reload timing apply per list.
+  Check `request.list` on opens and hints. Zero identifies the master and picture, one identifies sound.
+  The first variant’s audio group supplies the first DEFAULT, then the first AUTOSELECT, then the first entry.
+  There is no manual choice or switching. Sound must be in TS or fragmented MP4.
+  One handle reports both sets of tracks and their common window. List counts, durations and start come from the picture.
+  Both lists must end for ENDED. If sound is late after a seek, read again after NOT_READY.
 - **Growing playlists** (for example Silo's streams with copied video): the library reloads when it needs a segment that isn't listed yet. If there is nothing
   new, the call returns `HUITZIL_E_NOT_READY`. This is not the end and not a failure: the host waits and calls again. To limit the request
   rate, `open` may answer `HUITZIL_HLS_UNCHANGED` without asking the server. Reloads ask for the media playlist's final address, the one its segment
@@ -113,7 +121,7 @@ As for files, a blocked callback can't be broken by the library: the host cancel
 
 ## Live lists
 
-Check `huitzil_has_capability("hls_live")` (ABI 1.17, 65553). Live TV needs one quality with sound in the same playlist.
+Check `huitzil_has_capability("hls_live")` (ABI 1.17, 65553). Live TV needs one quality.
 A list rolls when it drops segments, or starts without a playlist type at a positive media sequence. ENDLIST clears the rolling flag.
 
 - **Start.** Open normally to join three target durations before the end, or at EXT-X-START when present.
@@ -160,7 +168,7 @@ HTTP retries a 503 within the configured retry time. After a long gap, missing d
 
 ## Limits
 
-- **Memory:** the init segment is cached up to 1 MiB, a playlist is at most 16 MiB, and a seek holds at most 32 MiB of packets.
+- **Memory per list:** the init segment is cached up to 1 MiB, a playlist is at most 16 MiB, and a seek holds at most 32 MiB of packets.
   What the host loads ahead (one segment) comes on top.
 - **Copies:** payloads go into the host's packet memory as for files. The C layer adds no copy.
 - **Threads:** none in the library. The host needs one background request for `upcoming`.

@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* ABI 1.17. Zero initialize descriptors and set struct_size = sizeof(object)
+/* ABI 1.18. Zero initialize descriptors and set struct_size = sizeof(object)
  * including on outputs. Future trailing bytes are ignored. All pointers must
  * be aligned, live, and non-overlapping. Serialize calls except for huitzil_interrupt and the network calls below. Callbacks
  * must not throw, reenter (except huitzil_interrupt and login as below), or retain borrowed buffers. Keep opaque contexts
@@ -156,6 +156,7 @@ typedef struct huitzil_io {
     uint64_t reserved[3];
 } huitzil_io;
 enum { HUITZIL_HLS_PLAYLIST = 1, HUITZIL_HLS_INIT, HUITZIL_HLS_MEDIA };
+enum { HUITZIL_HLS_SEPARATE_AUDIO = 1 };
 enum { HUITZIL_HLS_UNCHANGED = 1 };          /* open result, playlist reloads only */
 enum { HUITZIL_HLS_ENDED = 1, HUITZIL_HLS_ROLLING = 2 }; /* window flags, info reports ENDED only */
 
@@ -164,7 +165,8 @@ typedef struct huitzil_hls_request {
     const char *uri;                    /* resolved, UTF-8, valid during the call only */
     uint64_t offset, len;               /* byte range. 0 and UINT64_MAX: the whole resource */
     uint64_t sequence;                  /* media sequence number, HUITZIL_HLS_MEDIA only */
-    uint64_t reserved[4];
+    uint32_t list, padding;             /* 0 master or picture, 1 sound */
+    uint64_t reserved[3];
 } huitzil_hls_request;
 
 typedef struct huitzil_hls_stream {          /* filled in by open */
@@ -176,7 +178,7 @@ typedef struct huitzil_hls_stream {          /* filled in by open */
 } huitzil_hls_stream;
 
 typedef struct huitzil_hls_io {
-    uint32_t struct_size, flags;        /* flags 0 */
+    uint32_t struct_size, flags;        /* 0 or HUITZIL_HLS_SEPARATE_AUDIO */
     void *opaque;
     int32_t (*open)(void *, const huitzil_hls_request *, huitzil_hls_stream *);
     int64_t (*read_at)(void *, void *stream, uint64_t offset, uint8_t *, uint64_t);
@@ -503,7 +505,7 @@ void huitzil_http_hint(void *, const huitzil_hint *);
 /* Major in high 16 bits. Capabilities are NUL-terminated format names
  * (mkv, mp4, ts, flac, ogg, wav, avi, rawaudio, srt, webvtt, ass, sup, hls) or
  * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance",
- * "hls_set_seek_tolerance", "hls_live", "audio", "subtitles", "captions", "http", "http2", "http3", "http_hls" or "earlier_subtitles". */
+ * "hls_set_seek_tolerance", "hls_live", "hls_separate_audio", "audio", "subtitles", "captions", "http", "http2", "http3", "http_hls" or "earlier_subtitles". */
 uint32_t huitzil_abi_version(void);
 int32_t huitzil_has_capability(const char *name);
 /* kind 0 = header, 1 = packet. needed includes each NUL. Short buffers are unchanged. */
@@ -524,6 +526,7 @@ int32_t huitzil_open(const huitzil_io *, const huitzil_allocator *, const huitzi
  * follows huitzil_io, with contiguous offsets unless seekable. abort is polled
  * before and after open and read_at. Cancel blocked requests in the host.
  * Each success gets one close even on error, interrupt, panic or destroy.
+ * With HUITZIL_HLS_SEPARATE_AUDIO the next two limits apply per list.
  * At most one init and one media stream are open at once.
  * upcoming returns immediately, replacing the last hint. Match URI and
  * range before reuse. Drop outstanding hints after destroy.

@@ -331,7 +331,8 @@ const _: () = {
     layout!(Counters, 88, bytes_direct, 24, 56);
     layout!(Event, 56, offset, 16, 24);
     layout!(Hint, 64, len, 16, 32);
-    layout!(HlsRequest, 72, sequence, 32, 40);
+    layout!(HlsRequest, 72, sequence, 32, 48);
+    assert!(offset_of!(HlsRequest, list) == 40);
     layout!(HlsStream, 64, uri, 24, 32);
     layout!(HlsIo, 88, open, 16, 56);
     layout!(HlsInfo, 64, target_duration_us, 32, 40);
@@ -420,7 +421,9 @@ pub struct HlsRequest {
     pub offset: u64,
     pub len: u64,
     pub sequence: u64,
-    pub reserved: [u64; 4],
+    pub list: u32,
+    pub padding: u32,
+    pub reserved: [u64; 3],
 }
 
 #[repr(C)]

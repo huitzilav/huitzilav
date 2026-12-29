@@ -62,7 +62,8 @@ impl Probe {
             },
             flag: self.interrupt.clone(),
             stats: Default::default(),
-            failure: Cell::new(None),
+            list: 0,
+            failure: Default::default(),
         })
     }
 }

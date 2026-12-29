@@ -72,3 +72,15 @@ Before opening a film from an empty or rolling list, update the saved list if du
 Compare media sequence plus count to decide whether to halve the next interval. Keep each film’s playback cursor independent.
 If the list answers 410 after a missing segment, report the 410.
 See playlist_reload_intervals, live_empty_download_reopens, live_http_pause and live_list_gone_beats_missing_segment.
+
+## CAPI-D48 — Separate HTTP sound
+
+With hls_separate_audio, HTTP loads the selected sound alongside the variant. Share counters, cancellation and error reporting.
+Give each list a snapshot and reload deadline. Start both with the master’s trust and follow redirects independently.
+See sound_redirect_and_callbacks and sound_gone.
+
+## CAPI-D49 — Callback opt-in
+
+ABI 1.18 uses the first reserved word of the request for list and padding. Zero is master or picture, one is sound.
+Only HUITZIL_HLS_SEPARATE_AUDIO permits the second list. Limit streams and replace hints per list.
+See sound_redirect_and_callbacks and smoke.c.

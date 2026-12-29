@@ -27,11 +27,12 @@ pub(crate) use parts::{Owner, Parts};
 
 pub(crate) struct Host {
     io: HlsIo,
+    list: u32,
     flag: Arc<AtomicBool>,
     stats: Rc<Cell<Counters>>,
     // SegmentFetcher can only return IoError. Keep richer adapter failures
     // through the current operation, even when the loader sanitizes its text.
-    failure: Cell<Option<Status>>,
+    failure: Rc<Cell<Option<Status>>>,
 }
 impl Host {
     fn fail(&self, status: Status) -> IoError {
@@ -64,6 +65,7 @@ impl Host {
         reload: bool,
     ) -> Result<Option<Stream>, IoError> {
         let uri = CString::new(uri).map_err(|_| self.fail(Status::Data))?;
+        request.list = self.list;
         request.uri = uri.as_ptr();
         let mut desc = HlsStream {
             struct_size: size_of::<HlsStream>() as _,
@@ -231,6 +233,7 @@ impl SegmentFetcher for Fetcher {
             f(
                 io.opaque,
                 &HlsRequest {
+                    list: self.host.list,
                     uri: uri.as_ptr(),
                     ..HlsRequest::segment(req)
                 },
@@ -283,7 +286,11 @@ pub(super) extern "C" fn huitzil_open_hls(
             .to_str()
             .map_err(|_| Status::Arg)?;
         let io = input(io)?;
-        if io.flags != 0 || io.open.is_none() || io.close.is_none() || io.read_at.is_none() {
+        if io.flags & !crate::ffi::HUITZIL_HLS_SEPARATE_AUDIO != 0
+            || io.open.is_none()
+            || io.close.is_none()
+            || io.read_at.is_none()
+        {
             return Err(Status::Arg);
         }
         let context = OpenContext::new(a, c)?;
@@ -292,36 +299,70 @@ pub(super) extern "C" fn huitzil_open_hls(
         }
         let host = Rc::new(Host {
             io,
+            list: 0,
             flag: context.flag.clone(),
             stats: context.stats.clone(),
-            failure: Cell::new(None),
+            failure: Default::default(),
         });
         let limits = Limits::default();
-        let loaded = host.result(huitzil_hls::load_media_playlist(uri, &limits, |uri| {
-            host.playlist(uri, false, &limits)?
-                .ok_or(IoError::UnexpectedEof)
-        }))?;
-        let fetcher = Fetcher {
-            host: host.clone(),
-            playlist_uri: loaded.playlist.uri.clone(),
-            reload_uri: None,
-            limits,
+        let (loaded, sound) = if io.flags == 0 {
+            let loaded = host.result(huitzil_hls::load_media_playlist(uri, &limits, |uri| {
+                host.playlist(uri, false, &limits)?
+                    .ok_or(IoError::UnexpectedEof)
+            }))?;
+            (loaded, None)
+        } else {
+            let mut loader = Lists {
+                main: host.clone(),
+                sound: Rc::new(Host {
+                    io,
+                    list: 1,
+                    flag: host.flag.clone(),
+                    stats: host.stats.clone(),
+                    failure: host.failure.clone(),
+                }),
+                limits,
+            };
+            let (loaded, sound) =
+                host.result(huitzil_hls::load_with_sound(uri, &limits, &mut loader))?;
+            (
+                loaded,
+                sound.map(|s| (loader.sound.parts(&s.playlist.uri, limits), s)),
+            )
         };
-        finish(
-            context,
-            Owner::Host(host),
-            Parts::Host(Box::new(fetcher)),
-            loaded,
-            out,
-        )
+        let fetcher = host.parts(&loaded.playlist.uri, limits);
+        finish(context, Owner::Host(host), fetcher, loaded, sound, out)
     })
 }
 
+struct Lists {
+    main: Rc<Host>,
+    sound: Rc<Host>,
+    limits: Limits,
+}
+impl huitzil_hls::PlaylistFetcher for Lists {
+    fn fetch(&mut self, uri: &str, sound: bool) -> Result<FetchedPlaylist, IoError> {
+        let host = if sound { &self.sound } else { &self.main };
+        host.playlist(uri, false, &self.limits)?
+            .ok_or(IoError::UnexpectedEof)
+    }
+}
+impl Host {
+    fn parts(self: &Rc<Self>, uri: &str, limits: Limits) -> Parts {
+        Parts::Host(Box::new(Fetcher {
+            host: self.clone(),
+            playlist_uri: uri.into(),
+            reload_uri: None,
+            limits,
+        }))
+    }
+}
 pub(crate) fn finish(
     context: OpenContext,
     host: Owner,
     fetcher: Parts,
     loaded: huitzil_hls::LoadedPlaylist,
+    sound: Option<(Parts, huitzil_hls::SoundPlaylist)>,
     out: *mut *mut Handle,
 ) -> Result<Status, Status> {
     let limits = Limits::default();
@@ -335,13 +376,18 @@ pub(crate) fn finish(
     if context.config.flags & 2 != 0 && context.config.struct_size >= 48 {
         options.start_time_us = Some(context.config.start_time_us);
     }
-    let demux = host.result(HlsDemuxer::open_with(
-        fetcher,
-        context.pool,
-        limits,
-        loaded.playlist,
-        options,
-    ))?;
+    let demux = host.result(match sound {
+        Some((audio, sound)) => HlsDemuxer::open_with_sound(
+            fetcher,
+            context.pool,
+            limits,
+            loaded.playlist,
+            options,
+            audio,
+            sound,
+        ),
+        None => HlsDemuxer::open_with(fetcher, context.pool, limits, loaded.playlist, options),
+    })?;
     let tracks = demux.tracks().iter().map(Metadata::new).collect();
     let info = Format {
         struct_size: size_of::<Format>() as _,

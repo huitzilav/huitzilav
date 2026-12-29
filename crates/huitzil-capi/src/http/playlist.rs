@@ -16,7 +16,13 @@ const MAGIC: &[u8; 7] = b"#EXTM3U";
 #[derive(Default)]
 pub(super) struct Download {
     parts: Arc<Parts>,
-    loaded: OnceLock<Arc<Mutex<Snapshot>>>,
+    loaded: OnceLock<Lists>,
+}
+
+type Cache = Arc<Mutex<Snapshot>>;
+struct Lists {
+    main: Cache,
+    sound: Option<(Cache, huitzil_hls::MediaRendition)>,
 }
 
 // CAPI-D47. Serialize updates to the list and its request deadline. Never
@@ -111,7 +117,7 @@ impl Download {
 
     pub fn load(&self, reader: Arc<SharedReader>, url: &str, format: u32) -> Result<(), Status> {
         let limits = Limits::default();
-        let Some(mut probe) = Self::identify(&reader, url, format, limits.max_hls_playlist_bytes)?
+        let Some(probe) = Self::identify(&reader, url, format, limits.max_hls_playlist_bytes)?
         else {
             return Ok(());
         };
@@ -122,43 +128,34 @@ impl Download {
             interrupt: Interrupter::new(),
             flag: Default::default(),
             stats: Default::default(),
-            failure: Cell::new(None),
-            request_error: Cell::new(None),
+            failure: Default::default(),
+            request_error: Default::default(),
             trusted: Cell::new(true),
-            opening: Cell::new(true),
+            opening: Rc::new(Cell::new(true)),
         };
-        let mut start = Instant::now();
-        let loaded = session.result(huitzil_hls::load_media_playlist(url, &limits, |uri| {
-            start = Instant::now();
-            session.fetch(uri, std::mem::take(&mut probe))
-        }))?;
-        if loaded
-            .playlist
-            .segments
-            .iter()
-            .any(|s| s.key.as_ref().is_some_and(|k| k.is_encrypted()))
-        {
-            return Err(Status::Unsupported);
-        }
-        let reload = Reload::new(
-            start,
-            loaded.playlist.target_duration,
-            reload::end(&loaded.playlist),
-        );
-        let live = loaded.playlist.playlist_type.is_none()
-            && loaded.playlist.media_sequence > 0
-            && !loaded.playlist.end_list;
-        let snapshot = Snapshot {
-            uri: loaded.playlist.uri.clone(),
-            loaded,
-            reload,
-            stats: session.stats.get(),
-            trusted: session.trusted.get(),
-            live,
-            latest: None,
-            generation: 0,
+        let mut loader = Loader {
+            main: &session,
+            probe,
+            start: Instant::now(),
+            sound: None,
         };
-        let _ = self.loaded.set(Arc::new(Mutex::new(snapshot)));
+        let (loaded, sound) =
+            session.result(huitzil_hls::load_with_sound(url, &limits, &mut loader))?;
+        let sound = if let Some(sound) = sound {
+            let (audio, start, _) = loader.sound.ok_or(Status::Internal)?;
+            let audio_list = LoadedPlaylist {
+                playlist: sound.playlist,
+                imports: loaded.imports.clone(),
+            };
+            Some((
+                Snapshot::new(audio_list, &audio, start, true)?,
+                sound.rendition,
+            ))
+        } else {
+            None
+        };
+        let main = Snapshot::new(loaded, &session, loader.start, sound.is_some())?;
+        let _ = self.loaded.set(Lists { main, sound });
         Ok(())
     }
 
@@ -171,7 +168,8 @@ impl Download {
         if !matches!(context.config.format, 0 | HLS) {
             return Err(Status::Arg);
         }
-        let cache = self.loaded.get().ok_or(Status::Internal)?;
+        let lists = self.loaded.get().ok_or(Status::Internal)?;
+        let cache = &lists.main;
         let mut snapshot = cache.lock().unwrap();
         context.stats.set(Counters {
             struct_size: size_of::<Counters>() as _,
@@ -186,9 +184,9 @@ impl Download {
             flag: context.flag.clone(),
             trusted: Cell::new(snapshot.trusted),
             stats: context.stats.clone(),
-            failure: Cell::new(None),
-            request_error: Cell::new(None),
-            opening: Cell::new(true),
+            failure: Default::default(),
+            request_error: Default::default(),
+            opening: Rc::new(Cell::new(true)),
         });
         if snapshot.live || snapshot.loaded.playlist.segments.is_empty() {
             session.result(snapshot.update(&session).map_err(Into::into))?;
@@ -200,11 +198,30 @@ impl Download {
             imports: snapshot.loaded.imports.clone(),
         };
         drop(snapshot);
+        let sound = if let Some((cache, rendition)) = &lists.sound {
+            let mut snapshot = cache.lock().unwrap();
+            let audio = Rc::new(Session {
+                trusted: Cell::new(snapshot.trusted),
+                ..session.as_ref().clone()
+            });
+            audio.result(snapshot.update(&audio).map_err(Into::into))?;
+            let fetch = Fetcher::new(audio, &snapshot, cache.clone());
+            Some((
+                hls::Parts::Network(Box::new(fetch)),
+                huitzil_hls::SoundPlaylist {
+                    playlist: snapshot.loaded.playlist.clone(),
+                    rendition: rendition.clone(),
+                },
+            ))
+        } else {
+            None
+        };
         let result = hls::finish(
             context,
             hls::Owner::Network(session.clone()),
             hls::Parts::Network(Box::new(fetcher)),
             loaded,
+            sound,
             out,
         );
         session.opening.set(false);
@@ -212,15 +229,74 @@ impl Download {
     }
 }
 
+type Requested = Option<Result<Pending, IoError>>;
+// CAPI-D48. Start both children with the master’s trust. Only request accounting,
+// interruption and the error of this operation belong to the whole film.
+struct Loader<'a> {
+    main: &'a Session,
+    probe: bool,
+    start: Instant,
+    sound: Option<(Session, Instant, Requested)>,
+}
+impl huitzil_hls::PlaylistFetcher for Loader<'_> {
+    fn upcoming_sound(&mut self, uri: &str) {
+        let audio = self.main.clone();
+        let start = Instant::now();
+        let pending = audio.start(uri, false, false);
+        self.sound = Some((audio, start, Some(pending)));
+    }
+    fn fetch(&mut self, uri: &str, sound: bool) -> Result<FetchedPlaylist, IoError> {
+        if sound {
+            let (session, _, pending) = self.sound.as_mut().ok_or(IoError::UnexpectedEof)?;
+            session.receive(pending.take().ok_or(IoError::UnexpectedEof)??, false)
+        } else {
+            self.start = Instant::now();
+            self.main.fetch(uri, std::mem::take(&mut self.probe))
+        }
+    }
+}
+
+impl Snapshot {
+    fn new(
+        loaded: LoadedPlaylist,
+        session: &Session,
+        start: Instant,
+        joined: bool,
+    ) -> Result<Cache, Status> {
+        let list = &loaded.playlist;
+        if list
+            .segments
+            .iter()
+            .any(|s| s.key.as_ref().is_some_and(|k| k.is_encrypted()))
+        {
+            return Err(Status::Unsupported);
+        }
+        let reload = Reload::new(start, list.target_duration, reload::end(list));
+        let live =
+            joined || list.playlist_type.is_none() && list.media_sequence > 0 && !list.end_list;
+        Ok(Arc::new(Mutex::new(Self {
+            uri: list.uri.clone(),
+            loaded,
+            reload,
+            stats: session.stats.get(),
+            trusted: session.trusted.get(),
+            live,
+            latest: None,
+            generation: 0,
+        })))
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct Session {
     reader: Arc<SharedReader>,
     parts: Arc<Parts>,
     interrupt: Interrupter,
     flag: Arc<AtomicBool>,
     stats: Rc<Cell<Counters>>,
-    failure: Cell<Option<Status>>,
-    request_error: Cell<Option<HttpErrorKind>>,
-    opening: Cell<bool>,
+    failure: Rc<Cell<Option<Status>>>,
+    request_error: Rc<Cell<Option<HttpErrorKind>>>,
+    opening: Rc<Cell<bool>>,
     trusted: Cell<bool>,
 }
 
@@ -295,6 +371,9 @@ impl Session {
     }
     fn fetch(&self, uri: &str, probe: bool) -> Result<FetchedPlaylist, IoError> {
         let pending = self.start(uri, false, false)?;
+        self.receive(pending, probe)
+    }
+    fn receive(&self, pending: Pending, probe: bool) -> Result<FetchedPlaylist, IoError> {
         let segment = self.request_error.take();
         let result = self.wait(pending, false);
         // If the list is gone too, that explains the missing segment.

@@ -28,7 +28,8 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 ## Missing
 
 - **Encrypted streams.** HLS refuses them with "unsupported". Matroska leaves out encrypted tracks. In MP4 there is no check yet: an encrypted track appears with an unknown codec.
-- **HLS:** live lists require a single quality with sound in the same playlist. The packet source still requires a fixed start.
+- **HLS:** one quality and one selected audio rendition. No packed audio or switching between renditions.
+  The packet source still requires a fixed start and sound in the same playlist.
   Playlists and segments come over HTTP/1.1, also where a film in one file would use HTTP/2 or HTTP/3.
 - **HDR10+ in HEVC and AV1 streams** isn't read from the pictures themselves. What the container carries is passed on.
 - **DTS:X is reported as DTS-HD MA.** No public document says how to tell them apart. It plays as DTS-HD MA.

@@ -359,7 +359,7 @@ static void validation(void) {
     assert(huitzil_open_hls(NULL,&io,NULL,NULL,&out)==HUITZIL_E_ARG);
     for (int i=0;i<5;i++) {
         huitzil_hls_io bad=io;
-        if (i==0) bad.flags=1;
+        if (i==0) bad.flags=2;
         if (i==1) bad.struct_size=4;
         if (i==2) bad.open=NULL;
         if (i==3) bad.read_at=NULL;

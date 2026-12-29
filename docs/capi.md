@@ -1,6 +1,6 @@
 # C interface (`huitzil-capi`)
 
-The engine's C interface (ABI 1.17) includes a shared library, a static library and one hand-written header,
+The engine's C interface (ABI 1.18) includes a shared library, a static library and one hand-written header,
 [huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files on disk and [on the network](#files-from-the-network), [HLS](capi-hls.md), [sound decoders](#sound-decoders) and [subtitle drawing](#subtitle-drawing).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
 
@@ -256,8 +256,9 @@ Each `huitzil_open_http` starts its own film from this list. Pass AUTO or HLS in
 The [HLS start hint, seek tolerance and list information](capi-hls.md) work as for callback playback.
 A growing list can return `HUITZIL_E_NOT_READY`. Try again later. The reader limits reloads to once per
 target duration, or half that after an unchanged list. Opening an empty or rolling list again uses the latest snapshot and refreshes it when due.
-See [Live lists](capi-hls.md#live-lists) for the window, pause and recovery calls. Encryption, multiple qualities
-and separate audio playlists remain unsupported. Use `huitzil_seek` on the film. It cannot use `huitzil_resume`.
+See [Live lists](capi-hls.md#live-lists) for the window, pause and recovery calls. HTTP follows a separate sound playlist
+automatically with `hls_separate_audio` (ABI 1.18). Each list has its own reload deadline and redirect history.
+Encryption and multiple qualities remain unsupported. Use `huitzil_seek` on the film. It cannot use `huitzil_resume`.
 
 Playlist and segment requests use HTTP/1.1 even when the client allows newer versions. They reuse the client's
 connections. Relative addresses use the final location after redirects. User-Agent follows every request.

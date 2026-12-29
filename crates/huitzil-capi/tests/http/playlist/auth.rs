@@ -230,3 +230,90 @@ fn foreign_master_cannot_restore_headers_at_origin() {
         seen.clear();
     }
 }
+
+fn sound_files() -> Files {
+    let mut data = Files::new();
+    data.insert("index.m3u8".into(),b"#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"sound\",URI=\"fmp4-audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"a\"\nfmp4-video.m3u8\n".to_vec());
+    for name in [
+        "fmp4-video.m3u8",
+        "fmp4-audio.m3u8",
+        "fmp4-video.m4s",
+        "fmp4-audio.m4s",
+    ] {
+        data.insert(
+            name.into(),
+            std::fs::read(format!("../huitzil-hls/tests/sound/{name}")).unwrap(),
+        );
+    }
+    data
+}
+
+#[test]
+fn sound_redirect_and_callbacks() {
+    let data = sound_files();
+    assert!(reference_flags(&data, &config(), 0, HUITZIL_E_UNSUPPORTED).is_null());
+    let local = reference_flags(&data, &config(), HUITZIL_HLS_SEPARATE_AUDIO, 0);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    let remote = data.clone();
+    let foreign = Server::new(None, move |r, w| {
+        seen.lock().unwrap().push(path(r).to_owned());
+        if r.contains("x-session:") {
+            return status(w, 403);
+        }
+        serve(&remote, r, w)
+    });
+    let to = foreign.url.replace("/file", "/fmp4-audio.m3u8");
+    let remote = data.clone();
+    let seen = log.clone();
+    let original = Server::new(None, move |r, w| {
+        if !r.contains("x-session: renewed") {
+            return status(w, 403);
+        }
+        if path(r) == "fmp4-audio.m3u8" {
+            return redirect(w, &to);
+        }
+        seen.lock().unwrap().push(path(r).to_owned());
+        serve(&remote, r, w)
+    });
+    let h = download(
+        &url(&original),
+        HttpRequest {
+            headers: &header(),
+            header_count: 1,
+            ..Default::default()
+        },
+    );
+    let remote = film(h);
+    playback::compare(&[local, remote]);
+    // SAFETY: Both sources and descriptors live until the last call.
+    unsafe {
+        assert_eq!(huitzil_destroy(local), 0);
+        assert_eq!(huitzil_destroy(remote), 0);
+        assert_eq!(huitzil_http_destroy(h), 0);
+    }
+    let seen = log.lock().unwrap();
+    for name in ["index.m3u8", "fmp4-video.m3u8", "fmp4-audio.m3u8"] {
+        assert_eq!(seen.iter().filter(|p| *p == name).count(), 1);
+    }
+    assert!(seen.iter().any(|p| p == "fmp4-audio.m4s"));
+    assert!(seen.iter().any(|p| p == "fmp4-video.m4s"));
+}
+
+#[test]
+fn sound_gone() {
+    let data = sound_files();
+    let server = Server::new(None, move |r, w| {
+        if path(r) == "fmp4-audio.m3u8" {
+            return status(w, 410);
+        }
+        serve(&data, r, w)
+    });
+    let h = download(&url(&server), Default::default());
+    // SAFETY: The download stays live during the wait and info lookup.
+    unsafe {
+        assert_eq!(huitzil_http_wait(h, 15000), HUITZIL_E_IO);
+        assert_eq!(info(h).http_status, 410);
+        assert_eq!(huitzil_http_destroy(h), 0);
+    }
+}
