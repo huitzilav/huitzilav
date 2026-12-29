@@ -1599,19 +1599,17 @@ fn open_run<F: SegmentFetcher, A: Allocator>(
                 || for_seek
                     && (!shared.borrow().playlist.end_list
                         || shared.borrow().hint_phase != start::Phase::Off);
-            let d = if growing_seek {
-                TsDemuxer::open_growing(source, allocator.clone(), limits, |_| {
-                    let mut st = shared.borrow_mut();
-                    if matches!(st.pending_event, Some(Error::NotReady)) {
-                        st.pending_event = None;
-                        true
-                    } else {
-                        false
-                    }
-                })
-            } else {
-                TsDemuxer::open(source, allocator.clone(), limits)
-            }
+            // Only a few packets are needed to begin with, or tiny segments are all fetched before
+            // the first of them is looked at.
+            let d = TsDemuxer::open_growing(source, allocator.clone(), limits, |_| {
+                let mut st = shared.borrow_mut();
+                if growing_seek && matches!(st.pending_event, Some(Error::NotReady)) {
+                    st.pending_event = None;
+                    true
+                } else {
+                    false
+                }
+            })
             .map_err(|e| map_ts_err(e, shared))?;
             Ok(InnerDemuxer::Ts(Box::new(d)))
         }

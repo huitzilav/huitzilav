@@ -364,9 +364,9 @@ fn open_announces_the_next_segment_last() {
             self.0.borrow_mut().push(format!("next {name}"));
         }
     }
-    // The open reads both short TS segments. The init announces the first media segment.
+    // The init announces the first media segment.
     for (name, start, expected) in [
-        ("ts_vod", None, vec!["next seg2.ts"]),
+        ("ts_vod", None, vec!["next seg1.ts"]),
         ("fmp4_vod", None, vec!["next seg0.m4s", "next seg1.m4s"]),
         (
             "fmp4_vod",

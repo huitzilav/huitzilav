@@ -76,3 +76,18 @@ fn interrupted_skip_keeps_segment_times() {
     };
     assert_eq!(sequence, 130);
 }
+
+#[test]
+fn skips_ask_only_for_segments_they_need() {
+    let s = Server::new("mpegts");
+    let mut d = s.reference();
+    let start = d.start_us();
+    let mut counts = vec![s.0.borrow().requests.len()];
+    for second in [25, 3, 37, 12] {
+        s.0.borrow_mut().requests.clear();
+        d.seek(start + second * 1_000_000 + 600_000).unwrap();
+        counts.push(s.0.borrow().requests.len());
+    }
+    // The segment itself and the next one, whose first picture is behind the target.
+    assert!(counts.iter().all(|n| *n <= 2), "{counts:?}");
+}
