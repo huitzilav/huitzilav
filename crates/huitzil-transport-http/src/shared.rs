@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! HTTP-D54. Only the current read owns the source. Close never waits for it.
 use super::*;
-use std::sync::{Condvar, Mutex, atomic::AtomicBool, mpsc};
+use std::sync::{Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 impl HttpClient {
@@ -47,7 +47,7 @@ pub struct SharedReader {
     restart: Mutex<Pending<Restart>>,
     pub(crate) cancel: Arc<CancelInner>,
     stats: Arc<StatsInner>,
-    failed: AtomicBool,
+    error: Mutex<Option<HttpErrorKind>>,
     info: std::sync::OnceLock<(u64, bool)>,
     pipe: std::sync::OnceLock<own::Handle>,
 }
@@ -72,7 +72,7 @@ impl SharedReader {
                 ..CancelInner::new()
             }),
             stats: Default::default(),
-            failed: AtomicBool::new(false),
+            error: Default::default(),
             info: Default::default(),
             pipe: Default::default(),
         }
@@ -101,7 +101,12 @@ impl SharedReader {
             return Err(HttpErrorKind::Aborted);
         }
         *state = State::Closed;
-        match result? {
+        let opened = result.inspect_err(|&error| {
+            if !matches!(error, HttpErrorKind::Aborted | HttpErrorKind::Interrupted) {
+                *self.error.lock().unwrap() = Some(error);
+            }
+        })?;
+        match opened {
             Opened::Ranged(pipe, size) => {
                 let pipe = self.pipe.get_or_init(|| pipe);
                 pipe.resize(self.cancel.capacity(self.cfg.stream_buffer as usize) as u32);
@@ -110,7 +115,10 @@ impl SharedReader {
                 Ok(size)
             }
             Opened::Standard(source) => {
-                let size = source.size().ok_or(HttpErrorKind::NoLength)?;
+                let size = source.size().ok_or_else(|| {
+                    *self.error.lock().unwrap() = Some(HttpErrorKind::NoLength);
+                    HttpErrorKind::NoLength
+                })?;
                 let _ = self.info.set((size, source.seekable()));
                 *state = State::Ready(source);
                 Ok(size)
@@ -281,8 +289,11 @@ impl SharedReader {
             return Err(HttpErrorKind::Aborted);
         }
         self.cancel.view.lock().unwrap().take();
-        if result != Err(HttpErrorKind::Interrupted) {
-            self.failed.store(result.is_err(), Ordering::Release);
+        if !matches!(
+            result,
+            Err(HttpErrorKind::Interrupted | HttpErrorKind::Aborted)
+        ) {
+            *self.error.lock().unwrap() = result.err();
         }
         *state = current;
         self.ready.notify_all();
@@ -421,9 +432,15 @@ impl SharedReader {
         drop(old);
     }
 
-    /// Whether the last completed read failed. Closing leaves the answer unchanged.
+    /// Why opening or the last completed read failed. A successful read clears it.
+    /// Closing and interrupting a read leave it unchanged (HTTP-D102).
+    pub fn last_error(&self) -> Option<HttpErrorKind> {
+        *self.error.lock().unwrap()
+    }
+
+    /// Whether opening or the last completed read failed.
     pub fn last_read_failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
+        self.last_error().is_some()
     }
 
     /// Snapshot counters shared by all views of this file.

@@ -72,7 +72,11 @@ fn length_and_failure() {
     let mut b = ServerBehavior::new(synthetic_data(100000));
     b.unknown_total = true;
     let s = TestServer::start(b);
-    assert_eq!(reader(&s).open(), Err(HttpErrorKind::NoLength));
+    let r = reader(&s);
+    assert_eq!(r.open(), Err(HttpErrorKind::NoLength));
+    r.close();
+    assert_eq!(r.last_error(), Some(HttpErrorKind::NoLength));
+    assert!(r.last_read_failed());
     let mut b = ServerBehavior::new(synthetic_data(100000));
     b.fixed_status = Some(418);
     b.fixed_status_after = 1;
@@ -81,7 +85,13 @@ fn length_and_failure() {
     r.open().unwrap();
     assert_eq!(r.read_at(90000, &mut [0]), Err(HttpErrorKind::Status(418)));
     assert!(r.last_read_failed());
+    let interrupt = Interrupter::new();
+    interrupt.interrupt();
+    let mut view = r.view(0).with_interrupter(interrupt);
+    assert_eq!(view.read(&mut [0]), Err(HttpErrorKind::Interrupted));
+    assert_eq!(r.last_error(), Some(HttpErrorKind::Status(418)));
     assert_eq!(r.read_at(0, &mut [0]), Ok(1));
+    assert_eq!(r.last_error(), None);
     assert!(!r.last_read_failed());
     assert!(r.read_at(0, &mut []).is_err());
     assert_eq!(r.read_at(100000, &mut []), Ok(0));
