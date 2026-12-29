@@ -1071,7 +1071,19 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         };
         let mut failure = None;
         if len > 0 && block.flags & 6 == 0 && st.encodings.is_empty() {
-            match self.allocator.alloc(len) {
+            // Memory need not be cleared before all of it is filled from the buffer.
+            let known = self.reader.buffered(len);
+            let copied = known.is_some();
+            let memory = match known {
+                Some(bytes) => self.allocator.alloc_copy(bytes),
+                None => self.allocator.alloc(len),
+            };
+            match memory {
+                Ok(buf) if copied => {
+                    self.reader.consume(len);
+                    block.payload = BlockPayload::Direct(buf);
+                    return Ok(Some(block));
+                }
                 Ok(mut buf) => {
                     let retry =
                         start.filter(|_| self.file_primary.is_some() && !self.reader.seekable());

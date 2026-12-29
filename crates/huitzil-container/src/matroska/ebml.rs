@@ -590,6 +590,11 @@ impl<S: ByteSource> StreamReader<S> {
         Ok(&self.buf[self.buf_pos..self.buf_pos + take])
     }
 
+    /// The next `n` bytes, if all of them are in the buffer.
+    pub(crate) fn buffered(&self, n: usize) -> Option<&[u8]> {
+        self.buf[self.buf_pos..self.buf_len].get(..n)
+    }
+
     /// Consumes `n` bytes already in the buffer.
     pub(crate) fn consume(&mut self, n: usize) {
         let avail = self.buf_len.saturating_sub(self.buf_pos);

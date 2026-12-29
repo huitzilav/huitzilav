@@ -125,17 +125,32 @@ impl HostBuffer for Storage {
         unsafe { std::slice::from_raw_parts_mut(self.0.data, self.0.size as usize) }
     }
 }
-impl Allocator for Aligned {
-    fn alloc(&mut self, size: usize) -> Result<PacketBuf, AllocError> {
+impl Aligned {
+    fn filled(size: usize, source: Option<&[u8]>) -> Result<PacketBuf, AllocError> {
         let mut p = Packet::new();
         p.size = size as _;
         p.data = allocate(ptr::null_mut(), p.size, 64, &mut p.token).cast();
         if p.data.is_null() {
             return Err(AllocError::OutOfMemory { requested: size });
         }
-        // SAFETY: allocate reserves size + 64 bytes beyond the header.
-        unsafe { p.data.write_bytes(0, size + 64) }
+        // SAFETY: allocate reserves size + 64 bytes beyond the header, apart from the live source.
+        unsafe {
+            if let Some(bytes) = source {
+                p.data.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+                p.data.add(size).write_bytes(0, 64);
+            } else {
+                p.data.write_bytes(0, size + 64);
+            }
+        }
         Ok(PacketBuf::Host(Box::new(Storage(p))))
+    }
+}
+impl Allocator for Aligned {
+    fn alloc(&mut self, size: usize) -> Result<PacketBuf, AllocError> {
+        Self::filled(size, None)
+    }
+    fn alloc_copy(&mut self, bytes: &[u8]) -> Result<PacketBuf, AllocError> {
+        Self::filled(bytes.len(), Some(bytes))
     }
 }
 pub fn transfer(data: PacketBuf) -> Result<Packet, i32> {
