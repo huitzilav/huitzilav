@@ -47,6 +47,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
         let Some(bytes) = self.fetcher.reload_playlist()? else {
             return Ok(false);
         };
+        self.reloads += 1;
         let parsed = parse_with_options(
             &bytes,
             self.fetcher.reload_uri().unwrap_or(&self.playlist.uri),

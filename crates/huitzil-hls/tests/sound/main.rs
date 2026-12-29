@@ -14,6 +14,9 @@ struct State {
     /// Ticks by which fMP4 fragments start later than in the file.
     later: u64,
     next: Option<Vec<u8>>,
+    /// Sent in full with every reload once `next` is gone, as by a server.
+    current: Option<Vec<u8>>,
+    reloads: usize,
 }
 #[derive(Default, Clone)]
 struct Server(Rc<RefCell<State>>);
@@ -58,7 +61,9 @@ impl SegmentFetcher for Server {
             .push((init.is_some(), media.kind));
     }
     fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
-        Ok(self.0.borrow_mut().next.take())
+        let mut s = self.0.borrow_mut();
+        s.reloads += 1;
+        Ok(s.next.take().or_else(|| s.current.clone()))
     }
 }
 fn list(fmt: &str, part: &str) -> MediaPlaylist {

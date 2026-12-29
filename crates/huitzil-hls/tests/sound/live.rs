@@ -109,6 +109,71 @@ fn sound_growth() {
     }
 }
 
+// HLS-D44. Reading is much faster than playback, so each packet of one list must not ask a server
+// for the other. An answer without a request costs nothing, so it stays as prompt as it was.
+#[test]
+fn list_without_news_is_asked_for_at_intervals() {
+    for (fmt, stall_sound) in FORMATS.into_iter().flat_map(|f| [(f, true), (f, false)]) {
+        for sent in [true, false] {
+            let v = Server::default();
+            let a = Server::default();
+            let video = list(fmt, "video");
+            let audio = list(fmt, "audio");
+            let mut d = open(
+                &v,
+                &a,
+                media(snapshot(&video, 0, 6, false)),
+                media(snapshot(&audio, 0, 4, false)),
+                None,
+            )
+            .unwrap();
+            let (stalled, old, whole) = if stall_sound {
+                update(&v, &video, 0, 40, false);
+                (
+                    &a,
+                    snapshot(&audio, 0, 4, false),
+                    snapshot(&audio, 0, 27, false),
+                )
+            } else {
+                update(&a, &audio, 0, 27, false);
+                (
+                    &v,
+                    snapshot(&video, 0, 6, false),
+                    snapshot(&video, 0, 40, false),
+                )
+            };
+            if sent {
+                stalled.0.borrow_mut().current = Some(old)
+            }
+            let half = if stall_sound { 1_000_000 } else { 500_000 };
+            let mut packets = 0;
+            let mut last = (0, i64::MIN);
+            while let Ok(p) = d.read_packet() {
+                let now = (stalled.0.borrow().reloads, time(&d, &p.unwrap()));
+                if now.0 > 0 {
+                    packets += 1
+                }
+                if now.0 > last.0 {
+                    if sent {
+                        assert!(now.0 == last.0 + 1 && now.1.saturating_sub(last.1) >= half);
+                    }
+                    last = now
+                }
+            }
+            let asked = stalled.0.borrow().reloads;
+            assert!(asked > 0 && packets > 3);
+            assert_eq!(asked < packets, sent);
+            // The host has waited after each of these, so each of them asks.
+            for n in 1..=3 {
+                assert!(matches!(d.read_packet(), Err(Error::NotReady)));
+                assert_eq!(stalled.0.borrow().reloads, asked + n);
+            }
+            stalled.0.borrow_mut().current = Some(whole);
+            while d.read_packet().unwrap().is_some() {}
+        }
+    }
+}
+
 #[test]
 fn sound_rolling() {
     // After a pause only the list that is read first has been asked for again.

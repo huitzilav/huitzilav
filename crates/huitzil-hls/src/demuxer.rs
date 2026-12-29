@@ -120,6 +120,8 @@ struct SharedChain<F: SegmentFetcher> {
     seg_source: Option<F::Source>,
     seg_pos: u64,
     run_ended: bool,
+    /// Lists received since the open. A fetcher that answers without asking doesn't count.
+    reloads: u64,
     /// Virtual byte offset already consumed by the inner demuxer.
     virtual_pos: u64,
     /// Optional bytes already peeked at offset 0 for format sniffing.
@@ -667,6 +669,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             seg_source: None,
             seg_pos: 0,
             run_ended: false,
+            reloads: 0,
             virtual_pos: 0,
             peek_buf: Vec::new(),
             peek_pos: 0,

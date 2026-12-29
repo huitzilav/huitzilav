@@ -107,7 +107,8 @@ As for files, a blocked callback can't be broken by the library: the host cancel
   The first variant’s audio group supplies the first DEFAULT, then the first AUTOSELECT, then the first entry.
   There is no manual choice or switching. Sound must be in TS or fragmented MP4.
   One handle reports both sets of tracks and their common window. List counts, durations and start come from the picture.
-  Both lists must end for ENDED. If sound is late after a seek, read again after NOT_READY.
+  Both lists must end for ENDED. While one list has nothing new, the other goes on for one target duration.
+  Meanwhile the waiting list is requested again after every half target duration of packets, not with each one. If sound is late after a seek, read again after NOT_READY.
   After a seek the first sound can be up to 100 ms, or one packet if that is longer, behind the picture (HLS-D42). Its times are exact, so play it at its time.
 - **Growing playlists** (for example Silo's streams with copied video): the library reloads when it needs a segment that isn't listed yet. If there is nothing
   new, the call returns `HUITZIL_E_NOT_READY`. This is not the end and not a failure: the host waits and calls again. To limit the request

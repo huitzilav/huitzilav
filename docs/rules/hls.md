@@ -223,9 +223,12 @@ Retry a failed sound seek from the new picture landing and omit earlier sound. S
 
 Use the intersection of the two windows and clamp the picture’s live point to it. Either list can roll. Both must end.
 Refresh both lists. While one waits, hold the other at one target duration beyond the waiting list’s end.
+While one has nothing new and the other goes on, ask for the first again once the other is half a target duration further, or after a wait
+was reported. Packets come much faster than they play, so asking with each of them would be a flood. A fetcher that answers without a request
+is still asked each time.
 An unavailable sound seek waits on subsequent reads. Either list can put the handle behind the window.
 Then ask for both, or the two lists of different age would have no time in common.
-See sound_growth, sound_rolling, sound_late_seek and sound_reload_errors.
+See sound_growth, sound_rolling, sound_late_seek, sound_reload_errors and list_without_news_is_asked_for_at_intervals.
 
 ## HLS-D45 — Sound hints
 

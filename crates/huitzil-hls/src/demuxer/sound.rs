@@ -25,6 +25,8 @@ struct Head {
     packet: Option<Packet>,
     time: Option<i64>,
     done: bool,
+    /// The other list's time and the number of reloads when this list last had nothing new.
+    asked: Option<(i64, u64)>,
 }
 
 fn waiting(result: Result<(), Error>) -> Result<bool, Error> {
@@ -36,6 +38,25 @@ fn waiting(result: Result<(), Error>) -> Result<bool, Error> {
 }
 
 impl Head {
+    /// HLS-D44. Packets come much faster than they play. Without news ask again once the other
+    /// list is half a target duration on, or after the caller has waited.
+    fn due<F: SegmentFetcher, A: Allocator>(&self, own: &HlsDemuxer<F, A>, other: &Self) -> bool {
+        self.asked.is_none_or(|(at, reloads)| {
+            let half = i64::try_from(own.target_duration_us() / 2).unwrap_or(i64::MAX);
+            own.reloads() != reloads || other.time.is_some_and(|t| t.saturating_sub(at) >= half)
+        })
+    }
+    fn note<F: SegmentFetcher, A: Allocator>(
+        &mut self,
+        own: &HlsDemuxer<F, A>,
+        before: u64,
+        waits: bool,
+        other: &Self,
+    ) {
+        let reloads = own.reloads();
+        self.asked =
+            (waits && reloads != before).then_some((other.time.unwrap_or(i64::MIN), reloads));
+    }
     fn can_advance<F: SegmentFetcher, A: Allocator>(&self, other: &HlsDemuxer<F, A>) -> bool {
         self.packet.is_some()
             && self.time.is_none_or(|t| {
@@ -73,6 +94,10 @@ fn estimate(playlist: &MediaPlaylist, sequence: u64, at: i64) -> Option<usize> {
 }
 
 impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
+    fn reloads(&self) -> u64 {
+        self.shared.borrow().reloads
+    }
+
     /// Open the selected external audio rendition on the picture clock (HLS-D41–42).
     pub fn open_with_sound(
         fetcher: F,
@@ -414,6 +439,26 @@ impl<F: SegmentFetcher, A: Allocator> Sound<F, A> {
         Ok(())
     }
 
+    fn picture_waits(&mut self, main: &mut HlsDemuxer<F, A>) -> Result<bool, Error> {
+        if !self.picture.due(main, &self.audio) {
+            return Ok(true);
+        }
+        let before = main.reloads();
+        let waits = waiting(self.picture(main))?;
+        self.picture.note(main, before, waits, &self.audio);
+        Ok(waits)
+    }
+
+    fn audio_waits(&mut self) -> Result<bool, Error> {
+        if !self.audio.due(&self.reader, &self.picture) {
+            return Ok(true);
+        }
+        let before = self.reader.reloads();
+        let waits = waiting(self.audio())?;
+        self.audio.note(&self.reader, before, waits, &self.picture);
+        Ok(waits)
+    }
+
     fn overdue(&self) -> bool {
         self.reader.unopened_run.is_some_and(|run| {
             let listed = self.reader.estimated_segment_start_us(run);
@@ -423,8 +468,8 @@ impl<F: SegmentFetcher, A: Allocator> Sound<F, A> {
     }
 
     fn read(&mut self, main: &mut HlsDemuxer<F, A>) -> Result<Option<Packet>, Error> {
-        let picture_wait = waiting(self.picture(main))?;
-        let audio_wait = waiting(self.audio())?;
+        let picture_wait = self.picture_waits(main)?;
+        let audio_wait = self.audio_waits()?;
         let clock_wait = self.reader.clock.as_ref().unwrap().waiting && self.pending.is_none();
         if clock_wait && self.overdue() {
             // The picture has gone past the break the sound waits at.
@@ -440,6 +485,8 @@ impl<F: SegmentFetcher, A: Allocator> Sound<F, A> {
             || audio_wait && !clock_wait && !self.picture.can_advance(&self.reader)
             || clock_wait && picture_wait
         {
+            self.picture.asked = None;
+            self.audio.asked = None;
             return Err(Error::NotReady);
         }
         if self.picture.packet.is_some()
