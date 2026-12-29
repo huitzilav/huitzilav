@@ -81,8 +81,8 @@ cargo run --release -p huitzil-transport-http --example packets -- https://examp
 ### In C
 
 Build the library with `cargo build --release -p huitzil-capi`, include [huitzil.h](crates/huitzil-capi/include/huitzil.h) and link with `-lhuitzil`. The app
-supplies the bytes through a callback, so it keeps its own files and network code. [packets.c](crates/huitzil-capi/examples/packets.c) is a small complete program, [sound.c](crates/huitzil-capi/examples/sound.c) decodes
-the sound of a film, [subtitles.c](crates/huitzil-capi/examples/subtitles.c) draws a subtitle, and [the C interface](docs/capi.md) explains the rules. The HTTP reader is only available from Rust so far.
+can supply bytes through a callback or use the built-in [HTTP reader](crates/huitzil-capi/examples/network.c). [packets.c](crates/huitzil-capi/examples/packets.c) is a small complete program, [sound.c](crates/huitzil-capi/examples/sound.c) decodes
+the sound of a film, [subtitles.c](crates/huitzil-capi/examples/subtitles.c) draws a subtitle, and [the C interface](docs/capi.md) explains the rules.
 
 ## What is where
 

@@ -199,7 +199,8 @@ Set `cfg.plays_from` when a film goes on somewhere in the middle, because the re
 | `MiddleIndexAtEnd` | A Matroska file that is resumed | Up to half the time right after another film ([measurements](line-speed.md#the-index-at-the-end)) |
 
 The wrong one only costs time, up to 0.3 s on a distant line.
-The option has no effect on `HttpSource` or the C interface.
+The option has no effect on `HttpSource`. In C, set `HUITZIL_HTTP_RESUMES` and the expected format in
+`huitzil_http_request`. See [Files from the network](capi.md#files-from-the-network).
 
 Set `cfg.http2 = true` alongside `cfg.own_connections` to offer HTTP/2 over direct HTTPS
 (HTTP-D64). The setting defaults to false. The Cargo feature

@@ -1,7 +1,7 @@
 # C interface (`huitzil-capi`)
 
-The engine's C interface, ABI 1.15: a shared library, a static library and one hand-written header,
-[huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files, [HLS](capi-hls.md), [sound decoders](#sound-decoders) and [subtitle drawing](#subtitle-drawing).
+The engine's C interface, ABI 1.16: a shared library, a static library and one hand-written header,
+[huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files on disk and [on the network](#files-from-the-network), [HLS](capi-hls.md), [sound decoders](#sound-decoders) and [subtitle drawing](#subtitle-drawing).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
 
 The header is the reference for layouts and numbers. This page explains the contracts and the reasons for them. The
@@ -16,21 +16,21 @@ The header is the reference for layouts and numbers. This page explains the cont
    - **Unknown:** an unknown time or duration is `INT64_MIN`, an unknown size is `UINT64_MAX`, and an absent buffer is `NULL` with size 0.
    - **Widths:** sizes and offsets are 64-bit.
 3. **Versioned growth.**
-   - Every struct starts with `uint32_t struct_size` and, except for `huitzil_config`, ends in reserved zero words.
+   - Except for the fixed pairs `huitzil_header` and `huitzil_bytes`, every struct starts with `uint32_t struct_size` and, except for `huitzil_config`, ends in reserved zero words.
    - The library reads and writes only the bytes it knows. New fields use reserved words or are appended.
    - `huitzil_abi_version()` returns the major version in the high 16 bits and the minor in the low 16. The major changes only on a break,
      the minor on an added export or field. `huitzil_has_capability(name)` answers feature questions such as `hls`.
-4. **Explicit work.** Only open, read, seek, resume and the attachment read touch I/O. Queries after open never read ahead. The engine never
+4. **Explicit work.** With host I/O only open, read, seek, resume and the attachment read touch I/O. Queries after open never read ahead. The engine never
    decodes to learn parameters, and it decodes sound only through a decoder that the host opens.
 5. **Made for constrained devices.**
-   - **Threads:** the library starts none.
+   - **Threads:** only the network reader starts threads. It can read ahead while the app plays.
    - **Memory:** it stays bounded by the engine's default `Limits`. The interface has no setting for them.
    - **Copies:** payloads go into memory the host allocated, which can be the decoder's input buffer.
      The [architecture](architecture.md#the-byte-source) says why that matters.
 
 ## Objects and calls
 
-All calls return an `int32_t`. For most it is a status code, where 0 and above mean success.
+Most calls return an `int32_t` status code, where 0 and above mean success.
 
 | Call | What it does |
 |---|---|
@@ -64,13 +64,13 @@ The calls for HLS are in [capi-hls.md](capi-hls.md). `huitzil_ass_font_names` is
 |---|---|
 | `HUITZIL_E_ARG` | Null pointer, struct too small, or index out of range |
 | `HUITZIL_E_DATA` | Malformed input. After a packet read, the next call goes on at the next place it recognises |
-| `HUITZIL_E_IO` | A callback failed |
+| `HUITZIL_E_IO` | A callback or a network request failed |
 | `HUITZIL_E_UNSUPPORTED` | Not handled, for example an unknown format or encrypted HLS |
-| `HUITZIL_E_NOMEM` | The allocator returned NULL |
+| `HUITZIL_E_NOMEM` | The allocator returned NULL or the opening thread could not start |
 | `HUITZIL_E_LIMIT` | A size above one of the `Limits`, a buffer too short in `huitzil_ass_font_names`, or a full queue in `huitzil_subtitles_push` |
-| `HUITZIL_E_ABORTED` | The interrupt or the abort callback stopped the call |
+| `HUITZIL_E_ABORTED` | An interrupt, an abort callback or a closed download stopped the call |
 | `HUITZIL_E_NOT_CONTINUATION` | `huitzil_resume` got a stream that doesn't match, or the tracks changed within an HLS stream |
-| `HUITZIL_E_NOT_READY` | A growing HLS playlist needs more segments. Retry later |
+| `HUITZIL_E_NOT_READY` | A growing HLS playlist needs more segments or the wait for a download timed out. Retry later |
 | `HUITZIL_E_NO_MEDIA` | An ended HLS list had only runs without a map and without a byte |
 | `HUITZIL_E_INTERNAL` | A caught panic. The handle is now poisoned, and every later call except interrupt and destroy returns this code |
 
@@ -166,8 +166,8 @@ borrowed pointers remain valid until destroy. Use the same single-caller rule as
 
 ## Threading
 
-- **Single caller:** a handle is used by one thread at a time. Separate handles are independent.
-- **Exception:** `huitzil_interrupt` is safe from any thread. It sets an atomic flag and never touches parser state.
+- **Single caller:** a film, decoder or subtitle handle is used by one thread at a time. Separate handles are independent.
+- **Exception:** `huitzil_interrupt` is safe from any thread. It sets an atomic flag and interrupts a pending network read without touching parser state.
 - **Callbacks** (read, abort, hint, resident, alloc, release) run only on the thread that is inside a library call.
 - **Destroy** must not race a running call. The host serialises it, for example with a mutex, and calls `huitzil_interrupt` first
   for a quick close.
@@ -222,6 +222,68 @@ tail read of up to 64 KiB at open to estimate duration from the last composition
 The default `hls` feature enables capability `hls` and playlist detection as `HUITZIL_FORMAT_HLS` (13). `huitzil_open_hls` opens a stream
 whose playlists and segments the host fetches. `huitzil_open` rejects playlists, because it has no way to fetch segments. Without the
 feature all HLS exports return `HUITZIL_E_UNSUPPORTED`. [HLS in the C interface](capi-hls.md) has the callback rules, seeking and growing lists.
+
+## Files from the network
+
+ABI 1.16 (65552) adds the fast reader. Check `huitzil_has_capability("http")`. The Cargo feature `http` includes HTTPS and HTTP/2.
+The default feature `http3` includes both and adds HTTP/3. The capabilities are `http`, `http2` and `http3`.
+Without `http` these calls return `HUITZIL_E_UNSUPPORTED`, except that resident returns zero and hint does nothing.
+
+[network.c](../crates/huitzil-capi/examples/network.c) opens a film, lists the tracks and reads a few seconds of packets.
+It takes an address, optionally followed by the time in seconds. Put any `-H "Name: value"` options first.
+
+1. Call `huitzil_client_open(NULL, &client)` once for the app. Sharing the client across films lets it reuse connections and
+   remember how servers behave. Call `huitzil_client_network_changed(client)` after a change of network or a wake from standby.
+2. Set `struct_size` and `url` in a zeroed `huitzil_http_request`. Call `huitzil_http_start(client, &request, &file)` for each
+   address. It copies the UTF-8 strings and starts opening on another thread. It accepts HTTP and HTTPS. Set `proxy` if needed.
+   The reader sends no User-Agent of its own. Set it and other headers in `headers` and `header_count`. They belong to the
+   original server and do not follow a redirect to another origin.
+3. Call `huitzil_open_http(file, allocator, config, &film)`. It waits for the download to open, then works like `huitzil_open`.
+   Read, seek, free packets and destroy the film as usual. Open the same download again for another cursor. A server that
+   ignores ranges gives forward-only input. Streams without a length and HLS playlists aren't supported here.
+   For HLS use [host callbacks](capi-hls.md).
+4. Call `huitzil_http_destroy(file)` and eventually `huitzil_client_destroy(client)`. Both accept NULL. An open film keeps the
+   download alive and a download keeps the connections it needs. This also works if the app destroys the client first.
+
+For a film that starts in the middle, set `HUITZIL_HTTP_RESUMES` in the request flags and give the expected `format` if known.
+For MP4 the reader asks for more of the start. For Matroska it looks for the index at the end. This only changes what loads
+first. The actual start time and `HUITZIL_START_HINT` still go in `huitzil_config`. Seek after opening.
+
+**Settings.** Pass a `huitzil_client_config` to choose timeouts for connecting and for a stalled read (10 and 20 seconds).
+`HUITZIL_NO_HTTP3` disables HTTP/3. `HUITZIL_NO_HTTP2` disables both. Supply `roots` and `root_count` to replace Mozilla's
+list with copies of DER certificates. If the list rejects a server, the optional `accept_certificate` callback gets the
+host name and the DER chain, server first. It must check the name and the whole chain itself before returning nonzero.
+Android's network security settings and Apple's App Transport Security rules for plain HTTP do not apply to these sockets.
+Check the app's policy before allowing plain HTTP.
+
+The request allows 15 seconds of retries while opening and 120 seconds afterwards (`open_retry_ms`, `retry_ms`).
+Budget the read-ahead size plus up to 16 MiB per download for the fast reader. Set `buffer_bytes` at start or call
+`huitzil_http_set_buffer(file, bytes)` later. Zero selects 16 MiB and the maximum is 256 MiB.
+
+**Threads and login.** Client and download calls can run concurrently. Serialize each destroy with the app's other calls on that
+object. Both callbacks run on library threads, possibly before start returns. A Java host must attach the thread first.
+Keep the callback data alive until destroy returns. Destroy waits for running callbacks and prevents later ones, even for
+films that keep playing. Neither callback may close or destroy an object.
+
+On a 401 the optional `login(opaque, file)` callback should notify the app and return promptly. Call
+`huitzil_http_set_headers(file, headers, count)` with the whole new set, even if unchanged. This call is also allowed inside
+`login` if the headers are already available. The request waits up to `login_timeout_ms` (default 15 seconds).
+Without the callback a 401 ends the request.
+
+Call `huitzil_http_close(file)` from any thread to stop opening and all reads. It can be repeated and does not wait for
+callbacks. Use `huitzil_interrupt(film)` to stop just one film's read. Call `huitzil_clear_interrupt(film)` to continue.
+
+**Waiting and errors.** An optional `huitzil_http_wait(file, timeout_ms)` returns `HUITZIL_OK` when ready,
+`HUITZIL_E_NOT_READY` on timeout, `HUITZIL_E_IO` on failure and `HUITZIL_E_ABORTED` on close.
+`huitzil_http_get_info(file, &info)` never waits for a read. It reports connecting, ready, failed to open or closed.
+Size is `UINT64_MAX` until known. Check `error` and `http_status` for the opening failure or last failed read.
+A successful read clears them. Closing and interrupting leave them alone. The counters cover all cursors and include
+received and buffered bytes, requests, reconnects, retries, reads that waited, total and longest wait and download time.
+Times are in microseconds.
+
+With your own demuxer, use `huitzil_http_read_at`, `huitzil_http_resident` and `huitzil_http_hint` as the corresponding
+`huitzil_io` callbacks with the download as `opaque`. Keep it alive until the last callback returns. A read waits for open
+and returns a byte count, zero at the end or a negative status. Hints and residency checks never wait for data.
 
 ## Sound decoders
 
