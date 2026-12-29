@@ -10,6 +10,7 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
+huitzil-capi = { path = "../../../crates/huitzil-capi" }
 huitzil-container = { path = "../../../crates/huitzil-container" }
 huitzil-core = { path = "../../../crates/huitzil-core" }
 huitzil-transport-http = { path = "../../../crates/huitzil-transport-http" }

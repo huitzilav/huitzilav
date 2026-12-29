@@ -17,7 +17,7 @@ SERVER_SCRIPT = Path(__file__).resolve().parents[2] / "testing/servers/run.sh"
 ADDRESSES = {"http": "http://localhost:8080/", "https": "https://localhost:8443/"}
 SIDES = ["huitzil", "ffmpeg", "ffmpeg-keep"]
 # For questions about HuitzilAV alone, see README.md.
-MORE_SIDES = ["huitzil-kept", "huitzil-known", "huitzil-late"]
+MORE_SIDES = ["huitzil-c", "huitzil-kept", "huitzil-known", "huitzil-late"]
 
 
 def programs(options):

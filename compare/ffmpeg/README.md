@@ -10,10 +10,11 @@ read (see [clean-room.md](../../docs/clean-room.md)).
 | `ffmpeg` | FFmpeg as it comes |
 | `ffmpeg-keep` | FFmpeg with `multiple_requests=1`: it keeps connections open between requests |
 
-For questions about HuitzilAV alone, three more sides are only used if `--sides` names them:
+For questions about HuitzilAV alone, four more sides are only used if `--sides` names them:
 
 | Side | |
 |---|---|
+| `huitzil-c` | The same reader through the C interface (`huitzil_open_http`) |
 | `huitzil-kept` | Another film from the same server ended 1.5 s before, and its connections are still open. Its memory counts too. |
 | `huitzil-known` | The same, but the connections are gone. HuitzilAV still remembers how fast the server is. |
 | `huitzil-late` | The app opens the film 250 ms after the file, for example because it sets up its screen first |

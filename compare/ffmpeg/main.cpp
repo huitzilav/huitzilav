@@ -34,7 +34,7 @@ struct PacketInfo {
     bool is_keyframe;
 };
 bool engine_watch_before(const char* url, bool keep_connections);
-Engine* engine_open(const char* location, int64_t start_us, uint32_t pause_ms);
+Engine* engine_open(const char* location, int64_t start_us, uint32_t pause_ms, bool through_c);
 int engine_next(Engine* engine, PacketInfo* packet);
 int engine_seek(Engine* engine, int64_t time_us);
 void engine_close(Engine* engine);
@@ -91,8 +91,8 @@ public:
 
 class HuitzilReader : public Reader {
 public:
-    HuitzilReader(const std::string& location, int64_t start_us, uint32_t pause_ms)
-        : engine(engine_open(location.c_str(), start_us, pause_ms)) {
+    HuitzilReader(const std::string& location, int64_t start_us, uint32_t pause_ms = 0, bool through_c = false)
+        : engine(engine_open(location.c_str(), start_us, pause_ms, through_c)) {
         if (!engine) fail("could not open the film");
     }
     ~HuitzilReader() override { engine_close(engine); }
@@ -173,7 +173,8 @@ private:
 std::unique_ptr<Reader> open_reader(const std::string& side, const std::string& location, int64_t start_us) {
     if (side == "huitzil-late") return std::make_unique<HuitzilReader>(location, start_us, LATE_MS);
     if (side == "huitzil" || side == "huitzil-kept" || side == "huitzil-known")
-        return std::make_unique<HuitzilReader>(location, start_us, 0);
+        return std::make_unique<HuitzilReader>(location, start_us);
+    if (side == "huitzil-c") return std::make_unique<HuitzilReader>(location, start_us, 0, true);
     if (side == "ffmpeg") return std::make_unique<FfmpegReader>(location, false);
     if (side == "ffmpeg-keep") return std::make_unique<FfmpegReader>(location, true);
     fail("unknown side");

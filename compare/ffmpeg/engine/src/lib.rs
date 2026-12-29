@@ -16,6 +16,8 @@ use huitzil_transport_http::{
     HttpClient, HttpClientConfig, HttpConfig, PlaysFrom, ReaderView, SharedReader, TlsRoots,
 };
 
+mod c_interface;
+
 type AnyError = Box<dyn Error>;
 
 struct LocalFile {
@@ -72,7 +74,12 @@ impl ByteSource for Source {
 }
 
 /// An open film.
-pub struct Engine {
+pub enum Engine {
+    Rust(Box<Film>),
+    C(c_interface::Film),
+}
+
+pub struct Film {
     demuxer: AnyDemuxer<Source, HeapAllocator>,
     video_track: u32,
     /// Length of one tick of the video track's clock, in seconds, as a fraction.
@@ -164,7 +171,7 @@ fn format_of(location: &str) -> Result<&'static str, AnyError> {
     }
 }
 
-fn open(location: &str, start_us: i64, pause_ms: u32) -> Result<Engine, AnyError> {
+fn open(location: &str, start_us: i64, pause_ms: u32) -> Result<Film, AnyError> {
     let format = format_of(location)?;
     let (source, client) = if location.starts_with("http") {
         let (source, client) = open_http(location, start_us)?;
@@ -184,12 +191,39 @@ fn open(location: &str, start_us: i64, pause_ms: u32) -> Result<Engine, AnyError
         .ok_or("no video track")?;
     let video_track = video.id;
     let tick = (video.time_base.num.into(), video.time_base.den.into());
-    Ok(Engine {
+    Ok(Film {
         demuxer,
         video_track,
         tick,
         _client: client,
     })
+}
+
+impl Film {
+    fn next(&mut self) -> Result<Option<PacketInfo>, AnyError> {
+        let packet = self.demuxer.read_packet().map_err(|e| format!("{e:?}"))?;
+        let Some(packet) = packet else {
+            return Ok(None);
+        };
+        let is_video = packet.track_id == self.video_track;
+        let time_us = if is_video {
+            let ticks = i128::from(packet.pts.or(packet.dts).unwrap_or(0));
+            (ticks * self.tick.0 * 1_000_000 / self.tick.1) as i64
+        } else {
+            0
+        };
+        Ok(Some(PacketInfo {
+            time_us,
+            bytes: packet.data.len() as u64,
+            is_video,
+            is_keyframe: packet.keyframe,
+        }))
+    }
+
+    fn seek(&mut self, time_us: i64) -> Result<(), AnyError> {
+        self.demuxer.seek(time_us).map_err(|e| format!("{e:?}"))?;
+        Ok(())
+    }
 }
 
 /// Watches a bit of another film from this server first: here it is the same one. Without
@@ -211,6 +245,7 @@ pub unsafe extern "C" fn engine_watch_before(url: *const c_char, keep_connection
 
 /// Opens a URL or a local file. `start_us` is where the program will skip to first, 0 for the beginning.
 /// `pause_ms` is how long the app does something else between opening the file and the film in it.
+/// `through_c` uses the library's C interface instead of the Rust one, for URLs only.
 /// Returns null on failure.
 ///
 /// # Safety
@@ -220,13 +255,19 @@ pub unsafe extern "C" fn engine_open(
     location: *const c_char,
     start_us: i64,
     pause_ms: u32,
+    through_c: bool,
 ) -> *mut Engine {
     // SAFETY: the caller passes a string that ends in a zero byte.
     let location = unsafe { CStr::from_ptr(location) };
     let opened = location
         .to_str()
         .map_err(AnyError::from)
-        .and_then(|location| open(location, start_us, pause_ms));
+        .and_then(|location| {
+            if through_c {
+                return c_interface::Film::open(location, start_us, pause_ms).map(Engine::C);
+            }
+            open(location, start_us, pause_ms).map(|film| Engine::Rust(Box::new(film)))
+        });
     match opened {
         Ok(engine) => Box::into_raw(Box::new(engine)),
         Err(error) => {
@@ -245,26 +286,17 @@ pub unsafe extern "C" fn engine_open(
 pub unsafe extern "C" fn engine_next(engine: *mut Engine, info: *mut PacketInfo) -> i32 {
     // SAFETY: the caller passes an open engine that nothing else uses.
     let engine = unsafe { &mut *engine };
-    let packet = match engine.demuxer.read_packet() {
-        Ok(Some(packet)) => packet,
+    let next = match engine {
+        Engine::Rust(film) => film.next(),
+        Engine::C(film) => film.next(),
+    };
+    let result = match next {
+        Ok(Some(result)) => result,
         Ok(None) => return 0,
         Err(error) => {
-            eprintln!("read: {error:?}");
+            eprintln!("read: {error}");
             return -1;
         }
-    };
-    let is_video = packet.track_id == engine.video_track;
-    let time_us = if is_video {
-        let ticks = i128::from(packet.pts.or(packet.dts).unwrap_or(0));
-        (ticks * engine.tick.0 * 1_000_000 / engine.tick.1) as i64
-    } else {
-        0
-    };
-    let result = PacketInfo {
-        time_us,
-        bytes: packet.data.len() as u64,
-        is_video,
-        is_keyframe: packet.keyframe,
     };
     // SAFETY: the caller passes a place for one PacketInfo.
     unsafe { info.write(result) };
@@ -279,10 +311,14 @@ pub unsafe extern "C" fn engine_next(engine: *mut Engine, info: *mut PacketInfo)
 pub unsafe extern "C" fn engine_seek(engine: *mut Engine, time_us: i64) -> i32 {
     // SAFETY: the caller passes an open engine that nothing else uses.
     let engine = unsafe { &mut *engine };
-    match engine.demuxer.seek(time_us) {
-        Ok(_) => 0,
+    let done = match engine {
+        Engine::Rust(film) => film.seek(time_us),
+        Engine::C(film) => film.seek(time_us),
+    };
+    match done {
+        Ok(()) => 0,
         Err(error) => {
-            eprintln!("seek: {error:?}");
+            eprintln!("seek: {error}");
             -1
         }
     }
