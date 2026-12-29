@@ -4,9 +4,11 @@
 #include <stdio.h>
 #include <threads.h>
 
+#if UINTPTR_MAX == UINT64_MAX
 _Static_assert(sizeof(huitzil_pks_request)==56 && sizeof(huitzil_pks_net)==80 && sizeof(huitzil_pks_config)==48, "inputs");
 _Static_assert(sizeof(huitzil_pks_info)==64 && sizeof(huitzil_pks_state)==56 && sizeof(huitzil_pks_api)==112, "table");
 _Static_assert(sizeof(huitzil_pks_track)==192 && sizeof(huitzil_pks_packet)==104, "output");
+#endif
 
 typedef struct host { mtx_t lock; cnd_t done; int released, streams; } host;
 static int32_t start(void *ctx, const huitzil_pks_request *r, void **out) {

@@ -5,10 +5,12 @@
 #include <stddef.h>
 #include <string.h>
 
+#if UINTPTR_MAX == UINT64_MAX
 #define LAYOUT(T,S,F,O,R) _Static_assert(sizeof(T)==S && offsetof(T,struct_size)==0 && offsetof(T,F)==O && offsetof(T,reserved)==R, #T)
 LAYOUT(huitzil_audio_format,56,codec,16,24);
 LAYOUT(huitzil_samples,72,data,16,48);
 LAYOUT(huitzil_audio_codec,80,open,24,56);
+#endif
 
 static huitzil_track pcm_track(void) {
     huitzil_track t = {.struct_size=sizeof t,.kind=HUITZIL_AUDIO,.codec=HUITZIL_CODEC_PCM,.tb_num=1,.tb_den=8000,

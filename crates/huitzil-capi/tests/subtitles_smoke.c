@@ -6,11 +6,13 @@
 #include <stddef.h>
 #include <string.h>
 
+#if UINTPTR_MAX == UINT64_MAX
 #define LAYOUT(T,S,F,O,R) _Static_assert(sizeof(T)==S && offsetof(T,struct_size)==0 && offsetof(T,F)==O && offsetof(T,reserved)==R, #T)
 LAYOUT(huitzil_image,72,pixels,32,56);
 LAYOUT(huitzil_picture,96,images,48,72);
 LAYOUT(huitzil_text_style,72,font,8,48);
 LAYOUT(huitzil_text_renderer,56,draw,16,32);
+#endif
 
 #if !EXPECT_SUBTITLES
 int main(void) {

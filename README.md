@@ -114,7 +114,7 @@ Good places to start reading:
 |---|---|
 | Linux | Developed and tested here |
 | Xbox | Real films, inside Bale |
-| Android | Compared with other readers on one phone |
+| Android | Compared with other readers on one phone. The C library builds for 64-bit and 32-bit ARM after every push |
 | Windows | The tests pass after every push. No app outside the Xbox has used it |
 | macOS | The tests pass on a Mac with an Intel processor. No app has used it |
 | iOS, tvOS | Not tested. The parsers use no system functions, the network code does |

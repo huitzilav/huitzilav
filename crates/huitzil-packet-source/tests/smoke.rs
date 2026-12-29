@@ -41,6 +41,7 @@ fn c_host() {
     let exe = std::env::temp_dir().join(format!("packet-smoke-{}", std::process::id()));
     assert!(
         Command::new("cc")
+            .args(cfg!(target_arch = "x86").then_some("-m32"))
             .args([
                 "-std=c11",
                 "-Wall",

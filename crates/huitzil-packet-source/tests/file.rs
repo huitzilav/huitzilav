@@ -589,6 +589,7 @@ fn c_file_contract() {
     let path = std::env::temp_dir().join(format!("file-contract-{}.so", std::process::id()));
     assert!(
         Command::new("cc")
+            .args(cfg!(target_arch = "x86").then_some("-m32"))
             .args([
                 "-std=c11",
                 "-Wall",

@@ -24,6 +24,12 @@ impl ByteSource for File {
 }
 fn compile(sources: &[&str], archive: &Path, exe: &Path) {
     let status = Command::new("cc")
+        .args(if cfg!(target_arch = "x86") {
+            // With the old floating-point unit, 0.053f differs from itself once stored.
+            &["-m32", "-msse2", "-mfpmath=sse"][..]
+        } else {
+            &[]
+        })
         .arg(format!(
             "-DEXPECT_SUBTITLES={}",
             u8::from(cfg!(feature = "subtitles"))

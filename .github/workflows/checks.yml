@@ -84,23 +84,46 @@ jobs:
       - run: cargo nextest run -p huitzil-packet-source --no-default-features --no-fail-fast
         if: ${{ !cancelled() }}
 
+  tests-32-bit:
+    name: Tests as a 32-bit program
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TARGET: i686-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-multilib
+      - run: rustup toolchain install "$RUST" --profile minimal -t "$TARGET"
+      - run: .github/tool.sh nextest
+      - run: cargo nextest run --target "$TARGET" --workspace --all-features --no-fail-fast
+
   android:
-    name: C library and example for Android
+    name: C library and example for Android (${{ matrix.target }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            compiler: aarch64-linux-android29-clang
+          - target: armv7-linux-androideabi
+            compiler: armv7a-linux-androideabi29-clang
     env:
-      TARGET: aarch64-linux-android
+      TARGET: ${{ matrix.target }}
+      COMPILER: ${{ matrix.compiler }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUST" --profile minimal -t "$TARGET"
       - run: |
-          bin=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
-          export CC_aarch64_linux_android=$bin/${TARGET}29-clang AR_aarch64_linux_android=$bin/llvm-ar
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
+          bin=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin name=${TARGET//-/_}
+          export "CC_$name=$bin/$COMPILER" "AR_$name=$bin/llvm-ar" "CARGO_TARGET_${name^^}_LINKER=$bin/$COMPILER"
           cargo rustc -p huitzil-capi --release --crate-type staticlib --target "$TARGET"
-          "$CC_aarch64_linux_android" -O2 -Icrates/huitzil-capi/include crates/huitzil-capi/examples/subtitles.c \
+          "$bin/$COMPILER" -O2 -Icrates/huitzil-capi/include crates/huitzil-capi/examples/subtitles.c \
             "target/$TARGET/release/libhuitzil.a" -lm -ldl -o "$RUNNER_TEMP/subtitles"
 
   player:
