@@ -117,11 +117,9 @@ fn open_http(url: &str, start_us: i64) -> Result<(Source, HttpClient), AnyError>
     let mut config = HttpConfig::new(url);
     config.own_connections = true;
     config.http2 = true;
-    config.plays_from = match url.rsplit('.').next() {
-        Some("mkv") if start_us > 0 => PlaysFrom::MiddleIndexAtEnd,
-        Some("mp4") if start_us > 0 => PlaysFrom::Middle,
-        _ => PlaysFrom::Start,
-    };
+    if start_us > 0 && url.ends_with(".mp4") {
+        config.plays_from = PlaysFrom::Middle;
+    }
     let reader = Arc::new(SharedReader::new(&client, config));
     reader.open().map_err(|e| format!("{e:?}"))?;
     Ok((Source::Http(reader.view(0)), client))

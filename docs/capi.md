@@ -246,7 +246,7 @@ It takes an address, optionally followed by the time in seconds. Put any `-H "Na
    download alive and a download keeps the connections it needs. This also works if the app destroys the client first.
 
 For a film that starts in the middle, set `HUITZIL_HTTP_RESUMES` in the request flags and give the expected `format` if known.
-For MP4 the reader asks for more of the start. For Matroska it looks for the index at the end. This only changes what loads
+For MP4 the reader then asks for more of the start. Other formats load as usual. This only changes what loads
 first. The actual start time and `HUITZIL_START_HINT` still go in `huitzil_config`. Seek after opening.
 
 **Settings.** Pass a `huitzil_client_config` to choose timeouts for connecting and for a stalled read (10 and 20 seconds).

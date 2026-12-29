@@ -123,11 +123,10 @@ impl Client {
         cfg.own_connections = true;
         cfg.http2 = self.flags & HUITZIL_NO_HTTP2 == 0;
         cfg.http3 = cfg!(feature = "http3") && cfg.http2 && self.flags & HUITZIL_NO_HTTP3 == 0;
-        cfg.plays_from = match (r.flags, r.format) {
-            (HUITZIL_HTTP_RESUMES, HUITZIL_FORMAT_MP4) => PlaysFrom::Middle,
-            (HUITZIL_HTTP_RESUMES, HUITZIL_FORMAT_MKV) => PlaysFrom::MiddleIndexAtEnd,
-            _ => PlaysFrom::Start,
-        };
+        // CAPI-D37. MiddleIndexAtEnd made an MKV slower with a real server.
+        if (r.flags, r.format) == (HUITZIL_HTTP_RESUMES, HUITZIL_FORMAT_MP4) {
+            cfg.plays_from = PlaysFrom::Middle;
+        }
         cfg.stream_buffer = buffer(r.buffer_bytes);
         cfg.open_retry = Some(RetryPolicy {
             total_window_ms: default_ms(r.open_retry_ms, 15_000),

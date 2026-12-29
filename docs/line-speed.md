@@ -228,6 +228,9 @@ Until the first picture when resuming a film of 6.6 GB with 78 KiB of index, in 
 - Over HTTP/1.1 a new server makes no difference (within 18 ms), because new connections are all equally slow. A server that was used before gets small requests either way.
 - It is the wrong choice for everything else. From its start the same film came 280 ms later, and an MP4 with its index at the front 300 ms later (130 ms, 100 Mbit/s,
   kept connections). So the host has to say it.
+- **A real server didn't confirm it.** On the Xbox, over HTTP/1.1 through a content delivery network and right after the same film (2026-12-28, 8 starts each, both films with their index at the
+  end): one film resumed after 1317 ms instead of 921, the other after 1010 instead of 1052, which is within the noise. In the slower one a single read waited 0.14 to 0.46 s, mostly as long as
+  the whole opening. Why is not known yet. So the C interface doesn't use this setting, and the [host guide](host-guide.md) only advises it after a measurement.
 
 ### An MP4 from the middle
 
@@ -248,6 +251,8 @@ gone. HTTP/1.1 is nginx, HTTP/2 is Caddy:
 - **From its start the long film came 84 and 156 ms later** with the large request, so this is only for the middle. There the film itself is what is needed next, and the demuxer says early where
   it is.
 - A resumed MKV needs little of its start. For it the small requests stay right.
+- On the Xbox with the real server, the two-hour film showed no difference beyond the noise of about 0.1 s: 1286 ms instead of 1224 with kept connections, 2691 instead of 2721 with new ones
+  (8 to 10 starts each).
 
 ## Which connection, how large a piece
 

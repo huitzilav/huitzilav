@@ -194,11 +194,11 @@ Set `cfg.plays_from` when a film goes on somewhere in the middle, because the re
 
 | `PlaysFrom` | When | What it brings |
 |---|---|---|
-| `Start` | The film plays from its start, any other file such as MPEG-TS, or you don't know (default) | |
+| `Start` | The film plays from its start, any other file such as Matroska or MPEG-TS, or you don't know (default) | |
 | `Middle` | An MP4 that is resumed | 40 to 200 ms on a distant line (less over HTTP/1.1 with a small index), if a film from this server played before and its connections are gone ([measurements](line-speed.md#an-mp4-from-the-middle)) |
-| `MiddleIndexAtEnd` | A Matroska file that is resumed | Up to half the time right after another film ([measurements](line-speed.md#the-index-at-the-end)) |
+| `MiddleIndexAtEnd` | A Matroska file that is resumed, if you have measured that it helps with your server | On simulated lines up to half the time right after another film. With a real server it brought nothing, and one film came 0.4 s later ([measurements](line-speed.md#the-index-at-the-end)) |
 
-The wrong one only costs time, up to 0.3 s on a distant line.
+The wrong one only costs time, up to 0.4 s.
 The option has no effect on `HttpSource`. In C, set `HUITZIL_HTTP_RESUMES` and the expected format in
 `huitzil_http_request`. See [Files from the network](capi.md#files-from-the-network).
 
