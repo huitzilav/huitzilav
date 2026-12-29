@@ -194,3 +194,9 @@ Use the first variant’s audio group. Prefer the first DEFAULT, then the first 
 An unknown group, absent URI or the variant’s own address keeps the original tracks. Announce separate sound before fetching the variant.
 Resolve each child at its own final address with the same imports and rolling start rule. Keep diagnostics in master, picture, sound order.
 See sound_selection.
+
+## HLS-D41 — One clock (RFC 8216 §§4.3.3.3, 6.2.4)
+
+The picture establishes one offset per discontinuity sequence. Reuse it after seeks and map changes.
+Sound waits for that offset unless the picture has passed the sequence or ended. Apply HLS-D39 after the shared offset.
+Discard offsets older than both retained lists. See shared_epochs.

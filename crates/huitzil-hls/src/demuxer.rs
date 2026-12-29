@@ -18,6 +18,8 @@ use crate::error::Error;
 use crate::fetcher::{RequestKind, SegmentFetcher, SegmentRequest};
 use crate::playlist::{MediaPlaylist, Playlist, SegmentMap, parse_with_options};
 
+#[cfg(test)]
+mod clock;
 mod configuration;
 mod empty;
 mod fragment;
