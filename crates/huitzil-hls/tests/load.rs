@@ -101,3 +101,76 @@ fn direct_media_and_fetch_errors() {
         Err(Error::Io(IoError::Interrupted))
     ));
 }
+
+#[test]
+fn sound_selection() {
+    use huitzil_hls::{PlaylistFetcher, load_with_sound};
+    struct Host(String, Vec<String>);
+    impl PlaylistFetcher for Host {
+        fn upcoming_sound(&mut self, uri: &str) {
+            self.1.push(format!("hint {uri}"))
+        }
+        fn fetch(&mut self, uri: &str, sound: bool) -> Result<FetchedPlaylist, IoError> {
+            self.1.push(uri.into());
+            if uri == "root" {
+                return Ok(fetched(&self.0, Some("a/master")));
+            }
+            assert_eq!(sound, uri != "a/video");
+            Ok(fetched(
+                "#EXTM3U\n#EXT-X-VERSION:bad\n#EXT-X-MEDIA-SEQUENCE:2\n#EXT-X-DEFINE:IMPORT=\"x\"\n#EXTINF:1,\n{$x}",
+                Some(if sound { "s/list" } else { "v/list" }),
+            ))
+        }
+    }
+    for (tag, want) in [
+        (",DEFAULT=YES,URI=\"three\"", Some("three")),
+        (",AUTOSELECT=YES,URI=\"three\"", Some("two")),
+        (",DEFAULT=YES", None),
+        (",DEFAULT=YES,URI=\"./video\"", None),
+        ("", Some("one")),
+        ("unknown", None),
+    ] {
+        let mut master = String::from(
+            "#EXTM3U\n#EXT-X-START:TIME-OFFSET=-1\n#EXT-X-DEFINE:NAME=\"x\",VALUE=\"seg\"\n",
+        );
+        if tag != "unknown" {
+            for suffix in [
+                ",URI=\"one\"",
+                if tag.is_empty() {
+                    ""
+                } else {
+                    ",AUTOSELECT=YES,URI=\"two\""
+                },
+                tag,
+            ] {
+                master +=
+                    &format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"main\"{suffix}\n");
+            }
+        }
+        master += "#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"a\"\nvideo\n#EXT-X-STREAM-INF:BANDWIDTH=2,AUDIO=\"b\"\nvideo\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"b\",NAME=\"other\",URI=\"unused\"";
+        let mut host = Host(master, vec![]);
+        let (main, sound) = load_with_sound("root", &Limits::default(), &mut host).unwrap();
+        assert_eq!(main.playlist.segments[0].uri, "v/seg");
+        assert_eq!(
+            main.playlist.diagnostics.len(),
+            1 + usize::from(want.is_some())
+        );
+        if let Some(want) = want {
+            let sound = sound.unwrap();
+            assert_eq!(sound.playlist.segments[0].uri, "s/seg");
+            assert_eq!(sound.playlist.start, main.playlist.start);
+            assert_eq!(
+                host.1,
+                [
+                    "root",
+                    &format!("hint a/{want}"),
+                    "a/video",
+                    &format!("a/{want}")
+                ]
+            );
+        } else {
+            assert!(sound.is_none());
+            assert_eq!(host.1, ["root", "a/video"]);
+        }
+    }
+}

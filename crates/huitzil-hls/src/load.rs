@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Shared HLS playlist loading and single-variant selection (HLS-D24).
 
-use crate::{Error, MediaPlaylist, MultivariantPlaylist, Playlist, parse_with_options};
+use crate::{
+    Error, MediaPlaylist, MediaRendition, MultivariantPlaylist, Playlist, parse_with_options,
+};
 use huitzil_core::{AllocError, IoError, Limits};
 use std::collections::BTreeMap;
 
@@ -28,9 +30,48 @@ pub fn load_media_playlist(
     limits: &Limits,
     mut fetch: impl FnMut(&str) -> Result<FetchedPlaylist, IoError>,
 ) -> Result<LoadedPlaylist, Error> {
-    let mut load = |uri: &str, imports: Option<&BTreeMap<String, String>>| {
+    load(uri, limits, &mut fetch, false).map(|(main, _)| main)
+}
+
+/// HLS-D40. A host may start the sound request while loading the variant.
+pub trait PlaylistFetcher {
+    fn fetch(&mut self, uri: &str, sound: bool) -> Result<FetchedPlaylist, IoError>;
+    fn upcoming_sound(&mut self, _uri: &str) {}
+}
+
+impl<T: FnMut(&str) -> Result<FetchedPlaylist, IoError>> PlaylistFetcher for T {
+    fn fetch(&mut self, uri: &str, _: bool) -> Result<FetchedPlaylist, IoError> {
+        self(uri)
+    }
+}
+
+/// The selected external audio rendition and its resolved segment list.
+pub struct SoundPlaylist {
+    pub rendition: MediaRendition,
+    pub playlist: MediaPlaylist,
+}
+
+/// Load the first variant and its selected sound, if separate.
+pub fn load_with_sound(
+    uri: &str,
+    limits: &Limits,
+    fetch: &mut impl PlaylistFetcher,
+) -> Result<(LoadedPlaylist, Option<SoundPlaylist>), Error> {
+    load(uri, limits, fetch, true)
+}
+
+fn load(
+    uri: &str,
+    limits: &Limits,
+    fetch: &mut impl PlaylistFetcher,
+    allow_sound: bool,
+) -> Result<(LoadedPlaylist, Option<SoundPlaylist>), Error> {
+    let get = |host: &mut dyn PlaylistFetcher,
+               uri: &str,
+               imports: Option<&BTreeMap<String, String>>,
+               sound: bool| {
         check_uri(uri, limits)?;
-        let response = fetch(uri).map_err(|e| match e {
+        let response = host.fetch(uri, sound).map_err(|e| match e {
             // HLS-D05: host error text may contain the full request URI.
             IoError::Other(_) => IoError::Other("playlist fetch failed".into()),
             other => other,
@@ -39,37 +80,79 @@ pub fn load_media_playlist(
         check_uri(base, limits)?;
         parse_with_options(&response.bytes, base, imports, limits).map(|parsed| parsed.playlist)
     };
-    let mut master = match load(uri, None)? {
+    let mut master = match get(fetch, uri, None, false)? {
         Playlist::Media(playlist) => {
-            return Ok(LoadedPlaylist {
-                playlist,
-                imports: None,
-            });
+            return Ok((
+                LoadedPlaylist {
+                    playlist,
+                    imports: None,
+                },
+                None,
+            ));
         }
         Playlist::Multivariant(master) => master,
     };
-    let variant = single_variant(&master)?;
-    let Playlist::Media(mut playlist) = load(variant, Some(&master.defines))? else {
-        return Err(Error::InvalidPlaylist("nested HLS master playlist"));
-    };
-    if !playlist.end_list && playlist.playlist_type.is_none() && playlist.media_sequence > 0 {
-        playlist.start = playlist.start.or(master.start);
+
+    let variant = single_variant(&master, allow_sound)?;
+    let selected = master.variants[0]
+        .audio
+        .as_ref()
+        .and_then(|group| {
+            master
+                .media
+                .iter()
+                .filter(|r| r.media_type == "AUDIO" && &r.group_id == group)
+                .min_by_key(|r| {
+                    if r.default {
+                        0
+                    } else if r.autoselect {
+                        1
+                    } else {
+                        2
+                    }
+                })
+        })
+        .and_then(|r| Some((r, r.uri.as_deref()?)))
+        .filter(|(_, uri)| *uri != variant);
+    if let Some((_, uri)) = selected {
+        check_uri(uri, limits)?;
+        fetch.upcoming_sound(uri);
     }
-    master
-        .diagnostics
-        .try_reserve(playlist.diagnostics.len())
-        .map_err(|_| AllocError::OutOfMemory {
-            requested: playlist
-                .diagnostics
-                .len()
-                .saturating_mul(size_of::<huitzil_core::Diagnostic>()),
-        })?;
-    master.diagnostics.append(&mut playlist.diagnostics);
+    let mut child = |uri: &str, sound| {
+        let Playlist::Media(mut playlist) = get(fetch, uri, Some(&master.defines), sound)? else {
+            return Err(Error::InvalidPlaylist("nested HLS master playlist"));
+        };
+        if !playlist.end_list && playlist.playlist_type.is_none() && playlist.media_sequence > 0 {
+            playlist.start = playlist.start.or(master.start);
+        }
+        Ok(playlist)
+    };
+    let mut playlist = child(variant, false)?;
+    let mut sound = if let Some((r, uri)) = selected {
+        Some(SoundPlaylist {
+            rendition: r.clone(),
+            playlist: child(uri, true)?,
+        })
+    } else {
+        None
+    };
+    for list in std::iter::once(&mut playlist).chain(sound.iter_mut().map(|s| &mut s.playlist)) {
+        master
+            .diagnostics
+            .try_reserve(list.diagnostics.len())
+            .map_err(|_| AllocError::OutOfMemory {
+                requested: std::mem::size_of_val(list.diagnostics.as_slice()),
+            })?;
+        master.diagnostics.append(&mut list.diagnostics);
+    }
     playlist.diagnostics = master.diagnostics;
-    Ok(LoadedPlaylist {
-        playlist,
-        imports: Some(master.defines),
-    })
+    Ok((
+        LoadedPlaylist {
+            playlist,
+            imports: Some(master.defines),
+        },
+        sound,
+    ))
 }
 
 fn check_uri(uri: &str, limits: &Limits) -> Result<(), Error> {
@@ -83,12 +166,15 @@ fn check_uri(uri: &str, limits: &Limits) -> Result<(), Error> {
     Ok(())
 }
 
-fn single_variant(master: &MultivariantPlaylist) -> Result<&str, Error> {
+fn single_variant(master: &MultivariantPlaylist, allow_sound: bool) -> Result<&str, Error> {
     let Some(first) = master.variants.first() else {
         return Err(Error::InvalidPlaylist("no HLS variants"));
     };
     if master.variants.iter().any(|v| v.uri != first.uri) {
         return Err(Error::Unsupported("several HLS variants"));
+    }
+    if allow_sound {
+        return Ok(&first.uri);
     }
     // Duplicate variant entries can reference different groups. Avoid a
     // quadratic search through all rendition/variant pairs (HLS-D18).

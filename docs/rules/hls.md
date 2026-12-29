@@ -27,7 +27,7 @@ Every behaviour, recovery, or design choice in `huitzil-hls` is recorded here an
 | `HLS-D21` | Growing seek scan | On `NotReady`, land on the last eligible primary keyframe if found. Keep held packets and the inner reader, including unfinished TS access units. A growing TS seek probes from a packet boundary and may stop probing after track discovery without flushing. Propagate other errors and `NotReady` without a keyframe. | `growing.rs::growing_ts_keeps_open_pes`, `growing_fmp4_keeps_scan_packets` |
 | `HLS-D22` | Growing seek range | At or beyond the estimated next segment start (HLS-D13), reload once before segment selection. Preserve playback position on reload failure or if the growing list still falls short. Return `NotReady` in the latter case. ENDLIST restores normal clamping. | `growing.rs::reload_before_segment_selection`, `unavailable_seek_preserves_next_packet` |
 | `HLS-D23` | Empty list | Opening a growing list with no segments returns `NotReady`. An empty ended list is invalid. | `growing.rs::empty_event_can_be_retried` |
-| `HLS-D24` | RFC 8216 §4.3.4 and host policy | Load media directly or follow one distinct resolved variant URI. Use the effective URI at each level, retain master imports for reloads and combine diagnostics. Reject nested or variantless masters as invalid. Several variants or external audio in any referenced audio group are unsupported. | `load.rs::follow_unique_variant_with_imports_and_redirects`, `reject_unsupported_masters`, `direct_media_and_fetch_errors` |
+| `HLS-D24` | RFC 8216 §4.3.4 and host policy | Load media directly or follow one distinct resolved variant URI. Use the effective URI at each level, retain master imports for reloads and combine diagnostics. Reject nested or variantless masters as invalid. Reject several variants. The single-list loader also rejects external audio in any referenced group. See HLS-D40. | `load.rs::follow_unique_variant_with_imports_and_redirects`, `reject_unsupported_masters`, `direct_media_and_fetch_errors` |
 | `HLS-D25` | Auxiliary streams | Ignore separate subtitles, I-frame and image streams with one diagnostic per master at the first ignored line. | `load.rs::follow_unique_variant_with_imports_and_redirects` |
 | `HLS-D26` | Playlist information | Without I/O, report the established packet clock base even after EXT-X-START, summed listed duration, saturating target duration in microseconds (zero if absent), segment count including gaps and ENDLIST status from the latest accepted list. | `growing.rs::listed_info_tracks_growth_after_start_offset` |
 | `HLS-D27` | Own choice (run opening goes on) | If opening the run after a discontinuity fails or returns `NotReady`, no packet is lost: before the run's tracks are known, the next read opens it again from its first segment, and after that it goes on where it stopped. A seek drops the pending run. | `growing.rs::new_run_stalled_at_the_list_end_keeps_its_packets`, `damaged_ts.rs::retries_after_a_missing_segment_do_not_read_the_run_again`, `new_run_failed_reload_keeps_its_packets` |
@@ -187,3 +187,10 @@ See live_join, live_start_beyond_the_list, live_master_start_after_break and liv
 A fresh TS-D17 reader can choose a different epoch from the running reader.
 In the pass-through run move the first time to within half a wrap of its estimate by adding whole periods of 2^33 ticks to the run.
 See live_seek_over_wrap.
+
+## HLS-D40 — Picking sound (RFC 8216 §§4.3.4.1–2)
+
+Use the first variant’s audio group. Prefer the first DEFAULT, then the first AUTOSELECT, then the first member.
+An unknown group, absent URI or the variant’s own address keeps the original tracks. Announce separate sound before fetching the variant.
+Resolve each child at its own final address with the same imports and rolling start rule. Keep diagnostics in master, picture, sound order.
+See sound_selection.

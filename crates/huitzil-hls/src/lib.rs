@@ -17,7 +17,10 @@ pub use demuxer::{HlsDemuxer, OpenOptions, Window};
 pub use error::Error;
 pub use fetcher::{RequestKind, SegmentFetcher, SegmentRequest};
 pub use huitzil_container::SeekOutcome;
-pub use load::{FetchedPlaylist, LoadedPlaylist, load_media_playlist};
+pub use load::{
+    FetchedPlaylist, LoadedPlaylist, PlaylistFetcher, SoundPlaylist, load_media_playlist,
+    load_with_sound,
+};
 pub use playlist::{
     KeyInfo, MediaPlaylist, MediaRendition, MediaSegment, MultivariantPlaylist, ParseOutput,
     Playlist, PlaylistType, SegmentMap, StartOffset, VariantStream, parse, parse_with_options,
