@@ -463,9 +463,10 @@ fn reads_inside_a_cell_wake_nobody() {
     s.store(0, &vec![0; 3 * CELL as usize]);
     drop(s);
     let woken = || {
-        let (t, wait) = (Instant::now(), Duration::from_millis(20));
+        // A wake-up from the read is already there. Windows can end a wait a little early.
+        let (t, wait) = (Instant::now(), Duration::from_millis(100));
         std::thread::park_timeout(wait);
-        t.elapsed() < wait
+        t.elapsed() < wait / 2
     };
     let mut at = CELL + 10;
     for (n, wakes) in [(5, true), (300, false), (CELL, true), (300, false)] {
