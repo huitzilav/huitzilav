@@ -17,6 +17,7 @@ pub(super) struct Sound<F: SegmentFetcher, A: Allocator> {
     audio: Head,
     floor: Option<i64>,
     pending: Option<i64>,
+    initial_landing: Option<i64>,
 }
 
 #[derive(Default)]
@@ -75,9 +76,15 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         limits: Limits,
         playlist: MediaPlaylist,
         options: OpenOptions,
-        audio: F,
+        mut audio: F,
         sound: SoundPlaylist,
     ) -> Result<Self, Error> {
+        anticipate(
+            &mut audio,
+            &playlist,
+            &sound.playlist,
+            options.start_time_us,
+        );
         let imports = options.imports.clone();
         let mut main = Self::open_list(
             fetcher,
@@ -143,10 +150,27 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             audio: Head::default(),
             floor: (!initial).then_some(landing),
             pending: None,
+            initial_landing: Some(landing),
         };
         joined.add_audio(sound.rendition)?;
         main.sound = Some(Box::new(joined));
         Ok(main)
+    }
+
+    fn announce_seek(&self, target: i64) {
+        let idx = self.segment_index_for_time(target);
+        let mut state = self.shared.borrow_mut();
+        let SharedChain {
+            playlist,
+            fetcher,
+            init_cache,
+            ..
+        } = &mut *state;
+        if let Some(seg) = playlist.get(idx) {
+            let cached =
+                matches!(init_cache,InitCache::Ready(map,_) if Some(&*map)==seg.map.as_ref());
+            announce(fetcher, seg, cached);
+        }
     }
 
     fn prune(&self, audio: &Self) {
@@ -220,6 +244,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         let Some(mut sound) = self.sound.take() else {
             return self.read_next_packet();
         };
+        sound.initial_landing = None;
         let result = sound.read(self);
         self.prune(&sound.reader);
         self.sound = Some(sound);
@@ -230,11 +255,23 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         let Some(mut sound) = self.sound.take() else {
             return self.seek_one(target);
         };
+        let reusable = sound.initial_landing.take();
+        if reusable.is_none()
+            || self
+                .hinted_landing
+                .is_none_or(|l| target < l.landed_us || target > l.target_us)
+        {
+            sound.reader.announce_seek(target);
+        }
         let result = self.seek_one(target).and_then(|out| {
             if let SeekOutcome::Done { landed_us } = out {
                 sound.picture = Head::default();
                 sound.audio = Head::default();
                 sound.floor = Some(landed_us);
+                if reusable == Some(landed_us) {
+                    sound.initial_landing = reusable;
+                    return Ok(out);
+                }
                 sound.pending = Some(landed_us);
                 sound.retry_seek()?;
             }
@@ -352,4 +389,65 @@ impl<F: SegmentFetcher, A: Allocator> Sound<F, A> {
             Ok(self.audio.packet.take())
         }
     }
+}
+
+// HLS-D45. Use only the lists here. The real landing can change after probing.
+fn anticipate<F: SegmentFetcher>(
+    fetcher: &mut F,
+    main: &MediaPlaylist,
+    sound: &MediaPlaylist,
+    hint: Option<i64>,
+) {
+    let rolling = !main.end_list && main.playlist_type.is_none() && main.media_sequence > 0;
+    let end = (main.segments.iter().map(|s| s.duration_secs).sum::<f64>() * 1e6).round() as i64;
+    let at = hint
+        .filter(|&h| h > 0 || rolling && h == 0)
+        .or_else(|| {
+            main.start.map(|start| {
+                let t = (start.time_offset * 1e6) as i64;
+                if t < 0 { end.saturating_add(t) } else { t }
+            })
+        })
+        .unwrap_or_else(|| {
+            if rolling {
+                end.saturating_sub((main.target_duration as i64).saturating_mul(3_000_000))
+            } else {
+                0
+            }
+        });
+    let at = if at >= end { 0 } else { at.max(0) };
+    let mut elapsed = 0.;
+    let mut seq = None;
+    for s in &main.segments {
+        if (elapsed * 1e6_f64).round() as i64 > at {
+            break;
+        }
+        if !s.gap {
+            seq = Some(s.discontinuity_sequence)
+        }
+        elapsed += s.duration_secs;
+    }
+    if let Some(i) = seq.and_then(|seq| estimate(sound, seq, at)) {
+        announce(fetcher, &sound.segments[i], false);
+    }
+}
+fn announce<F: SegmentFetcher>(fetcher: &mut F, s: &crate::MediaSegment, cached: bool) {
+    if s.gap || s.key.as_ref().is_some_and(|k| k.is_encrypted()) {
+        return;
+    }
+    let init = s.map.as_ref().filter(|_| !cached).map(|m| SegmentRequest {
+        uri: &m.uri,
+        byte_range: m.byte_range,
+        kind: RequestKind::Init,
+    });
+    fetcher.upcoming_run(
+        init.as_ref(),
+        &SegmentRequest {
+            uri: &s.uri,
+            byte_range: s.byte_range,
+            kind: RequestKind::Media {
+                sequence: s.sequence,
+            },
+        },
+    );
 }

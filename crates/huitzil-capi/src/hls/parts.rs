@@ -51,6 +51,13 @@ impl SegmentFetcher for Parts {
             Self::Network(s) => s.open_init(init, media).map(|s| Part::Network(Box::new(s))),
         }
     }
+    fn upcoming_run(&mut self, init: Option<&SegmentRequest<'_>>, media: &SegmentRequest<'_>) {
+        match self {
+            Self::Host(h) => h.upcoming_run(init, media),
+            #[cfg(feature = "http")]
+            Self::Network(s) => s.upcoming_run(init, media),
+        }
+    }
     fn upcoming(&mut self, req: &SegmentRequest<'_>) {
         match self {
             Self::Host(h) => h.upcoming(req),

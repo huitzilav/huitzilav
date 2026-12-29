@@ -59,6 +59,12 @@ pub trait SegmentFetcher {
         None
     }
 
+    /// HLS-D45. Guess the sound init and segment before opening or seeking the picture.
+    /// The real requests still decide what is used.
+    fn upcoming_run(&mut self, _init: Option<&SegmentRequest<'_>>, media: &SegmentRequest<'_>) {
+        self.upcoming(media);
+    }
+
     /// Advisory notification of the next media segment the adapter will open (`HLS-D09`).
     ///
     /// May precede the first media open of a run. Replace any older hint,

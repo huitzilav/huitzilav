@@ -9,6 +9,7 @@ type Reader = HlsDemuxer<Server, HeapAllocator>;
 #[derive(Default)]
 struct State {
     requests: Vec<RequestKind>,
+    guesses: Vec<(bool, RequestKind)>,
     fail: Option<(usize, IoError)>,
     next: Option<Vec<u8>>,
 }
@@ -40,6 +41,12 @@ impl SegmentFetcher for Server {
         let data = std::fs::read(req.uri)?;
         let (off, n) = req.byte_range.unwrap();
         Ok(Bytes(data[off as usize..(off + n) as usize].to_vec()))
+    }
+    fn upcoming_run(&mut self, init: Option<&SegmentRequest<'_>>, media: &SegmentRequest<'_>) {
+        self.0
+            .borrow_mut()
+            .guesses
+            .push((init.is_some(), media.kind));
     }
     fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
         Ok(self.0.borrow_mut().next.take())
@@ -287,3 +294,27 @@ fn sound_lengths() {
 }
 mod errors;
 mod live;
+
+#[test]
+fn sound_hints() {
+    for fmt in FORMATS {
+        let a = Server::default();
+        let mut d = open(
+            &Server::default(),
+            &a,
+            list(fmt, "video"),
+            list(fmt, "audio"),
+            Some(7_000_000),
+        )
+        .unwrap();
+        let n = a.0.borrow().requests.len();
+        assert_eq!(
+            a.0.borrow().guesses,
+            [(fmt == "fmp4", RequestKind::Media { sequence: 4 })]
+        );
+        d.seek(d.start_us() + 7_000_000).unwrap();
+        assert_eq!(n, a.0.borrow().requests.len());
+        d.seek(d.start_us() + 18_500_000).unwrap();
+        assert_eq!(a.0.borrow().guesses.len(), 2);
+    }
+}

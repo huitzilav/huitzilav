@@ -219,3 +219,8 @@ Use the intersection of the two windows and clamp the picture’s live point to 
 Refresh both lists. While one waits, hold the other at one target duration beyond the waiting list’s end.
 An unavailable sound seek waits on subsequent reads. Either list can put the handle behind the window.
 See sound_growth, sound_rolling, sound_late_seek and sound_reload_errors.
+
+## HLS-D45 — Sound hints
+
+Before opening or seeking the picture, announce a likely sound segment and its uncached map.
+A host can overlap both downloads. Match the actual request before using either response. See sound_hints.

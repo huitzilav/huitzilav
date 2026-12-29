@@ -18,6 +18,7 @@ impl Announcement {
 pub(crate) struct Fetcher {
     session: Rc<Session>,
     ahead: Option<Announcement>,
+    init: Option<Announcement>,
     uri: String,
     effective: Option<String>,
     imports: Option<BTreeMap<String, String>>,
@@ -36,6 +37,7 @@ impl Fetcher {
         Self {
             session,
             ahead: None,
+            init: None,
             uri: snapshot.uri.clone(),
             effective: None,
             imports: snapshot.loaded.imports.clone(),
@@ -47,6 +49,17 @@ impl Fetcher {
         }
     }
 
+    fn prepare(&self, req: &SegmentRequest<'_>) -> Option<Announcement> {
+        let previous = self.session.failure.take();
+        let pending = self.session.start(req.uri, req.byte_range.is_some(), true);
+        self.session.failure.set(previous);
+        pending.ok().map(|pending| Announcement {
+            uri: req.uri.to_owned(),
+            range: req.byte_range,
+            kind: req.kind,
+            pending,
+        })
+    }
     fn fresh(&self, req: &SegmentRequest<'_>) -> Result<Stream, IoError> {
         let pending = self
             .session
@@ -62,20 +75,23 @@ impl Fetcher {
 
 impl SegmentFetcher for Fetcher {
     type Source = Stream;
+    fn upcoming_run(&mut self, init: Option<&SegmentRequest<'_>>, media: &SegmentRequest<'_>) {
+        if !self
+            .init
+            .as_ref()
+            .is_some_and(|a| init.is_some_and(|i| a.matches(i)))
+        {
+            self.init = None;
+            self.init = init.and_then(|i| self.prepare(i));
+        }
+        self.upcoming(media);
+    }
     fn upcoming(&mut self, req: &SegmentRequest<'_>) {
         if self.ahead.as_ref().is_some_and(|a| a.matches(req)) {
             return;
         }
         self.ahead = None;
-        let previous = self.session.failure.take();
-        let pending = self.session.start(req.uri, req.byte_range.is_some(), true);
-        self.session.failure.set(previous);
-        self.ahead = pending.ok().map(|pending| Announcement {
-            uri: req.uri.to_owned(),
-            range: req.byte_range,
-            kind: req.kind,
-            pending,
-        });
+        self.ahead = self.prepare(req);
     }
     fn open_init(
         &mut self,
@@ -83,9 +99,20 @@ impl SegmentFetcher for Fetcher {
         media: &SegmentRequest<'_>,
     ) -> Result<Stream, IoError> {
         self.upcoming(media);
+        if let Some(a) = self.init.take()
+            && a.matches(init)
+            && let Ok(source) = self.session.wait(a.pending, true)
+        {
+            return Ok(Stream {
+                session: self.session.clone(),
+                source,
+                range: init.byte_range,
+            });
+        }
         self.fresh(init)
     }
     fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Stream, IoError> {
+        self.init = None;
         if let Some(a) = self.ahead.take()
             && a.matches(req)
             && let Ok(source) = self.session.wait(a.pending, true)
@@ -138,6 +165,7 @@ impl SegmentFetcher for Fetcher {
                     self.generation = snapshot.generation;
                     if self.session.trusted.get() != trusted {
                         self.ahead = None;
+                        self.init = None;
                     }
                     return Ok(Some(bytes));
                 }
@@ -146,6 +174,7 @@ impl SegmentFetcher for Fetcher {
         };
         if self.session.trusted.get() != trusted {
             self.ahead = None;
+            self.init = None;
         }
         Ok(result)
     }
