@@ -33,6 +33,69 @@ impl Timeline {
     }
 }
 
+pub(super) struct Clock {
+    timeline: Rc<RefCell<Timeline>>,
+    pub(super) follower: bool,
+    pub(super) waiting: bool,
+}
+
+impl Clock {
+    pub(super) fn new(sequence: u64, offset: i64) -> Self {
+        let mut timeline = Timeline::default();
+        timeline.settle(sequence, offset, true);
+        Self {
+            timeline: Rc::new(RefCell::new(timeline)),
+            follower: false,
+            waiting: false,
+        }
+    }
+    pub(super) fn follower(&self) -> Self {
+        Self {
+            timeline: self.timeline.clone(),
+            follower: true,
+            waiting: false,
+        }
+    }
+    pub(super) fn finish(&self) {
+        self.timeline.borrow_mut().finished = true;
+    }
+    pub(super) fn forget(&self, before: u64) {
+        self.timeline.borrow_mut().forget(before);
+    }
+    pub(super) fn sequence(&self) -> u64 {
+        self.timeline.borrow().leader
+    }
+    pub(super) fn wait(&mut self, sequence: u64) -> bool {
+        self.waiting = self.follower && self.timeline.borrow().waits(sequence);
+        self.waiting
+    }
+}
+
+impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
+    pub(super) fn settle_offset(&mut self, idx: usize, raw: i64, proposed: i64, expected: i64) {
+        let Some(clock) = &self.clock else {
+            self.run_offset_us = proposed;
+            return;
+        };
+        let Some(sequence) = self
+            .shared
+            .borrow()
+            .playlist
+            .get(idx)
+            .map(|s| s.discontinuity_sequence)
+        else {
+            self.run_offset_us = proposed;
+            return;
+        };
+        let offset = clock
+            .timeline
+            .borrow_mut()
+            .settle(sequence, proposed, !clock.follower);
+        self.run_offset_us =
+            offset.saturating_add(self.epoch_delta(expected, raw.saturating_add(offset)));
+    }
+}
+
 #[test]
 fn shared_epochs() {
     let mut timeline = Timeline::default();

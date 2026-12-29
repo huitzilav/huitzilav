@@ -18,12 +18,13 @@ use crate::error::Error;
 use crate::fetcher::{RequestKind, SegmentFetcher, SegmentRequest};
 use crate::playlist::{MediaPlaylist, Playlist, SegmentMap, parse_with_options};
 
-#[cfg(test)]
+mod checkpoint;
 mod clock;
 mod configuration;
 mod empty;
 mod fragment;
 mod growing;
+mod sound;
 pub use growing::Window;
 mod init;
 mod listed;
@@ -525,6 +526,8 @@ pub struct HlsDemuxer<F: SegmentFetcher, A: Allocator> {
     seek_tolerance_us: i64,
     hinted_landing: Option<Landing>,
     behind: bool,
+    clock: Option<clock::Clock>,
+    sound: Option<Box<sound::Sound<F, A>>>,
     /// Offset in µs between playlist time 0 and segment 0's first primary-track timestamp.
     base_offset_us: i64,
     /// Offset in µs added to the current run's packet timestamps (0 for run 0).
@@ -600,6 +603,24 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         playlist: MediaPlaylist,
         options: OpenOptions,
     ) -> Result<Self, Error> {
+        Self::open_list(
+            fetcher,
+            SharedAllocator(Rc::new(RefCell::new(allocator))),
+            limits,
+            playlist,
+            options,
+            None,
+        )
+    }
+
+    fn open_list(
+        fetcher: F,
+        shared_alloc: SharedAllocator<A>,
+        limits: Limits,
+        playlist: MediaPlaylist,
+        options: OpenOptions,
+        direct: Option<usize>,
+    ) -> Result<Self, Error> {
         let imports = options.imports;
         let seek_tolerance_us = i64::try_from(options.seek_tolerance_us).unwrap_or(i64::MAX);
         // HLS-D06: encryption is out of scope.
@@ -653,7 +674,11 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         }));
 
         let first_idx = find_next_non_gap(&shared, 0)?;
-        let shared_alloc = SharedAllocator(Rc::new(RefCell::new(allocator)));
+        if let Some(idx) = direct {
+            let mut d = Self::discover(shared, shared_alloc, limits, idx, false, 0)?;
+            d.finish_landing(true);
+            return Ok(d);
+        }
         if let Some(hint) = join.or(options.start_time_us)
             && let Some(mut d) = Self::try_start(
                 &shared,
@@ -754,6 +779,8 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             seek_tolerance_us,
             hinted_landing: None,
             behind: false,
+            clock: None,
+            sound: None,
             base_offset_us: 0,
             run_offset_us: 0,
 
@@ -778,7 +805,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     /// Discovered tracks.
     #[must_use]
     pub fn tracks(&self) -> &[Track] {
-        &self.tracks
+        self.sound.as_ref().map_or(&self.tracks, |s| &s.tracks)
     }
 
     /// Drain all diagnostics collected so far.
@@ -786,6 +813,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         let mut out = std::mem::take(&mut self.diagnostics.0);
         out.extend(self.inner.take_diagnostics());
         out.extend(std::mem::take(&mut self.shared.borrow_mut().diagnostics.0));
+        if let Some(sound) = &mut self.sound {
+            out.extend(sound.reader.take_diagnostics());
+        }
         out.truncate(1024);
         out
     }
@@ -795,7 +825,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         if self.behind {
             return Err(Error::BehindWindow);
         }
-        let result = self.read_next_packet();
+        let result = self.read_joined();
         self.behind = matches!(result, Err(Error::BehindWindow));
         result
     }
@@ -884,6 +914,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     /// Returns `SeekOutcome::Done { landed_us }` on success. A growing list can
     /// return [`Error::NotReady`] until more segments are listed.
     pub fn seek(&mut self, target_us: i64) -> Result<SeekOutcome, Error> {
+        self.seek_joined(target_us)
+    }
+    fn seek_one(&mut self, target_us: i64) -> Result<SeekOutcome, Error> {
         let rolling = self.shared.borrow().playlist.rolling();
         if rolling {
             self.prepare_seek(target_us)
@@ -920,7 +953,18 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         if self.shared.borrow().legacy_seek {
             self.shared.borrow_mut().landing = false;
         }
+        let restore = if self.clock.as_ref().is_some_and(|c| !c.follower) {
+            self.diagnostics.extend(self.inner.take_diagnostics());
+            Some(self.checkpoint())
+        } else {
+            None
+        };
         let result = self.seek_inner(target_us);
+        if result.is_err()
+            && let Some(restore) = restore
+        {
+            restore(self)
+        }
         if result.is_ok() {
             self.behind = false;
         }
@@ -1047,6 +1091,12 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                         Some(pl_us) => pl_us.saturating_sub(other_raw_us),
                         None => self.wrap_offset(seg_idx, other_raw_us),
                     };
+                    self.settle_offset(
+                        seg_idx,
+                        other_raw_us,
+                        self.run_offset_us,
+                        self.estimated_segment_start_us(seg_idx),
+                    );
                     for pkt in &mut first_batch {
                         self.apply_run_offset(pkt);
                     }
@@ -1074,6 +1124,12 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                 (None, Some(raw)) => self.wrap_offset(seg_idx, raw),
                 _ => 0,
             };
+            self.settle_offset(
+                seg_idx,
+                first_primary_raw_us.unwrap(),
+                self.run_offset_us,
+                self.estimated_segment_start_us(seg_idx),
+            );
             for pkt in &mut first_batch {
                 self.apply_run_offset(pkt);
                 if pkt.track_id == self.primary_track_id
@@ -1279,6 +1335,12 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     fn switch_to_discontinuity_run(&mut self, start_idx: usize) -> Result<(), Error> {
         // HLS-D27: a failed open has already consumed input that the old reader must not resume after.
         self.unopened_run = Some(start_idx);
+        if let Some(clock) = &mut self.clock
+            && let Some(seg) = self.shared.borrow().playlist.get(start_idx)
+            && clock.wait(seg.discontinuity_sequence)
+        {
+            return Err(Error::NotReady);
+        }
         // HLS-D11: continue from the largest emitted primary-track PTS (plus its duration or
         // DTS-derived frame interval); fall back to summed EXTINF only when no packet was emitted.
         let disc_target_us = if let Some(max_us) = self.max_primary_time_us {
@@ -1336,6 +1398,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             Some(first_us) => disc_target_us.saturating_sub(first_us),
             None => 0,
         };
+        if let Some(raw) = opening.first_primary_us.or(opening.first_other_us) {
+            self.settle_offset(start_idx, raw, self.run_offset_us, disc_target_us);
+        }
         if let Some(first_us) = opening.first_primary_us {
             self.record_observed_seg_start(
                 start_idx,

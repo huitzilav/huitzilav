@@ -5,7 +5,7 @@ use super::*;
 // continue to stream through the ordinary forward-only chain.
 const MAX_INIT_BYTES: u64 = 1024 * 1024;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) enum InitCache {
     #[default]
     Disabled,

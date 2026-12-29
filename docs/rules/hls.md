@@ -200,3 +200,15 @@ See sound_selection.
 The picture establishes one offset per discontinuity sequence. Reuse it after seeks and map changes.
 Sound waits for that offset unless the picture has passed the sequence or ended. Apply HLS-D39 after the shared offset.
 Discard offsets older than both retained lists. See shared_epochs.
+
+## HLS-D42 — Joining tracks (RFC 8216 §4.3.4.2.1)
+
+Keep the picture list’s non-audio tracks, then the selected list’s audio tracks with fresh IDs. Fill missing language and name from the rendition.
+Open sound in the picture’s discontinuity sequence and correct the estimate on the packet clock. Preserve leading sound at the start.
+Compare one packet from each list by DTS, falling back to PTS and then the preceding time. Picture wins ties. Drain either complete tail.
+See sound_complete, sound_seek, sound_lengths, sound_breaks and sound_replaces_embedded_track.
+
+## HLS-D43 — Retrying with two lists
+
+Keep the other list’s held packet across errors. Keep the old picture cursor until a seek lands. On success discard both held packets.
+Retry a failed sound seek from the new picture landing and omit earlier sound. See sound_request_retries and sound_seek_errors.
