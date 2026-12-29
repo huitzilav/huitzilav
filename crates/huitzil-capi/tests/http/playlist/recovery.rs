@@ -255,7 +255,7 @@ fn destroy_announcement() {
         let data = files("ts_vod");
         let (block, started, resume) = Block::new();
         let s = Server::new(None, move |r, w| {
-            if path(r) == "seg2.ts" {
+            if path(r) == "seg1.ts" {
                 block.wait();
             }
             serve(&data, r, w)
