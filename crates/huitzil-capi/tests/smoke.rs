@@ -36,6 +36,14 @@ fn compile(sources: &[&str], archive: &Path, exe: &Path) {
         ))
         .arg(format!("-DEXPECT_HLS={}", u8::from(cfg!(feature = "hls"))))
         .arg(format!(
+            "-DEXPECT_HTTP={}",
+            u8::from(cfg!(feature = "http"))
+        ))
+        .arg(format!(
+            "-DEXPECT_HTTP3={}",
+            u8::from(cfg!(feature = "http3"))
+        ))
+        .arg(format!(
             "-DEXPECT_AUDIO={}",
             u8::from(cfg!(feature = "audio"))
         ))
@@ -337,4 +345,35 @@ fn subtitles_example() {
     for path in [exe, sup, pam] {
         fs::remove_file(path).unwrap();
     }
+}
+
+#[cfg(feature = "http")]
+#[path = "http/server.rs"]
+mod server;
+
+#[test]
+#[cfg_attr(windows, ignore = "builds with cc and libhuitzil.a")]
+fn c_http() {
+    let exe = program("http");
+    compile(&["tests/http_smoke.c"], &archive(), &exe);
+    let mut cmd = Command::new(&exe);
+    #[cfg(feature = "http")]
+    let server = server::Server::new(None, |r, out| server::range(r, server::MKV, out));
+    #[cfg(feature = "http")]
+    cmd.arg(&server.url);
+    assert!(cmd.status().unwrap().success());
+    #[cfg(feature = "http")]
+    {
+        compile(&["examples/network.c"], &archive(), &exe);
+        let output = Command::new(&exe)
+            .args(["-H", "X-Session: renewed", &server.url, "0.5"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success());
+        assert!(text.contains("first packet after") && text.contains("requests "));
+        assert!(!text.contains("renewed") && output.stderr.is_empty());
+        eprint!("{text}");
+    }
+    fs::remove_file(exe).unwrap();
 }
