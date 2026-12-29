@@ -58,9 +58,12 @@ pub(super) struct Pace {
     recent: u64,
     /// Bytes per round trip, without the rounds that say nothing about the line.
     rounds: VecDeque<u64>,
-    /// What the rounds say, see `growing` and `peak`. The planners ask with every piece of data.
+    /// What the rounds say, see the functions of these names. The planners ask with every piece of data.
     grows: bool,
+    rises: bool,
+    steady: bool,
     best: u64,
+    mean: u64,
     /// How many of them count for the mean.
     span: usize,
     heard: Option<Instant>,
@@ -75,7 +78,10 @@ impl Pace {
             recent: 0,
             rounds: VecDeque::new(),
             grows: true,
+            rises: true,
+            steady: false,
             best: 0,
+            mean: 0,
             span: 5,
             heard: None,
             total: 0,
@@ -146,6 +152,24 @@ impl Pace {
                 .all(|(b, a)| b * 5 > a * 6);
         self.best = now.max(before).unwrap_or_default();
         self.grows = self.rounds.len() < 3 || grows;
+        let before = self.threes().rev().skip(3).max();
+        self.rises = self.grows
+            || before.is_none_or(|n| self.threes().next_back().is_some_and(|m| m * 5 > n * 6));
+        self.steady = !self.grows
+            && self.rounds.len() >= 6
+            && self
+                .threes()
+                .rev()
+                .step_by(3)
+                .take(2)
+                .all(|n| n * 10 >= self.best * 9)
+            && self
+                .rounds
+                .iter()
+                .rev()
+                .take(6)
+                .all(|n| n * 4 <= self.best * 5);
+        self.mean = self.last(self.span);
     }
     /// The averages of three round trips in a row, oldest first. Behind a lost packet nothing
     /// arrives for a while, and then everything at once, so one round trip alone says little.
@@ -155,26 +179,16 @@ impl Pace {
     }
     /// The speed is still rising.
     fn rising(&self) -> bool {
-        let before = self.threes().rev().skip(3).max();
-        self.growing()
-            || before.is_none_or(|n| self.threes().next_back().is_some_and(|m| m * 5 > n * 6))
+        self.rises
     }
     /// The last six round trips brought as much as the best: the line is full.
     fn steady(&self) -> bool {
-        let best = self.peak();
-        self.rounds.len() >= 6
-            && self
-                .threes()
-                .rev()
-                .step_by(3)
-                .take(2)
-                .all(|n| n * 10 >= best * 9)
-            && self.rounds.iter().rev().take(6).all(|n| n * 4 <= best * 5)
+        self.steady
     }
     /// The mean of the last five, and of at least 300 ms: if a line gets longer, nothing comes for
     /// many of the old round trips.
     pub fn mean(&self) -> u64 {
-        self.last(self.span)
+        self.mean
     }
     fn last(&self, n: usize) -> u64 {
         let n = self.rounds.len().min(n);
