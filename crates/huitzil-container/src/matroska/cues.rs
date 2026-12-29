@@ -463,7 +463,9 @@ fn entries_within(part: &[u8], segment_data_offset: u64) -> Vec<CueEntry> {
         let mut points = EbmlCursor::new(&part[at..]);
         is_point(points.next_element()) && is_point(points.next_element())
     };
-    let Some(at) = (0..part.len()).find(begins) else {
+    // This runs again whenever more arrives, so most places must cost no more than a comparison.
+    let named = |&at: &usize| u32::from(part[at]) == ID_CUE_POINT;
+    let Some(at) = (0..part.len()).filter(named).find(begins) else {
         return Vec::new();
     };
     parse_cues(&part[at..], segment_data_offset, usize::MAX)
