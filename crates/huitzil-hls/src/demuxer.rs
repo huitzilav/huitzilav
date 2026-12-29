@@ -40,6 +40,8 @@ const SENTINEL_NOT_READY: &str = "__huitzil_hls_not_ready__";
 const MAX_BASE_OFFSET_PROBE_PACKETS: usize = 4096;
 /// Default backward window for overlap detection when `EXT-X-TARGETDURATION` is absent (`HLS-D19`).
 const DEFAULT_OVERLAP_WINDOW_US: i64 = 30_000_000;
+/// Segments whose place in the reader's bytes is remembered (`HLS-D13`).
+const MAX_SEG_STARTS: usize = 4096;
 
 fn same_map(a: &Option<Arc<SegmentMap>>, b: &Option<Arc<SegmentMap>>) -> bool {
     match (a, b) {
@@ -108,6 +110,9 @@ struct SharedChain<F: SegmentFetcher> {
     seg_idx: usize,
     /// Index of the segment currently supplying bytes (lags `seg_idx` across EOF until next segment opens).
     active_seg_idx: usize,
+    /// Where the segments of this run begin in the reader's bytes. It can be far ahead of the
+    /// packets it hands out, so their own positions tell which segment they came from (`HLS-D13`).
+    seg_starts: VecDeque<(u64, usize)>,
     seg_source: Option<F::Source>,
     seg_pos: u64,
     run_ended: bool,
@@ -141,6 +146,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
         self.run_first_idx = start_idx;
         self.seg_idx = start_idx;
         self.active_seg_idx = start_idx;
+        self.seg_starts.clear();
         self.seg_source = None;
         self.seg_pos = 0;
         self.run_ended = false;
@@ -149,6 +155,16 @@ impl<F: SegmentFetcher> SharedChain<F> {
         self.peek_pos = 0;
         self.pending_event = None;
         self.current_sequence = self.playlist.get(start_idx).map(|s| s.sequence);
+    }
+
+    /// The segment that a packet at `pos` came from.
+    fn segment_at(&self, pos: u64) -> Option<usize> {
+        let &(start, newest) = self.seg_starts.back()?;
+        if start <= pos {
+            return Some(newest);
+        }
+        let behind = self.seg_starts.partition_point(|&(start, _)| start <= pos);
+        Some(self.seg_starts.get(behind.checked_sub(1)?)?.1)
     }
 
     /// Announce the next media segment in the same run (`HLS-D09`).
@@ -286,6 +302,12 @@ impl<F: SegmentFetcher> SharedChain<F> {
                 match src.read_at(self.seg_pos, buf) {
                     Ok(n) if n > 0 => {
                         self.active_seg_idx = self.seg_idx;
+                        if self.seg_pos == 0 {
+                            if self.seg_starts.len() == MAX_SEG_STARTS {
+                                self.seg_starts.pop_front();
+                            }
+                            self.seg_starts.push_back((self.virtual_pos, self.seg_idx));
+                        }
                         self.seg_pos = self.seg_pos.saturating_add(n as u64);
                         self.virtual_pos = self.virtual_pos.saturating_add(n as u64);
                         return Ok(n);
@@ -616,6 +638,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             run_first_idx: 0,
             seg_idx: 0,
             active_seg_idx: 0,
+            seg_starts: VecDeque::new(),
             seg_source: None,
             seg_pos: 0,
             run_ended: false,
@@ -970,6 +993,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             let mut first_batch_bytes: u64 = 0;
             let mut first_primary_raw_us: Option<i64> = None;
             let mut first_other_raw_us: Option<i64> = None;
+            let mut first_primary_segment = seg_idx;
 
             while first_primary_raw_us.is_none()
                 && first_batch.len() < self.limits.max_hls_seek_hold_packets
@@ -979,27 +1003,27 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                     Some(mut pkt) => {
                         self.rewrite_track_id(&mut pkt);
                         let t_us = self.packet_time_us(&pkt);
-                        if pkt.track_id == self.primary_track_id {
+                        let segment = self.shared.borrow().segment_at(pkt.pos);
+                        let later = segment > Some(seg_idx);
+                        if later && first_other_raw_us.is_some() {
+                            // This segment has a time already, only not for the primary track.
+                        } else if pkt.track_id == self.primary_track_id {
                             // HLS-D28: the fallback timestamp alone does not prove a keyframe.
                             if zero_hint && (!pkt.keyframe || t_us.is_none()) {
                                 return Err(Error::InvalidPlaylist("no initial keyframe"));
                             }
                             first_primary_raw_us = t_us;
+                            first_primary_segment = segment.unwrap_or(seg_idx);
                         } else if first_other_raw_us.is_none() {
                             first_other_raw_us = t_us;
                         }
                         first_batch_bytes = first_batch_bytes.saturating_add(pkt.data.len() as u64);
                         first_batch.push_back(pkt);
-                        // Stop once the byte reader has moved past `seg_idx`: searching further
-                        // segments for a missing primary timestamp is pointless because the
-                        // fallback (another track's first timestamp or playlist position) is
-                        // already known from this segment. Checking `active_seg_idx` (the byte
-                        // reader's segment) means a few buffered bytes near the end of `seg_idx`
-                        // may remain unparsed when the reader crosses over, which is acceptable
-                        // because the fallback still lands within `seg_idx` (`HLS-D13`).
-                        if first_primary_raw_us.is_none()
-                            && self.shared.borrow().active_seg_idx > seg_idx
-                        {
+                        // Stop at the first packet of a later segment: searching further for a
+                        // missing primary timestamp is pointless because the fallback (another
+                        // track's first timestamp or playlist position) is already known from
+                        // this segment (`HLS-D13`).
+                        if first_primary_raw_us.is_none() && later {
                             break;
                         }
                     }
@@ -1067,7 +1091,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                     .find_map(|p| self.packet_time_us(p))
             };
             if let Some(first_us) = first_primary_pts_us {
-                self.record_observed_seg_start(seg_idx, first_us, true);
+                self.record_observed_seg_start(first_primary_segment, first_us, true);
             }
 
             if let Some(first_us) = first_primary_pts_us
@@ -1439,12 +1463,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         if pkt.track_id == self.primary_track_id {
             let tb = self.track_time_base(pkt.track_id);
             if let Some(t_us) = self.packet_time_us(pkt) {
-                let active_idx = self.shared.borrow().active_seg_idx;
-                // TS read-ahead can place the byte cursor several segments past the packet.
-                if !matches!(self.inner, InnerDemuxer::Ts(_))
-                    || !self.shared.borrow().playlist.sliding()
-                {
-                    self.record_observed_seg_start(active_idx, t_us, false);
+                let segment = self.shared.borrow().segment_at(pkt.pos);
+                if let Some(segment) = segment {
+                    self.record_observed_seg_start(segment, t_us, false);
                 }
                 if pkt.keyframe {
                     self.record_primary_keyframe(t_us);

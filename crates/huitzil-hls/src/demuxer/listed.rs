@@ -73,9 +73,6 @@ impl Listed {
         });
     }
 
-    pub(super) fn sliding(&self) -> bool {
-        self.initially_live || self.first > 0
-    }
     pub(super) fn rolling(&self) -> bool {
         !self.end_list && (self.initially_live || self.first > 0)
     }

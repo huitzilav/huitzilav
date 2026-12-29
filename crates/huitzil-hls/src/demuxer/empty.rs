@@ -54,6 +54,7 @@ pub(super) fn detect_run<F: SegmentFetcher>(
             st.peek_pos,
             st.virtual_pos,
         );
+        let starts = std::mem::take(&mut st.seg_starts);
         let sequence = st.current_sequence;
         move |st: &mut SharedChain<F>| {
             st.run_map = map;
@@ -62,6 +63,7 @@ pub(super) fn detect_run<F: SegmentFetcher>(
             st.run = run;
             (st.seg_idx, st.active_seg_idx, st.seg_pos, st.run_ended) = cursor;
             (st.peek_buf, st.peek_pos, st.virtual_pos) = peek;
+            st.seg_starts = starts;
             st.current_sequence = sequence;
             st.seg_source = None;
         }

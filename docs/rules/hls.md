@@ -42,9 +42,10 @@ Every behaviour, recovery, or design choice in `huitzil-hls` is recorded here an
 ## HLS-D13 — Seeking
 
 Each segment's observed first primary-track timestamp (output timeline) is recorded during reading and seeking in a map bounded by the retained segments,
-backed by O(1) `EXTINF` prefix sums. `seek(target_us)` binary-searches for the target segment preferring observed starts over summed `EXTINF`s plus
+backed by O(1) `EXTINF` prefix sums. The packet's own byte position decides which segment that is: a TS reader asks for 64 KiB at once and can be many
+small segments ahead of the packets it hands out. `seek(target_us)` binary-searches for the target segment preferring observed starts over summed `EXTINF`s plus
 `base_offset_us`. Phase 1 probes for the segment's first primary-track timestamp up to `Limits::max_hls_seek_hold_packets` packets,
-`Limits::max_hls_seek_hold_bytes` bytes, or until the byte reader moves past the sought segment (`active_seg_idx > seg_idx`). If no primary timestamp is
+`Limits::max_hls_seek_hold_bytes` bytes, or until the first packet of a later segment. If no primary timestamp is
 found, it falls back to the first timestamp of any other track in the batch (aligning post-discontinuity runs the same way), else the segment's playlist
 position (never `target_us`), skips step-back and phase 2, emits `HLS-D13`, and keeps the batch buffered without recording an observed start. Otherwise it
 steps back up to `Limits::max_hls_seek_step_backs` if the segment's first primary-track PTS is past `target_us`, then reads forward and lands on the last
@@ -73,6 +74,7 @@ Tests in `hls_tests.rs` include
 - `seek_in_large_playlist_is_fast_and_opens_few_segments`
 - `seek_stops_early_using_observed_keyframe_interval`
 - `seek_when_keyframe_interval_shrinks_still_lands_at_or_before_target`
+- `skips_in_tiny_segments`, `skips_in_tiny_segments_with_sound_first` and `interrupted_skip_keeps_segment_times` in `live/tiny.rs`
 - `seek_non_primary_audio_survives_timestamp_reset_in_same_run`
 - `audio_before_landing_keyframe`
 
