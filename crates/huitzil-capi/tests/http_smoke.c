@@ -118,7 +118,11 @@ int main(int argc,char **argv) {
     assert(io.read_at(NULL,0,&b,1)==HUITZIL_E_ARG);
     assert(io.read_at(h,0,NULL,1)==HUITZIL_E_ARG);
     assert(io.read_at(h,0,&b,UINT64_MAX)==HUITZIL_E_ARG);
+    assert(io.read_at(h,0,&b,0)==HUITZIL_E_ARG);
+    assert(huitzil_http_get_info(h,&i)==0 && i.state==HUITZIL_HTTP_READY);
+    assert(i.error==HUITZIL_HTTP_BAD_REQUEST && !i.http_status);
     assert(io.read_at(h,i.size,&b,1)==0);
+    assert(huitzil_http_get_info(h,&i)==0 && !i.error);
     assert(io.read_at(h,0,&b,1)==1 && b==0x1a && io.resident(h,0,1));
     io.hint(h,NULL);
     io.hint(h,&(huitzil_hint){.struct_size=sizeof(huitzil_hint),.kind=99});
