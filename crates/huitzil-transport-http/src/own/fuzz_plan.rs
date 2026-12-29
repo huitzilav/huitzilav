@@ -31,7 +31,7 @@ impl Model {
     fn open(size: u64, ahead: u64, profile: Profile) -> Self {
         let now = Instant::now();
         let mut s = State::new(size, ahead, profile, Duration::from_millis(10), now);
-        if profile.prompt() {
+        if profile.waits() {
             s.opened(now);
         }
         let (first, tail) = profile.opening();
@@ -534,6 +534,7 @@ pub fn http_plan(data: &[u8]) {
     let profile = Profile {
         rate: f64::from(scale / 108) * 5e6,
         guided: true,
+        at_end: ops.len() % 2 == 1,
         ..Default::default()
     };
     run(Model::open(size, ahead, profile), ops, None);

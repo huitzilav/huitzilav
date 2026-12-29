@@ -123,6 +123,7 @@ pub(super) fn open(file: Arc<File>, mut profile: Profile) -> Result<Open, HttpEr
     driver.links[1] = second;
     let mut window = RetryWindow::default();
     let mut login = false;
+    profile.at_end = file.cfg.index_at_end;
     let (first, tail) = profile.opening();
     let mut early = file.cfg.warm_open_connection.then_some(tail);
     let mut end_first = false;
@@ -507,7 +508,7 @@ impl Driver {
         state.speed.answer(h.first_byte, took, Duration::MAX, 0);
         state.speed.suspect();
         state.first = took.saturating_sub(link.rtt);
-        if profile.prompt() {
+        if profile.waits() {
             state.opened(h.first_byte);
         }
         state.reserve(0, end);

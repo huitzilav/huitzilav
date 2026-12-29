@@ -90,7 +90,7 @@ pub struct PacketInfo {
     is_keyframe: bool,
 }
 
-fn open_http(url: &str) -> Result<(Source, HttpClient), AnyError> {
+fn open_http(url: &str, start_us: i64) -> Result<(Source, HttpClient), AnyError> {
     let mut client_config = HttpClientConfig::default();
     if let Ok(path) = std::env::var("CA") {
         client_config.tls_roots = TlsRoots::Custom(vec![std::fs::read(path)?]);
@@ -99,6 +99,7 @@ fn open_http(url: &str) -> Result<(Source, HttpClient), AnyError> {
     let mut config = HttpConfig::new(url);
     config.own_connections = true;
     config.http2 = true;
+    config.index_at_end = start_us > 0 && url.ends_with(".mkv");
     let reader = Arc::new(SharedReader::new(&client, config));
     reader.open().map_err(|e| format!("{e:?}"))?;
     Ok((Source::Http(reader.view(0)), client))
@@ -123,7 +124,7 @@ fn format_of(location: &str) -> Result<&'static str, AnyError> {
 fn open(location: &str, start_us: i64) -> Result<Engine, AnyError> {
     let format = format_of(location)?;
     let (source, client) = if location.starts_with("http") {
-        let (source, client) = open_http(location)?;
+        let (source, client) = open_http(location, start_us)?;
         (source, Some(client))
     } else {
         (open_local(location)?, None)

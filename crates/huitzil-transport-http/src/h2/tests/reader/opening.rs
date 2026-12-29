@@ -288,6 +288,27 @@ fn kept_connections_are_asked_for_much() {
     let start = requests.iter().find(|r| r.1 == 0).unwrap();
     assert_eq!(start.2, 1 << 20, "{requests:?}");
 }
+/// HTTP-D100. Everything shares one connection, so what nobody needs is not asked for.
+#[test]
+fn little_of_the_start_with_the_index_at_the_end() {
+    for kept in [false, true] {
+        let s = Server::new(Mode::Opening(Case::EndFirst));
+        if kept {
+            let key = (true, s.addr.ip().to_string(), s.addr.port());
+            play(&s).close();
+            s.client.history.known(key, false);
+        }
+        let before = requests(&s).len();
+        let r = s.reader_with(|cfg| cfg.index_at_end = true);
+        assert_eq!(r.open(), Ok(SIZE));
+        check(&r, SIZE - 1000, 1000);
+        check(&r, 0, 1000);
+        let requests = requests(&s)[before..].to_vec();
+        let asked = |a, b| requests.iter().any(|r| (r.1, r.2) == (a, b));
+        assert!(asked(0, 64 << 10), "{kept} {requests:?}");
+        assert!(asked(SIZE - (256 << 10), SIZE), "{kept} {requests:?}");
+    }
+}
 
 #[test]
 fn small_files() {

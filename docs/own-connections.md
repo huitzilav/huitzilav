@@ -107,7 +107,8 @@ The first film after a pause gets no gain from this: 0.23 to 0.61 s until the fi
   request, because the difference between the two answers shows whether the server is slow every time or only at first ([line-speed.md](line-speed.md)).
   New connections fill the remaining places in the order they are ready. Nobody waits for
   the first answer, which saves one round trip. If the server turns out not to serve ranges or wants a login, the two extra connections are dropped. With
-  `warm_open_connection` off, the other two wait for the first answer.
+  `warm_open_connection` off, the other two wait for the first answer. With `index_at_end`, the end of the file gets the connection that carried the most
+  ([line-speed.md](line-speed.md#the-index-at-the-end)).
 - A reused connection can be dead without a sign. If it fails before the first byte or that byte takes more than 1 s or four round trips, whichever is longer,
   ask once on a new connection at once. Count no retry and leave the server history alone.
 - A waiting read always goes first, on the connection where it is expected soonest: bytes still to come, server time and warmth all count.

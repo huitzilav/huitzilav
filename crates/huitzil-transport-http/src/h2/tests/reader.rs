@@ -180,6 +180,9 @@ impl Server {
         }
     }
     fn reader(&self) -> Arc<SharedReader> {
+        self.reader_with(|_| {})
+    }
+    fn reader_with(&self, change: impl FnOnce(&mut HttpConfig)) -> Arc<SharedReader> {
         let mut cfg = HttpConfig::new(format!("https://{}/file", self.addr));
         cfg.http2 = true;
         #[cfg(feature = "http3")]
@@ -199,6 +202,7 @@ impl Server {
             20_000
         };
         cfg.retry.backoff_base_ms = 5;
+        change(&mut cfg);
         Arc::new(SharedReader::new(&self.client, cfg))
     }
     fn open(&self) -> Arc<SharedReader> {

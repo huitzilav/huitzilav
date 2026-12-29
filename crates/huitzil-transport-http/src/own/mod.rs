@@ -42,6 +42,8 @@ struct Profile {
     kept: bool,
     /// The demuxer of the last film said where it goes on (HTTP-D68).
     guided: bool,
+    /// The film goes on in the middle and has its index at the end (HTTP-D100).
+    at_end: bool,
     #[cfg(test)]
     fixed: Fixed,
 }
@@ -65,7 +67,12 @@ impl Profile {
             return (CELL, CELL);
         }
         let first = self.beginning();
-        (first, (first / 2).min(4 * CELL).next_multiple_of(CELL))
+        let last = (first / 2).min(4 * CELL).next_multiple_of(CELL);
+        (if self.at_end { CELL } else { first }, last)
+    }
+    /// Whether the demuxer may say where it goes on before more of the start is asked for.
+    fn waits(self) -> bool {
+        self.prompt() || self.at_end
     }
     fn prompt(self) -> bool {
         self.rate > 0. && !self.slow && !self.kept && self.guided
@@ -319,17 +326,21 @@ fn classic(file: Arc<File>, mut profile: Profile) -> Result<Open, HttpErrorKind>
     let mut available = std::iter::from_fn(|| file.take()).fuse();
     let stored: [_; 3] = std::array::from_fn(|_| available.next());
     profile.kept = stored.iter().any(Option::is_some);
+    // The fastest comes first. New ones are all alike, and there a large answer at the start makes one
+    // faster for the film (HTTP-D100).
+    profile.at_end = profile.kept && file.cfg.index_at_end && file.cfg.warm_open_connection;
+    let uses = if profile.at_end { [1, 0, 2] } else { [0, 1, 2] };
     let (_, tail) = profile.opening();
     let ready = Arc::new(AtomicUsize::new(stored.iter().flatten().count()));
     for (i, socket) in stored.into_iter().enumerate() {
         let (tx, end, spare) = (tx.clone(), tx_end.clone(), tx_spare.clone());
         let (file, ready) = (file.clone(), ready.clone());
         spawn(move || match socket.map_or_else(|| file.fresh(), Ok) {
-            Ok(c) => match if c.reused {
+            Ok(c) => match uses[if c.reused {
                 i
             } else {
                 ready.fetch_add(1, Relaxed)
-            } {
+            }] {
                 0 => drop(tx.send(Ok(c))),
                 1 => drop(end.send(file.ask_early(c, Asked::end(tail)))),
                 _ => {
@@ -389,7 +400,7 @@ fn opening(
     state.queue(0, ask);
     // The thread that reads the rest may start late, and this connection is not silent.
     state.answered(0, &ask, head.first_byte);
-    if profile.prompt() {
+    if profile.waits() {
         state.opened(head.first_byte);
     }
     state.first = (head.first_byte.saturating_duration_since(ask.sent)).saturating_sub(connect);
@@ -498,6 +509,7 @@ impl Pipe {
                 slow: s.slow(),
                 kept: false,
                 guided: s.announced.guided,
+                at_end: false,
                 #[cfg(test)]
                 fixed: s.fixed,
             },

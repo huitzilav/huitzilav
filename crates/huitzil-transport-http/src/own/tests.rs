@@ -514,25 +514,31 @@ fn the_beginning_follows_a_known_speed() {
             ..prompt
         };
         assert_eq!(alone.opening(), slow.opening());
+        // Nobody needs the start of a film that goes on elsewhere, except for its header.
+        for p in [slow, kept, alone] {
+            let resumed = Profile { at_end: true, ..p };
+            assert_eq!(resumed.opening(), (CELL, end * CELL));
+        }
     }
 }
 
-/// Answers on three connections with zeros and passes on the ranges that were asked for.
+/// Answers on three connections with zeros and passes on their number and the ranges that were
+/// asked for.
 fn zeros(
     listener: TcpListener,
     size: u64,
-) -> (mpsc::Receiver<String>, std::thread::JoinHandle<()>) {
+) -> (mpsc::Receiver<(usize, String)>, std::thread::JoinHandle<()>) {
     let (tx, rx) = mpsc::channel();
     let server = std::thread::spawn(move || {
         let peers: Vec<_> = (0..3)
-            .map(|_| {
+            .map(|i| {
                 let mut peer = BufReader::new(listener.accept().unwrap().0);
                 let (tx, mut line) = (tx.clone(), String::new());
                 std::thread::spawn(move || {
                     while peer.read_line(&mut line).unwrap_or(0) > 0 {
                         if let Some(v) = line.to_lowercase().strip_prefix("range: bytes=") {
                             let (a, b) = v.trim().split_once('-').unwrap();
-                            drop(tx.send(format!("{a}-{b}")));
+                            drop(tx.send((i, format!("{a}-{b}"))));
                             let b: u64 = b.parse().unwrap();
                             let (a, b) = a.parse().map_or((size - b, size), |a: u64| (a, b + 1));
                             let mut wire = header(a, b, size).into_bytes();
@@ -592,9 +598,46 @@ fn a_prompt_server_is_asked_for_little_at_first() {
         let last = (128 << 20) - 1;
         assert_eq!(r.read_at(0, &mut [0]), Ok(1));
         assert_eq!(r.read_at(last, &mut [0]), Ok(1));
-        let ranges: Vec<_> = rx.try_iter().collect();
+        let ranges: Vec<_> = rx.try_iter().map(|(_, range)| range).collect();
         for wanted in [format!("0-{start}"), format!("-{end}")] {
             assert!(ranges.contains(&wanted), "{slow} {ranges:?}");
+        }
+        r.close();
+        drop((r, client));
+        server.join().unwrap();
+    }
+}
+
+/// HTTP-D100. A connection that brought much still does so when the next film opens.
+#[test]
+fn the_fastest_kept_connection_brings_what_is_needed_first() {
+    for (index_at_end, kept) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut cfg = HttpConfig::new(format!("http://{}/", listener.local_addr().unwrap()));
+        (cfg.own_connections, cfg.index_at_end) = (true, index_at_end);
+        let client = HttpClient::new(&Default::default()).unwrap();
+        for received in [1 << 20, 100].into_iter().take(kept) {
+            let mut c = Arc::into_inner(dial(&listener)).unwrap();
+            c.received = received;
+            client
+                .idle
+                .insert(file(&listener, "http").key(), c, received);
+        }
+        let (rx, server) = zeros(listener, 128 << 20);
+        let r = crate::SharedReader::new(&client, cfg);
+        r.open().unwrap();
+        // Both have been asked for when the last byte is there.
+        for at in [0, (128 << 20) - 1] {
+            assert_eq!(r.read_at(at, &mut [0]), Ok(1));
+        }
+        let ranges: Vec<_> = rx.try_iter().collect();
+        let on = |range: &str| ranges.iter().find(|r| r.1 == range).unwrap().0;
+        if index_at_end {
+            assert_eq!(on("-262144"), 0, "{kept} {ranges:?}");
+            assert_ne!(on("0-65535"), 0, "{kept} {ranges:?}");
+        } else {
+            assert_eq!(on("0-655359"), 0, "{kept} {ranges:?}");
+            assert_ne!(on("-262144"), 0, "{kept} {ranges:?}");
         }
         r.close();
         drop((r, client));

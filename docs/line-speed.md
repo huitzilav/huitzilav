@@ -209,6 +209,25 @@ An earlier round with 6 openings gave the same picture for HTTP/1.1, apart from 
 With kept connections 24 resumes per version took 458 and 466 ms. Through a CDN in front of the real server the reader found the server slow in all 16 cases, so there its requests are the
 same as before.
 
+### The index at the end
+
+**A resumed MKV needs little of its start, but the whole index at its end before it knows where to go on** (HTTP-D100, 2026-12-28). With connections left from the last film, the fastest one was
+busy with up to 1 MiB of the start that nobody needed. The end came over the next one, which often had to gain speed first. On a line with a round trip of 130 ms the index took 400 to 650 ms
+that way. With `HttpConfig::index_at_end` the end gets the fastest connection.
+
+Until the first picture when resuming a film of 6.6 GB with 78 KiB of index, in ms. Simulated lines, nginx, medians of two rounds with 3 or 4 openings each, the second at other places in the film:
+
+| Round trip, speed | HTTP/1.1, kept, without | with | HTTP/2, kept, without | with | HTTP/2, new server, without | with |
+|---|---|---|---|---|---|---|
+| 26 ms, 100 Mbit/s | 180, 184 | **144, 145** | 200, 197 | **150, 148** | 199, 211 | **174, 178** |
+| 60 ms, 25 Mbit/s | 354, 432 | **304, 305** | 416, 374 | **326, 339** | 467, 478 | **403, 418** |
+| 90 ms, 200 Mbit/s | 548, 551 | **279, 247** | 388, 392 | **278, 282** | 646, 659 | 574, 657 |
+| 130 ms, 100 Mbit/s | 535, 790 | **291, 292** | 557, 544 | **402, 405** | 1030, 938 | **814, 813** |
+
+- Over HTTP/1.1 a new server makes no difference (within 18 ms), because new connections are all equally slow. A server that was used before gets small requests either way.
+- It is the wrong choice for everything else. From its start the same film came 280 ms later, and an MP4 with its index at the front 300 ms later (130 ms, 100 Mbit/s,
+  kept connections). So the host has to say it.
+
 ## Which connection, how large a piece
 
 - **With one connection in use, round trips are counted** (HTTP-D73). A server starts with about 14 KiB and sends twice as much in each round trip that follows. So what a connection has
