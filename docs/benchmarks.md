@@ -64,19 +64,20 @@ What to make of it:
 ## Files on a small processor
 
 Measured on 2026-12-29 on one small core of a Pixel 7 Pro (Cortex-A55, 1.8 GHz), a kind that many TV boxes have. The same program, built for Android without its network part in use. The files were in memory, and the
-memory allocator was set as in an Android app. Medians of 2 to 5 runs.
+memory allocator was set as in an Android app. Medians of 2 to 5 runs. The first row was measured again after some of the reading got faster,
+except for fragmented MP4.
 
 Processor time to read all packets, HuitzilAV / FFmpeg 9.1:
 
 | Film | Size | MKV | MP4 | Fragmented MP4 | MPEG-TS |
 |---|---|---|---|---|---|
-| 10 minutes, 1080p, four audio tracks | 552 MB | **0.74** / 1.35 s | **0.90** / 1.47 s | **0.69** / 1.95 s | **2.16** / 2.42 s |
+| 10 minutes, 1080p, four audio tracks | 552 MB | **0.75** / 1.41 s | **0.73** / 1.37 s | **0.69** / 1.95 s | **1.79** / 2.27 s |
 | 1 minute, 4K, 62 Mbit/s | 462 MB | **0.48** / 1.62 s | **0.46** / 0.89 s | | |
 
 The first picture of a two-hour film (6.6 GB) took **0.9** / 42 ms in an MKV and **2.3** / 685 ms in an MP4 with the index at the front. Skips took at most 7 ms with both, and landed on the same pictures.
 
 - Most of what is left is the system copying the file. Reading it without looking inside takes 0.5 s for the 552 MB.
-- While a film plays, that is 0.1 to 0.4 % of one small core for 1080p, and 0.8 % for 4K.
+- While a film plays, that is 0.1 to 0.3 % of one small core for 1080p, and 0.8 % for 4K.
 
 ## Android: Media3
 
