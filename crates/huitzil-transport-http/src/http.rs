@@ -248,7 +248,7 @@ impl InterruptInner {
 /// Shared cancellation state.
 pub(crate) struct CancelInner {
     pub shared: bool,
-    pub part: Option<(Arc<CancelInner>, ureq::http::Uri)>,
+    pub part: Option<crate::part::Origin>,
     pub view: Mutex<Option<crate::shared::ViewRead>>,
     #[cfg(any(debug_assertions, feature = "outage"))]
     pub outage: Arc<AtomicU64>,
@@ -266,7 +266,7 @@ impl CancelInner {
     pub fn request_login(&self) -> &crate::login::Login {
         self.part
             .as_ref()
-            .map_or(&self.login, |(parent, _)| &parent.login)
+            .map_or(&self.login, |part| &part.parent.login)
     }
     // Only foreground waits check this. Workers keep filling the same buffers.
     pub fn view_interrupted(&self) -> bool {

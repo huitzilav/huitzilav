@@ -112,6 +112,6 @@ Test: `final_url_after_relative_redirect`.
 ## HTTP-D104 — Related downloads
 
 `SharedReader::part` shares the HTTP/1.1 pool and the original login generation.
-All app headers including User-Agent and the right to refresh stay within HTTP-D50's
-origin boundary, even on the first request. Parts have separate cancellation and counters
-before open. Test: `shared_part_filters_every_app_header`.
+Apply HTTP-D50 on the first request too. A foreign hop also disables login and origin
+headers for references supplied by that part. User-Agent follows every request. Parts have separate cancellation and counters
+before open. Test: `shared_part_follows_origin_policy`.

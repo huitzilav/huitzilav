@@ -299,7 +299,7 @@ fn final_url_after_relative_redirect() {
 }
 
 #[test]
-fn shared_part_filters_every_app_header() {
+fn shared_part_follows_origin_policy() {
     let (b, foreign) = server();
     let target = TestServer::start(b);
     let (a, original) = server();
@@ -319,12 +319,13 @@ fn shared_part_filters_every_app_header() {
             )
             .unwrap();
         let stats = part.monitor();
-        let _source = part.open().unwrap();
+        let opened = part.open().unwrap();
+        assert!(!opened.part_trusted());
         assert_eq!(stats.stats().requests, 1);
     }
     let hops = original.hops.lock().unwrap();
     assert!(hops[0].config && hops[0].agent && hops[0].cookie);
     let hops = foreign.hops.lock().unwrap();
     assert_eq!(hops.len(), 2);
-    assert!(hops.iter().all(|h| !h.config && !h.agent && !h.cookie));
+    assert!(hops.iter().all(|h| !h.config && h.agent && !h.cookie));
 }

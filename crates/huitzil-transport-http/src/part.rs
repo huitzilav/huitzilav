@@ -2,7 +2,25 @@
 //! HTTP-D104. A related request shares the origin login and pool, but has
 //! its own lifetime, including while it waits for the first response.
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use ureq::http::Uri;
+
+pub(crate) struct Origin {
+    pub parent: Arc<CancelInner>,
+    pub uri: Uri,
+    pub trusted: AtomicBool,
+}
+
+impl HttpSource {
+    /// Whether references from this part may receive origin headers under
+    /// HTTP-D50. False after any foreign hop, even if the final URL is local.
+    pub fn part_trusted(&self) -> bool {
+        self.cancel
+            .part
+            .as_ref()
+            .is_some_and(|part| part.trusted.load(Ordering::Acquire))
+    }
+}
 
 /// A prepared request. The owner can cancel and observe it before starting it.
 pub struct HttpPart {
@@ -14,7 +32,7 @@ pub struct HttpPart {
 }
 
 impl SharedReader {
-    /// Prepare an HTTP(S) part. Only the original download origin receives app headers.
+    /// Prepare an HTTP(S) part. Origin headers follow HTTP-D50.
     /// The caller manages cancellation of each part separately from the file.
     pub fn part(
         &self,
@@ -54,7 +72,11 @@ impl SharedReader {
             mode,
             cancel: Arc::new(CancelInner {
                 shared: true,
-                part: Some((self.cancel.clone(), origin)),
+                part: Some(Origin {
+                    parent: self.cancel.clone(),
+                    uri: origin,
+                    trusted: AtomicBool::new(true),
+                }),
                 ..CancelInner::new()
             }),
             stats: Default::default(),
@@ -63,6 +85,13 @@ impl SharedReader {
 }
 
 impl HttpPart {
+    /// A foreign response supplied this address. Suppress origin headers and login.
+    pub fn restrict_origin(&self) {
+        if let Some(part) = &self.cancel.part {
+            part.trusted.store(false, Ordering::Release);
+        }
+    }
+
     /// Observe this part, including a failed open.
     pub fn monitor(&self) -> TransportMonitor {
         TransportMonitor {
