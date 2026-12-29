@@ -265,8 +265,9 @@ fn destroy_announcement() {
         elapsed("destroy ahead", t);
         resume.send(()).unwrap();
     }
+    // cargo test runs other tests in the same process, and their threads would count too.
     #[cfg(target_os = "linux")]
-    {
+    if std::env::var_os("NEXTEST").is_some() {
         let t = Instant::now();
         while threads() > initial && t.elapsed() < Duration::from_secs(1) {
             thread::yield_now();
