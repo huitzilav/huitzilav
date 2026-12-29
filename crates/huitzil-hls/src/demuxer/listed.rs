@@ -34,7 +34,7 @@ impl Listed {
             seconds: 0.,
             first: 0,
             kept: 0,
-            initially_live: p.playlist_type.is_none() && p.media_sequence > 0,
+            initially_live: !p.end_list && p.playlist_type.is_none() && p.media_sequence > 0,
             stale: 0,
             first_run: 0,
             passthrough: 0,
@@ -73,6 +73,9 @@ impl Listed {
         });
     }
 
+    pub(super) fn sliding(&self) -> bool {
+        self.initially_live || self.first > 0
+    }
     pub(super) fn rolling(&self) -> bool {
         !self.end_list && (self.initially_live || self.first > 0)
     }
@@ -170,6 +173,9 @@ impl Listed {
 
     pub(super) fn first(&self) -> usize {
         self.first
+    }
+    pub(super) fn retained(&self) -> usize {
+        self.entries.len()
     }
     pub(super) fn end(&self) -> usize {
         self.kept + self.entries.len()

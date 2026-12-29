@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 
-//! HLS (HTTP Live Streaming) VOD and EVENT playlist parser and demuxer adapter.
+//! HLS (HTTP Live Streaming) VOD, EVENT and rolling playlist parser and demuxer adapter.
 //!
 //! `huitzil-hls` performs no network or filesystem I/O itself. The host supplies a [`SegmentFetcher`]
 //! and `huitzil-hls` chains segments into `huitzil-container`'s MPEG-TS or fMP4 demuxer.
@@ -13,7 +13,7 @@ pub mod load;
 pub mod playlist;
 pub mod uri;
 
-pub use demuxer::{HlsDemuxer, OpenOptions};
+pub use demuxer::{HlsDemuxer, OpenOptions, Window};
 pub use error::Error;
 pub use fetcher::{RequestKind, SegmentFetcher, SegmentRequest};
 pub use huitzil_container::SeekOutcome;

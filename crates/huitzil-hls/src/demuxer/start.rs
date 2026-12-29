@@ -30,13 +30,15 @@ impl<F: SegmentFetcher> SharedChain<F> {
 
     fn hint_segment(&self, first: usize, hint: i64) -> Option<usize> {
         if hint < 0
-            || (hint == 0 && self.playlist.start.is_some())
+            || (hint == 0 && self.playlist.start.is_some() && !self.playlist.rolling())
             || hint >= self.playlist.end_us()
         {
             return None;
         }
         let k = self.playlist.select(hint, None)?;
-        (k >= first && self.playlist.run(k) == Some(self.playlist.passthrough)).then_some(k)
+        (k >= first
+            && (self.playlist.rolling() || self.playlist.run(k) == Some(self.playlist.passthrough)))
+        .then_some(k)
     }
 }
 
@@ -82,6 +84,8 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         shared.borrow_mut().hint_phase = Phase::Off;
         match attempt {
             Ok(mut d) => {
+                let run = shared.borrow().run;
+                shared.borrow_mut().playlist.passthrough = run;
                 d.finish_landing(true);
                 Ok(Some(d))
             }

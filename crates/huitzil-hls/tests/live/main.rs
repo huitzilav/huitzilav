@@ -17,6 +17,9 @@ struct Film {
     requests: Vec<RequestKind>,
     reloads: usize,
     disc: Option<usize>,
+    interrupt_list: bool,
+    interrupt_open: bool,
+    fail_read: Option<IoError>,
 }
 
 impl Film {
@@ -82,6 +85,9 @@ impl Server {
             requests: vec![],
             reloads: 0,
             disc: None,
+            interrupt_list: false,
+            interrupt_open: false,
+            fail_read: None,
         })))
     }
     fn open_reader(&self, hint: Option<i64>) -> Reader {
@@ -100,11 +106,18 @@ impl Server {
         HlsDemuxer::open(self.clone(), HeapAllocator, Limits::default(), p).unwrap()
     }
 }
-struct Bytes(&'static [u8]);
+struct Bytes(&'static [u8], Server, bool);
 impl ByteSource for Bytes {
     fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        if self.2
+            && off > 0
+            && off < self.0.len() as u64
+            && let Some(e) = self.1.0.borrow_mut().fail_read.take()
+        {
+            return Err(e);
+        }
         let bytes = self.0.get(off as usize..).unwrap_or_default();
-        let n = buf.len().min(bytes.len());
+        let n = buf.len().min(bytes.len()).min(188);
         buf[..n].copy_from_slice(&bytes[..n]);
         Ok(n)
     }
@@ -120,6 +133,9 @@ impl SegmentFetcher for Server {
     fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Bytes, IoError> {
         let mut f = self.0.borrow_mut();
         f.requests.push(req.kind);
+        if std::mem::take(&mut f.interrupt_open) {
+            return Err(IoError::Interrupted);
+        }
         if let RequestKind::Media { sequence } = req.kind
             && sequence >= 100
             && sequence + (f.grace as u64) < 100 + f.first() as u64
@@ -127,11 +143,18 @@ impl SegmentFetcher for Server {
             return Err(IoError::UnexpectedEof);
         }
         let (off, len) = req.byte_range.unwrap();
-        Ok(Bytes(&f.bytes[off as usize..(off + len) as usize]))
+        Ok(Bytes(
+            &f.bytes[off as usize..(off + len) as usize],
+            self.clone(),
+            matches!(req.kind,RequestKind::Media{sequence} if sequence>=100),
+        ))
     }
     fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
         let mut f = self.0.borrow_mut();
         f.reloads += 1;
+        if std::mem::take(&mut f.interrupt_list) {
+            return Err(IoError::Interrupted);
+        }
         Ok(Some(f.list()))
     }
 }
@@ -159,6 +182,7 @@ fn live_playback() {
                 Ok(None) => break,
                 Err(Error::NotReady) => {
                     let mut f = s.0.borrow_mut();
+                    assert!(d.retained_segment_count() <= 2 * d.segment_count());
                     waits += 1;
                     assert!(f.now < 40);
                     f.now += 1;
@@ -206,7 +230,7 @@ fn live_gap_is_sticky() {
     for format in FORMATS {
         let s = Server::new(format);
         let mut d = s.open_reader(Some(0));
-        s.0.borrow_mut().now = 21;
+        s.0.borrow_mut().now = 20;
         let mut r = s.reference();
         loop {
             match d.read_packet() {
@@ -224,5 +248,169 @@ fn live_gap_is_sticky() {
             assert!(matches!(d.read_packet(), Err(Error::BehindWindow)));
         }
         assert_eq!(counts(), before);
+    }
+}
+
+fn compare_seek(d: &mut Reader, r: &mut Reader, target: i64) {
+    assert_eq!(d.seek(target).unwrap(), r.seek(target).unwrap());
+    for _ in 0..8 {
+        compare(d.read_packet().unwrap().unwrap(), r);
+    }
+}
+
+#[test]
+fn live_join() {
+    for format in FORMATS {
+        for (now, tag, hint, expected) in [
+            (5, "", None, 2),
+            (5, "-2", None, 3),
+            (5, "1", None, 1),
+            (5, "-2", Some(0), 0),
+            (5, "1", Some(3_000_000), 3),
+            (2, "", None, 0),
+        ] {
+            let s = Server::new(format);
+            s.0.borrow_mut().now = now;
+            if !tag.is_empty() {
+                s.0.borrow_mut().tags = format!("#EXT-X-START:TIME-OFFSET={tag}");
+            }
+            let mut d = s.open_reader(hint);
+            let opens = s.0.borrow().requests.clone();
+            assert_eq!(
+                opens
+                    .iter()
+                    .find(|k| matches!(k, RequestKind::Media { .. })),
+                Some(&RequestKind::Media {
+                    sequence: 100 + expected
+                }),
+                "{format} {tag} {hint:?}"
+            );
+            let mut r = s.reference();
+            if expected > 0 {
+                r.seek(r.start_us() + expected as i64 * 1_000_000).unwrap();
+            }
+            for _ in 0..8 {
+                compare(d.read_packet().unwrap().unwrap(), &mut r);
+            }
+        }
+    }
+}
+
+#[test]
+fn live_pause_and_seek() {
+    for format in FORMATS {
+        for disc in [None, Some(2), Some(9), Some(15), Some(17)] {
+            let s = Server::new(format);
+            s.0.borrow_mut().disc = disc;
+            let mut d = s.open_reader(Some(0));
+            let mut r = s.reference();
+            let base = d.start_us();
+            s.0.borrow_mut().now = 7;
+            assert!(d.refresh().unwrap());
+            assert!(!d.refresh().unwrap());
+            for _ in 0..15 {
+                compare(d.read_packet().unwrap().unwrap(), &mut r);
+            }
+            s.0.borrow_mut().now = 20;
+            assert!(d.refresh().unwrap());
+            assert!(matches!(drain(&mut d), Error::BehindWindow));
+            let w = d.window();
+            let mut r = s.reference();
+            assert_eq!(w.oldest_us, base + 15_000_000, "{format} {disc:?}");
+            assert_eq!(w.newest_us, base + 20_000_000);
+            assert_eq!(w.live_us, base + 17_000_000);
+            assert!(w.rolling && !w.ended);
+            assert_eq!(
+                (d.segment_count(), d.listed_duration_us(), d.start_us()),
+                (5, 5_000_000, base)
+            );
+            for t in [w.oldest_us, w.live_us, w.oldest_us + 1_750_000] {
+                let mut reference = s.reference();
+                compare_seek(&mut d, &mut reference, t);
+            }
+            assert!(matches!(
+                d.seek(w.newest_us + 1_000_000),
+                Err(Error::NotReady)
+            ));
+            assert_eq!(d.seek(i64::MIN).unwrap(), r.seek(w.oldest_us).unwrap());
+            compare(d.read_packet().unwrap().unwrap(), &mut r);
+            s.0.borrow_mut().ended = true;
+            assert!(d.refresh().unwrap());
+            let n = s.0.borrow().reloads;
+            assert!(!d.refresh().unwrap());
+            assert_eq!(n, s.0.borrow().reloads);
+            assert!(!d.window().rolling && d.window().ended);
+        }
+    }
+}
+#[test]
+fn live_retries() {
+    for format in FORMATS {
+        let s = Server::new(format);
+        let mut d = s.open_reader(Some(0));
+        let mut r = s.reference();
+        s.0.borrow_mut().interrupt_list = true;
+        assert!(matches!(
+            d.seek(d.start_us()),
+            Err(Error::Io(IoError::Interrupted))
+        ));
+        for failure in [IoError::Interrupted, IoError::UnexpectedEof] {
+            let interrupted = matches!(failure, IoError::Interrupted);
+            s.0.borrow_mut().fail_read = Some(failure);
+            let count = s.0.borrow().reloads;
+            loop {
+                match d.read_packet() {
+                    Ok(Some(p)) => compare(p, &mut r),
+                    Err(Error::Io(e)) => {
+                        assert_eq!(matches!(e, IoError::Interrupted), interrupted);
+                        break;
+                    }
+                    _ => panic!("missing read error"),
+                }
+            }
+            assert_eq!(s.0.borrow().reloads, count + usize::from(!interrupted));
+        }
+        s.0.borrow_mut().interrupt_open = true;
+        assert!(matches!(
+            d.read_packet(),
+            Err(Error::Io(IoError::Interrupted))
+        ));
+        for _ in 0..10 {
+            compare(d.read_packet().unwrap().unwrap(), &mut r);
+        }
+        s.0.borrow_mut().fail_read = Some(IoError::UnexpectedEof);
+        s.0.borrow_mut().now = 18;
+        assert!(matches!(drain(&mut d), Error::BehindWindow));
+    }
+}
+
+#[test]
+fn live_master_start_after_break() {
+    for format in FORMATS {
+        let s = Server::new(format);
+        s.0.borrow_mut().disc = Some(2);
+        let loaded = load_media_playlist("master", &Limits::default(), |uri| {
+            Ok(FetchedPlaylist {
+                bytes: if uri == "master" {
+                    b"#EXTM3U\n#EXT-X-START:TIME-OFFSET=-2\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlist\n"
+                        .to_vec()
+                } else {
+                    s.0.borrow().list()
+                },
+                effective_uri: None,
+            })
+        })
+        .unwrap();
+        let mut d =
+            HlsDemuxer::open(s.clone(), HeapAllocator, Limits::default(), loaded.playlist).unwrap();
+        assert_eq!(d.window().live_us, d.start_us() + 3_000_000);
+        assert!(
+            !s.0.borrow()
+                .requests
+                .contains(&RequestKind::Media { sequence: 100 })
+        );
+        let mut r = s.reference();
+        let t = d.start_us() + 1_000_000;
+        compare_seek(&mut d, &mut r, t);
     }
 }

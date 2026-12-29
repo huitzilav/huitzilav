@@ -52,6 +52,9 @@ pub fn load_media_playlist(
     let Playlist::Media(mut playlist) = load(variant, Some(&master.defines))? else {
         return Err(Error::InvalidPlaylist("nested HLS master playlist"));
     };
+    if !playlist.end_list && playlist.playlist_type.is_none() && playlist.media_sequence > 0 {
+        playlist.start = playlist.start.or(master.start);
+    }
     master
         .diagnostics
         .try_reserve(playlist.diagnostics.len())

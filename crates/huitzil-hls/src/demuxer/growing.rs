@@ -14,9 +14,8 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
 
     /// HLS-D22: refresh once before discarding any queued packets or reader state.
     pub(super) fn prepare_seek(&mut self, target_us: i64) -> Result<(), Error> {
-        if self.beyond_growing_list(target_us) {
-            let result = self.shared.borrow_mut().try_reload_event();
-            result.map_err(|e| map_io_err(e, &self.shared))?;
+        if self.shared.borrow().playlist.rolling() || self.beyond_growing_list(target_us) {
+            self.refresh()?;
             if self.beyond_growing_list(target_us) {
                 return Err(Error::NotReady);
             }
@@ -63,5 +62,78 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     pub fn segment_count(&self) -> usize {
         let st = self.shared.borrow();
         st.playlist.end() - st.playlist.first()
+    }
+}
+
+/// Available interval and recommended join point on the packet clock (HLS-D38).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    /// Start of the first listed segment.
+    pub oldest_us: i64,
+    /// Estimated end of the last listed segment.
+    pub newest_us: i64,
+    /// Recommended join point.
+    pub live_us: i64,
+    /// The list is open and may discard segments.
+    pub rolling: bool,
+    /// The last snapshot contained ENDLIST.
+    pub ended: bool,
+}
+
+impl Listed {
+    fn live_point(&self, oldest: i64, newest: i64) -> i64 {
+        let offset = self.start.filter(|s| s.time_offset < 0.).map_or_else(
+            || -i64::try_from(self.target_duration.saturating_mul(3_000_000)).unwrap_or(i64::MAX),
+            |s| (s.time_offset * 1_000_000.) as i64,
+        );
+        newest.saturating_add(offset).max(oldest)
+    }
+
+    pub(super) fn join(&self, hint: Option<i64>) -> Option<i64> {
+        if !self.rolling() {
+            return None;
+        }
+        hint.filter(|&h| h >= 0)
+            .or_else(|| {
+                self.start
+                    .filter(|s| s.time_offset >= 0.)
+                    .map(|s| (s.time_offset * 1_000_000.) as i64)
+            })
+            .or_else(|| Some(self.live_point(0, self.end_us())))
+    }
+}
+
+impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
+    /// Look up the current window without I/O. Unlike start_us, its bounds can move.
+    #[must_use]
+    pub fn window(&self) -> Window {
+        let st = self.shared.borrow();
+        let p = &st.playlist;
+        let oldest_us = p.estimate(p.first(), self.base_offset_us, false);
+        let newest_us = p
+            .estimate(p.end(), self.base_offset_us, false)
+            .max(oldest_us);
+        Window {
+            oldest_us,
+            newest_us,
+            live_us: p.live_point(oldest_us, newest_us),
+            rolling: p.rolling(),
+            ended: p.end_list,
+        }
+    }
+
+    /// Ask for one reload, preserving playback. False means too early, unchanged or already ended.
+    pub fn refresh(&mut self) -> Result<bool, Error> {
+        let changed = self.shared.borrow_mut().refresh()?;
+        if changed && self.shared.borrow().playlist.first() > 0 {
+            self.hinted_landing = None;
+        }
+        Ok(changed)
+    }
+
+    /// Number of segments retained for playback, including those in the grace period.
+    #[must_use]
+    pub fn retained_segment_count(&self) -> usize {
+        self.shared.borrow().playlist.retained()
     }
 }

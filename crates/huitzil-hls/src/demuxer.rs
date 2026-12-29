@@ -22,6 +22,7 @@ mod configuration;
 mod empty;
 mod fragment;
 mod growing;
+pub use growing::Window;
 mod init;
 mod listed;
 mod reload;
@@ -596,6 +597,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         let start_offset = playlist.start;
 
         let playlist = Listed::new(playlist)?;
+        let join = playlist.join(options.start_time_us);
         let shared = Rc::new(RefCell::new(SharedChain {
             #[cfg(test)]
             legacy_seek: false,
@@ -627,7 +629,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
 
         let first_idx = find_next_non_gap(&shared, 0)?;
         let shared_alloc = SharedAllocator(Rc::new(RefCell::new(allocator)));
-        if let Some(hint) = options.start_time_us
+        if let Some(hint) = join.or(options.start_time_us)
             && let Some(mut d) = Self::try_start(
                 &shared,
                 &shared_alloc,
@@ -650,7 +652,11 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         )?;
 
         // HLS-D15: honour EXT-X-START on open.
-        if let Some(start) = start_offset {
+        if let Some(offset) = join {
+            if offset > 0 {
+                demuxer.seek(demuxer.base_offset_us.saturating_add(offset))?;
+            }
+        } else if let Some(start) = start_offset {
             let total_dur_us = demuxer.listed_duration_us();
             let offset_us = (start.time_offset * 1_000_000.0) as i64;
             let target_us = if start.time_offset >= 0.0 {
@@ -852,6 +858,11 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     /// Returns `SeekOutcome::Done { landed_us }` on success. A growing list can
     /// return [`Error::NotReady`] until more segments are listed.
     pub fn seek(&mut self, target_us: i64) -> Result<SeekOutcome, Error> {
+        let rolling = self.shared.borrow().playlist.rolling();
+        if rolling {
+            self.prepare_seek(target_us)
+                .inspect_err(|_| self.hinted_landing = None)?;
+        }
         // HLS-D28: the scan already proved this landing and retained the packets.
         if let Some(Landing {
             landed_us,
@@ -875,7 +886,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             return Ok(SeekOutcome::Done { landed_us });
         }
         self.hinted_landing = None;
-        self.prepare_seek(target_us)?;
+        if !rolling {
+            self.prepare_seek(target_us)?;
+        }
         self.shared.borrow_mut().landing = true;
         #[cfg(test)]
         if self.shared.borrow().legacy_seek {
@@ -1279,7 +1292,12 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         self.last_primary_kf_us = None;
         self.seek_non_primary_floor_us = None;
         self.seek_floor_passed.clear();
+        let passthrough = {
+            let st = self.shared.borrow();
+            st.playlist.passthrough != 0 && st.run == st.playlist.passthrough
+        };
         self.run_offset_us = match opening.first_primary_us.or(opening.first_other_us) {
+            _ if passthrough => 0,
             Some(first_us) => disc_target_us.saturating_sub(first_us),
             None => 0,
         };
@@ -1411,7 +1429,12 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             let tb = self.track_time_base(pkt.track_id);
             if let Some(t_us) = self.packet_time_us(pkt) {
                 let active_idx = self.shared.borrow().active_seg_idx;
-                self.record_observed_seg_start(active_idx, t_us, false);
+                // TS read-ahead can place the byte cursor several segments past the packet.
+                if !matches!(self.inner, InnerDemuxer::Ts(_))
+                    || !self.shared.borrow().playlist.sliding()
+                {
+                    self.record_observed_seg_start(active_idx, t_us, false);
+                }
                 if pkt.keyframe {
                     self.record_primary_keyframe(t_us);
                 }
@@ -1540,9 +1563,10 @@ fn open_run<F: SegmentFetcher, A: Allocator>(
         }
         RunFormat::Ts => {
             // HLS-D21: a short last segment may run out during the TS open probe.
-            let growing_seek = for_seek
-                && (!shared.borrow().playlist.end_list
-                    || shared.borrow().hint_phase != start::Phase::Off);
+            let growing_seek = shared.borrow().playlist.rolling()
+                || for_seek
+                    && (!shared.borrow().playlist.end_list
+                        || shared.borrow().hint_phase != start::Phase::Off);
             let d = if growing_seek {
                 TsDemuxer::open_growing(source, allocator.clone(), limits, |_| {
                     let mut st = shared.borrow_mut();
