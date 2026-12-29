@@ -7,7 +7,8 @@ use std::ffi::{CStr, c_char};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use huitzil_container::any::{AnyDemuxer, OpenOptions};
 use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, TrackKind, TransportHint};
@@ -90,12 +91,22 @@ pub struct PacketInfo {
     is_keyframe: bool,
 }
 
-fn open_http(url: &str, start_us: i64) -> Result<(Source, HttpClient), AnyError> {
-    let mut client_config = HttpClientConfig::default();
-    if let Ok(path) = std::env::var("CA") {
-        client_config.tls_roots = TlsRoots::Custom(vec![std::fs::read(path)?]);
+/// The client of the whole program, as an app has one for all its films.
+fn client() -> Result<HttpClient, AnyError> {
+    static CLIENT: OnceLock<HttpClient> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
     }
-    let client = HttpClient::new(&client_config).map_err(|e| format!("{e:?}"))?;
+    let mut config = HttpClientConfig::default();
+    if let Ok(path) = std::env::var("CA") {
+        config.tls_roots = TlsRoots::Custom(vec![std::fs::read(path)?]);
+    }
+    let client = HttpClient::new(&config).map_err(|e| format!("{e:?}"))?;
+    Ok(CLIENT.get_or_init(|| client).clone())
+}
+
+fn open_http(url: &str, start_us: i64) -> Result<(Source, HttpClient), AnyError> {
+    let client = client()?;
     let mut config = HttpConfig::new(url);
     config.own_connections = true;
     config.http2 = true;
@@ -103,6 +114,34 @@ fn open_http(url: &str, start_us: i64) -> Result<(Source, HttpClient), AnyError>
     let reader = Arc::new(SharedReader::new(&client, config));
     reader.open().map_err(|e| format!("{e:?}"))?;
     Ok((Source::Http(reader.view(0)), client))
+}
+
+/// Reads some of a film as a player does and closes it again, so that the server is known.
+fn watch_before(url: &str, keep_connections: bool) -> Result<(), AnyError> {
+    const FROM: u64 = 16 << 20;
+    const BYTES: u64 = 24 << 20;
+    let (mut source, client) = open_http(url, 0)?;
+    source.hint(TransportHint::Landing {
+        offset: FROM,
+        len: 1 << 20,
+    });
+    let (mut buffer, mut done) = (vec![0; 256 << 10], 0);
+    while done < BYTES {
+        match source
+            .read_at(FROM + done, &mut buffer)
+            .map_err(|e| format!("{e:?}"))?
+        {
+            0 => break,
+            bytes => done += bytes as u64,
+        }
+    }
+    drop(source);
+    // Long enough for the last answers to end, and short enough for the connections to be kept.
+    std::thread::sleep(Duration::from_millis(1500));
+    if !keep_connections {
+        client.network_changed();
+    }
+    Ok(())
 }
 
 fn open_local(path: &str) -> Result<Source, AnyError> {
@@ -121,7 +160,7 @@ fn format_of(location: &str) -> Result<&'static str, AnyError> {
     }
 }
 
-fn open(location: &str, start_us: i64) -> Result<Engine, AnyError> {
+fn open(location: &str, start_us: i64, pause_ms: u32) -> Result<Engine, AnyError> {
     let format = format_of(location)?;
     let (source, client) = if location.starts_with("http") {
         let (source, client) = open_http(location, start_us)?;
@@ -129,6 +168,7 @@ fn open(location: &str, start_us: i64) -> Result<Engine, AnyError> {
     } else {
         (open_local(location)?, None)
     };
+    std::thread::sleep(Duration::from_millis(pause_ms.into()));
     let mut options = OpenOptions::default();
     options.start_time_us = (start_us > 0).then_some(start_us);
     let demuxer = AnyDemuxer::open_with(format, source, HeapAllocator, Limits::default(), &options)
@@ -148,19 +188,41 @@ fn open(location: &str, start_us: i64) -> Result<Engine, AnyError> {
     })
 }
 
+/// Watches a bit of another film from this server first: here it is the same one. Without
+/// `keep_connections`, the server is known then, but the next film needs new connections.
+/// Returns whether that worked.
+///
+/// # Safety
+/// `url` has to be a string that ends in a zero byte.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_watch_before(url: *const c_char, keep_connections: bool) -> bool {
+    // SAFETY: the caller passes a string that ends in a zero byte.
+    let url = unsafe { CStr::from_ptr(url) };
+    url.to_str()
+        .map_err(AnyError::from)
+        .and_then(|url| watch_before(url, keep_connections))
+        .inspect_err(|error| eprintln!("watch before: {error}"))
+        .is_ok()
+}
+
 /// Opens a URL or a local file. `start_us` is where the program will skip to first, 0 for the beginning.
+/// `pause_ms` is how long the app does something else between opening the file and the film in it.
 /// Returns null on failure.
 ///
 /// # Safety
 /// `location` has to be a string that ends in a zero byte.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn engine_open(location: *const c_char, start_us: i64) -> *mut Engine {
+pub unsafe extern "C" fn engine_open(
+    location: *const c_char,
+    start_us: i64,
+    pause_ms: u32,
+) -> *mut Engine {
     // SAFETY: the caller passes a string that ends in a zero byte.
     let location = unsafe { CStr::from_ptr(location) };
     let opened = location
         .to_str()
         .map_err(AnyError::from)
-        .and_then(|location| open(location, start_us));
+        .and_then(|location| open(location, start_us, pause_ms));
     match opened {
         Ok(engine) => Box::into_raw(Box::new(engine)),
         Err(error) => {

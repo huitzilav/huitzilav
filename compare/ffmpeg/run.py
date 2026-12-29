@@ -16,6 +16,19 @@ from urllib.parse import quote
 SERVER_SCRIPT = Path(__file__).resolve().parents[2] / "testing/servers/run.sh"
 ADDRESSES = {"http": "http://localhost:8080/", "https": "https://localhost:8443/"}
 SIDES = ["huitzil", "ffmpeg", "ffmpeg-keep"]
+# For questions about HuitzilAV alone, see README.md.
+MORE_SIDES = ["huitzil-kept", "huitzil-known", "huitzil-late"]
+
+
+def programs(options):
+    """Pairs of a version's name and its program. Without --versions there is one, and it has no name."""
+    if not options.versions:
+        return [("", program())]
+    pairs = [version.partition("=")[::2] for version in options.versions]
+    for name, path in pairs:
+        if not name or not os.path.isfile(path):
+            sys.exit(f"--versions takes name=program, and {path or name} is no program.")
+    return [(name, os.path.abspath(path)) for name, path in pairs]
 
 
 def program():
@@ -52,17 +65,20 @@ def net_runs(options):
     environment = {**os.environ, "SLOWIDLE": "1"}
     timeout = 60 + 2 * options.watch * (1 + len(options.skips))
     line = [options.delay, options.rate, options.queue]
+    variants = [(side, name, path) for side in options.sides for name, path in programs(options)]
     for repeat in range(options.repeat):
         moved = repeat * options.move
         skips = [skip + moved for skip in options.skips]
         for film in options.films:
             for start in options.starts:
                 start = start + moved if start > 0 else 0
-                for side in options.sides:
-                    about = {"kind": "net", "film": film, "protocol": options.protocol, "side": side,
+                # The other way round every second time, so that no side always comes first.
+                for side, name, path in variants[::-1] if repeat % 2 else variants:
+                    about = {"kind": "net", "film": film, "protocol": options.protocol,
+                             "side": f"{side} {name}".strip(),
                              "delay_ms": options.delay, "rate_mbit": options.rate, "queue": options.queue,
                              "start_s": start, "watch_s": options.watch, "skips_s": skips}
-                    play = [program(), "play", ADDRESSES[options.protocol] + quote(film), side, start, options.watch]
+                    play = [path, "play", ADDRESSES[options.protocol] + quote(film), side, start, options.watch]
                     command = [SERVER_SCRIPT, options.server, *line, 0, *play, *skips]
                     yield about | run([str(word) for word in command], timeout, environment)
 
@@ -92,10 +108,11 @@ def parse_arguments():
     net.add_argument("--skips", type=float, nargs="*", default=[3300, 1500, 5000], help="where to skip to, in s")
     net.add_argument("--move", type=float, default=97, help="each repeat moves all places but 0 on by this many s")
     net.add_argument("--server", default="nginx", help="nginx and its options, see testing/servers/README.md")
+    net.add_argument("--versions", nargs="+", metavar="name=program", help="compare several builds of the program")
     local = kinds.add_parser("local", formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     for kind, sides in ((net, SIDES), (local, SIDES[:2])):
         kind.add_argument("films", nargs="+", metavar="film")
-        kind.add_argument("--sides", choices=SIDES, nargs="+", default=sides)
+        kind.add_argument("--sides", choices=sides + (MORE_SIDES if kind is net else []), nargs="+", default=sides)
         kind.add_argument("--repeat", type=int, default=3)
         kind.add_argument("--out", default="results.jsonl", help="file to append to")
     return parser.parse_args()

@@ -10,6 +10,14 @@ read (see [clean-room.md](../../docs/clean-room.md)).
 | `ffmpeg` | FFmpeg as it comes |
 | `ffmpeg-keep` | FFmpeg with `multiple_requests=1`: it keeps connections open between requests |
 
+For questions about HuitzilAV alone, three more sides are only used if `--sides` names them:
+
+| Side | |
+|---|---|
+| `huitzil-kept` | Another film from the same server ended 1.5 s before, and its connections are still open. Its memory counts too. |
+| `huitzil-known` | The same, but the connections are gone. HuitzilAV still remembers how fast the server is. |
+| `huitzil-late` | The app opens the film 250 ms after the file, for example because it sets up its screen first |
+
 A network run does what a player does:
 
 1. It opens the film and goes to the start. The clock stops when the first keyframe of the video arrives, the first packet that a decoder
@@ -92,6 +100,8 @@ Without options, a run has a round trip of 50 ms, 100 Mbit/s and a queue of 1700
 - `--delay` is the one-way time in ms, so half the round trip.
 - All places have to be inside the film. Every repeat moves them on by 97 s (`--move`), so that one lucky place does not decide the result.
   A start at 0 stays at 0.
+- `--versions old=/path/to/one/compare-ffmpeg new=/path/to/another` compares two builds of the program, to see what a change in HuitzilAV
+  brings. Write down before the first run which result would be good enough, and repeat a gain at other places (`--starts`).
 - `NGINX` and `TC` name the programs if they are not on the path.
 - Results are added to the end of the file. Use a new file for a new comparison.
 - Don't use the computer for anything heavy meanwhile. The runs go one after the other.

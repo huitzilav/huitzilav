@@ -39,7 +39,9 @@ def values_of(run):
     for skip in run["skips_ms"]:
         yield "skip (ms)", skip
     for key, name in NET_VALUES.items():
-        yield f"{start}, {name}", run[key]
+        # 0 when the run ended before that second was read.
+        if key != "one_second_ms" or run[key] > 0:
+            yield f"{start}, {name}", run[key]
 
 
 def check_of(run):

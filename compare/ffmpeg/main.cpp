@@ -7,6 +7,7 @@
 //       Reads every packet as fast as possible.
 //
 // The side is huitzil, ffmpeg, or ffmpeg-keep (FFmpeg told to keep its connections open between requests).
+// For questions about HuitzilAV alone there are huitzil-kept, huitzil-known and huitzil-late as well.
 // The result is one line of JSON. README.md explains its fields.
 #include <algorithm>
 #include <chrono>
@@ -32,7 +33,8 @@ struct PacketInfo {
     bool is_video;
     bool is_keyframe;
 };
-Engine* engine_open(const char* location, int64_t start_us);
+bool engine_watch_before(const char* url, bool keep_connections);
+Engine* engine_open(const char* location, int64_t start_us, uint32_t pause_ms);
 int engine_next(Engine* engine, PacketInfo* packet);
 int engine_seek(Engine* engine, int64_t time_us);
 void engine_close(Engine* engine);
@@ -42,6 +44,7 @@ namespace {
 
 constexpr double BUFFER_AHEAD_MS = 500; // a packet is read this long before its picture is due
 constexpr int64_t MICROSECONDS = 1'000'000;
+constexpr uint32_t LATE_MS = 250; // what huitzil-late does in between, like setting up a screen
 
 // ---- Clocks, memory and errors ----
 
@@ -88,8 +91,8 @@ public:
 
 class HuitzilReader : public Reader {
 public:
-    HuitzilReader(const std::string& location, int64_t start_us)
-        : engine(engine_open(location.c_str(), start_us)) {
+    HuitzilReader(const std::string& location, int64_t start_us, uint32_t pause_ms)
+        : engine(engine_open(location.c_str(), start_us, pause_ms)) {
         if (!engine) fail("could not open the film");
     }
     ~HuitzilReader() override { engine_close(engine); }
@@ -168,7 +171,9 @@ private:
 };
 
 std::unique_ptr<Reader> open_reader(const std::string& side, const std::string& location, int64_t start_us) {
-    if (side == "huitzil") return std::make_unique<HuitzilReader>(location, start_us);
+    if (side == "huitzil-late") return std::make_unique<HuitzilReader>(location, start_us, LATE_MS);
+    if (side == "huitzil" || side == "huitzil-kept" || side == "huitzil-known")
+        return std::make_unique<HuitzilReader>(location, start_us, 0);
     if (side == "ffmpeg") return std::make_unique<FfmpegReader>(location, false);
     if (side == "ffmpeg-keep") return std::make_unique<FfmpegReader>(location, true);
     fail("unknown side");
@@ -224,6 +229,9 @@ std::string json_list(const std::vector<double>& values, int decimals) {
 
 void measure_play(const std::string& location, const std::string& side, int64_t start_us, int64_t watch_us,
                   const std::vector<int64_t>& skips_us) {
+    if (side == "huitzil-kept" || side == "huitzil-known") {
+        if (!engine_watch_before(location.c_str(), side == "huitzil-kept")) fail("could not watch a film before");
+    }
     double memory_before = memory_mib("VmRSS:");
     double started = now_ms(), cpu_before = cpu_ms();
 
