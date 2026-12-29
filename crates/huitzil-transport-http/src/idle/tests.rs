@@ -404,8 +404,9 @@ fn a_later_first_request_gets_the_open_connection() {
     let (first, second) = crate::ConnectionTurn::pair();
     let second = on_thread(&client, s.url("small"), second);
     thread::sleep(Duration::from_millis(3));
-    // A large answer keeps the connection busy while the second request looks.
+    // An answer larger than the buffer keeps the connection busy, however late the second request looks.
     let mut cfg = crate::HttpConfig::new(s.url("large"));
+    cfg.stream_buffer = (LARGE / 4) as u32;
     cfg.turn = Some(first);
     let mode = crate::Mode::Progressive;
     let mut source = crate::HttpSource::open_with_client(&client, cfg, mode).unwrap();
