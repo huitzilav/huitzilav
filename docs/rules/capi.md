@@ -70,4 +70,5 @@ See hls_smoke.c (live), smoke.c, live_http_pause and live_http_status.
 
 Before opening a film from an empty or rolling list, update the saved list if due. Share the live snapshot and deadline across films.
 Compare media sequence plus count to decide whether to halve the next interval. Keep each film’s playback cursor independent.
-See playlist_reload_intervals, live_empty_download_reopens and live_http_pause.
+If the list answers 410 after a missing segment, report the 410.
+See playlist_reload_intervals, live_empty_download_reopens, live_http_pause and live_list_gone_beats_missing_segment.

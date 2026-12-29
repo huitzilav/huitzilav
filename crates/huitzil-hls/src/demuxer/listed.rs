@@ -81,7 +81,7 @@ impl Listed {
     }
 
     // HLS-D36. Only a consecutive series of older snapshots means a restart.
-    pub(super) fn merge(&mut self, p: MediaPlaylist, cursor: usize) -> Result<bool, Error> {
+    pub(super) fn merge(&mut self, mut p: MediaPlaylist, cursor: usize) -> Result<bool, Error> {
         if p.segments
             .iter()
             .any(|s| s.key.as_ref().is_some_and(|k| k.is_encrypted()))
@@ -89,26 +89,27 @@ impl Listed {
             self.stale = 0;
             return Err(Error::Unsupported("encrypted HLS stream"));
         }
-        let first = p
-            .media_sequence
-            .checked_sub(self.media_sequence)
-            .map(usize::try_from)
-            .transpose()
-            .map_err(|_| Error::Restarted)?;
-        let end = first
-            .unwrap_or(0)
-            .checked_add(p.segments.len())
-            .ok_or(Error::Restarted)?;
-        let Some(first) = first.filter(|&i| i >= self.first && end >= self.end()) else {
+        if p.segments.is_empty() {
+            let changed = p.end_list && !self.end_list;
+            self.end_list |= p.end_list;
+            return Ok(changed);
+        }
+        let start = i128::from(p.media_sequence) - i128::from(self.media_sequence);
+        let end = start + p.segments.len() as i128;
+        let old_end = self.end();
+        if end < old_end as i128 {
             self.stale = self.stale.saturating_add(1);
             return if self.stale >= 3 {
                 Err(Error::Restarted)
             } else {
                 Ok(false)
             };
-        };
+        }
         self.stale = 0;
-        let old_end = self.end();
+        let end = usize::try_from(end).map_err(|_| Error::Restarted)?;
+        // Another server behind the same address can keep more. What left the list stays gone.
+        let first = start.max(self.first as i128) as usize;
+        p.segments.drain(..(first as i128 - start) as usize);
         self.reserve(end - old_end.max(first))?;
         let changed = end != old_end || first != self.first || p.end_list;
         if first > old_end {

@@ -83,7 +83,21 @@ impl<'a> Engine<'a> {
                 &mut handle,
             )
         })?;
-        Ok(Self { handle, _bridge: b })
+        let mut engine = Self { handle, _bridge: b };
+        // PKS-D24. Without a hint such a list opens near its end.
+        if c.start_us <= 0 && engine.window()?.flags & HUITZIL_HLS_ROLLING != 0 {
+            engine.seek(engine.info()?.start_us, 0)?;
+        }
+        Ok(engine)
+    }
+    fn window(&self) -> Result<HlsWindow, i32> {
+        let mut w = HlsWindow {
+            struct_size: size_of::<HlsWindow>() as _,
+            ..Default::default()
+        };
+        // SAFETY: live handle and initialized descriptor.
+        status(unsafe { huitzil_hls_get_window(self.handle, &mut w) })?;
+        Ok(w)
     }
     pub fn info(&self) -> Result<HlsInfo, i32> {
         let mut i = HlsInfo {
@@ -92,14 +106,8 @@ impl<'a> Engine<'a> {
         };
         // SAFETY: live handle and initialized descriptor.
         status(unsafe { huitzil_hls_get_info(self.handle, &mut i) })?;
-        // PKS-D05 assumes the origin stays listed throughout playback.
-        let mut window = HlsWindow {
-            struct_size: size_of::<HlsWindow>() as _,
-            ..Default::default()
-        };
-        // SAFETY: live handle and initialized descriptor.
-        status(unsafe { huitzil_hls_get_window(self.handle, &mut window) })?;
-        if window.flags & HUITZIL_HLS_ROLLING != 0 {
+        // PKS-D24. All times count from the first segment.
+        if self.window()?.dropped != 0 {
             return Err(p::UNSUPPORTED);
         }
         Ok(i)

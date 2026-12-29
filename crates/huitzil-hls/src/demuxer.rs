@@ -653,7 +653,8 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
 
         // HLS-D15: honour EXT-X-START on open.
         if let Some(offset) = join {
-            if offset > 0 {
+            // HLS-D38. After a hint the host seeks, since that place may not be listed yet.
+            if offset > 0 && options.start_time_us.is_none_or(|h| h < 0) {
                 demuxer.seek(demuxer.base_offset_us.saturating_add(offset))?;
             }
         } else if let Some(start) = start_offset {
@@ -1056,10 +1057,15 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                     self.record_primary_keyframe(t_us);
                 }
             }
-            let first_primary_pts_us = first_batch
-                .iter()
-                .filter(|p| p.track_id == self.primary_track_id)
-                .find_map(|p| self.packet_time_us(p));
+            // HLS-D39 moves whole ticks, so there the packet has the exact time.
+            let first_primary_pts_us = if align_playlist_us.is_some() {
+                first_primary_raw_us.map(|raw| raw.saturating_add(self.run_offset_us))
+            } else {
+                first_batch
+                    .iter()
+                    .filter(|p| p.track_id == self.primary_track_id)
+                    .find_map(|p| self.packet_time_us(p))
+            };
             if let Some(first_us) = first_primary_pts_us {
                 self.record_observed_seg_start(seg_idx, first_us, true);
             }
@@ -1354,6 +1360,8 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             }
         }
         self.last_primary_kf_us = Some(t_us);
+        // The inner reader doesn't bound its own list, and a channel can play for days.
+        self.diagnostics.extend(self.inner.take_diagnostics());
     }
 
     fn estimated_segment_start_us(&self, idx: usize) -> i64 {

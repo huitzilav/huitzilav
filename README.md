@@ -25,7 +25,8 @@ extra request is a wait. It hands out compressed packets with exact times, and y
 - **Damaged files:** it leaves out what is broken, reports it and goes on.
 - **For Rust,** and for every language that can call C.
 
-**What it doesn't do:** decode video, convert, edit, play sound or display anything. It has no DRM, no live TV and no switching between HLS qualities. If you need any of these,
+**What it doesn't do:** decode video, convert, edit, play sound or display anything. It has no DRM and no switching between HLS qualities, and live TV
+only works with sound in the same segments as the picture. If you need any of these,
 FFmpeg or your platform's player is the better choice.
 
 ## How fast is it?

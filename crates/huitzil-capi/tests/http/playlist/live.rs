@@ -175,3 +175,41 @@ fn live_http_status() {
         }
     }
 }
+
+/// The channel is over: its segments are gone, but only the list says that for sure.
+#[test]
+fn live_list_gone_beats_missing_segment() {
+    let remote = files("fmp4_vod");
+    let over = Arc::new(AtomicBool::new(false));
+    let ended = over.clone();
+    let s = Server::new(None, move |r, w| {
+        if ended.load(Ordering::SeqCst) {
+            return status(w, if path(r) == "index.m3u8" { 410 } else { 404 });
+        }
+        if path(r) == "index.m3u8" {
+            return range(r, rolling(1).as_bytes(), w);
+        }
+        serve(&remote, r, w)
+    });
+    let h = download(&url(&s), Default::default());
+    let f = film(h);
+    over.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    // SAFETY: One caller, live handles, writable descriptors. Free every successful packet.
+    unsafe {
+        loop {
+            let mut p = packet();
+            match huitzil_read_packet(f, &mut p) {
+                HUITZIL_OK => assert_eq!(huitzil_packet_free(f, &mut p), 0),
+                HUITZIL_E_IO if info(h).http_status == 410 => break,
+                HUITZIL_E_IO | HUITZIL_E_NOT_READY => {
+                    assert!(start.elapsed() < TIMEOUT, "{}", info(h).http_status);
+                    thread::park_timeout(Duration::from_millis(20));
+                }
+                n => panic!("unexpected {n}"),
+            }
+        }
+        huitzil_destroy(f);
+        huitzil_http_destroy(h);
+    }
+}

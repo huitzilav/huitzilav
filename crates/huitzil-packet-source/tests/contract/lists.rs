@@ -275,18 +275,28 @@ fn playlist_line_limit() {
     assert_eq!(s.info().err(), Some(UNSUPPORTED))
 }
 
+/// A server that converts from the middle numbers its first segment accordingly. That is no live channel.
 #[test]
-fn live_rejected_at_open() {
+fn untyped_list_starts_at_its_first_segment() {
     let mut script = Script::vod("fmp4");
-    let list = String::from_utf8(script.growing(3))
-        .unwrap()
-        .replace("#EXT-X-PLAYLIST-TYPE:EVENT\n", "")
-        .replace("SEQUENCE:0", "SEQUENCE:1");
-    script.lists.push_back(list.into_bytes());
-    assert_eq!(
-        Session::new(script, quick(0)).info().err(),
-        Some(UNSUPPORTED)
-    );
+    let renumber = |list: Vec<u8>| {
+        String::from_utf8(list)
+            .unwrap()
+            .replace("#EXT-X-PLAYLIST-TYPE:EVENT\n", "")
+            .replace("SEQUENCE:0", "SEQUENCE:7")
+            .into_bytes()
+    };
+    let all = script.growing(3);
+    let mut ended = renumber(all.clone());
+    ended.extend_from_slice(b"#EXT-X-ENDLIST\n");
+    script.lists = [renumber(all), ended].into();
+    let plain = Session::new(Script::vod("fmp4"), quick(0));
+    plain.info().unwrap();
+    let s = Session::new(script, quick(0));
+    s.info().unwrap();
+    // A seek leaves out sound that ends before the first picture.
+    plain.seek(0, 0).unwrap();
+    assert_eq!(s.drain(), plain.drain());
 }
 
 #[test]

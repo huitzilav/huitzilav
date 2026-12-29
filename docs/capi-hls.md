@@ -60,7 +60,8 @@ typedef struct huitzil_hls_info {
 typedef struct huitzil_hls_window {
     uint32_t struct_size, flags;
     int64_t oldest_us, newest_us, live_us;
-    uint64_t reserved[4];
+    uint64_t dropped;                   /* segments that left the front of the list since open */
+    uint64_t reserved[3];
 } huitzil_hls_window;
 
 int32_t huitzil_hls_get_window(huitzil_handle *, huitzil_hls_window *);
@@ -120,7 +121,7 @@ A list rolls when it drops segments, or starts without a playlist type at a posi
 - **Show the window.** Set `struct_size` and call `huitzil_hls_get_window`. This makes no requests. Show the interval from
   `oldest_us` to `newest_us` on the packet clock. The latter is an estimated end. Use `live_us` for a Go live button.
   It follows a negative EXT-X-START or the default delay. Check `HUITZIL_HLS_ROLLING` and `HUITZIL_HLS_ENDED` in `flags`.
-  The original `start_us` stays fixed. The listed duration and segment count cover the current window.
+  The original `start_us` stays fixed, but can't be reached any more once `dropped` is above zero. The listed duration and segment count cover the current window.
 - **Pause.** Call `huitzil_hls_refresh` to update the display or on return. It keeps the reader in place and returns OK even when
   too early or unchanged. The callback host controls request timing. Wait one target duration from the previous request start,
   half that after an unchanged list. The built-in HTTP transport does this automatically.
@@ -132,7 +133,7 @@ A list rolls when it drops segments, or starts without a playlist type at a posi
 | `HUITZIL_E_NOT_READY` | Nothing new yet. Wait and retry. |
 | `HUITZIL_E_BEHIND_WINDOW` | Get the window and seek to `oldest_us` or `live_us`. Reads keep returning this result until a seek succeeds. |
 | `HUITZIL_E_NOT_CONTINUATION` | The channel restarted or its tracks changed. Open it again. |
-| `HUITZIL_E_IO` | Check `http_status` for HTTP. A 404 or 410 can mean a missing segment or list. For a 410 on the list, open the address again. |
+| `HUITZIL_E_IO` | Check `http_status` for HTTP. A 404 can mean a missing segment or list. A 410 on the list is reported even if a segment failed first. Then open the address again. |
 
 HTTP retries a 503 within the configured retry time. After a long gap, missing durations are estimates based on the target duration.
 

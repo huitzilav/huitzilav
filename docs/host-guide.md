@@ -309,7 +309,7 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
   recommended live position on the packet clock. `refresh()` asks once for a newer list and preserves queued packets.
   After BehindWindow, seek to `window().oldest_us` or `window().live_us`. Reopen on Restarted.
   A rolling list uses a nonnegative hint, then EXT-X-START, then a delay of three target durations.
-  See [Live lists](capi-hls.md#live-lists) for C. The separate packet source requires a fixed list origin.
+  See [Live lists](capi-hls.md#live-lists) for C. The separate packet source plays only lists that keep their first segment.
 - For growing lists, retry an empty open or a stalled read after `Error::NotReady`. A seek near the listed
   end can land on a keyframe already found. At or beyond the estimated end, seek reloads once before
   choosing a segment. A failed reload or still-unlisted target leaves playback in place (HLS-D21–D23).

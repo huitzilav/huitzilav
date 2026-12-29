@@ -20,6 +20,8 @@ struct Film {
     interrupt_list: bool,
     interrupt_open: bool,
     fail_read: Option<IoError>,
+    /// Media from this sequence number on is gone, as on a server that started again.
+    lost_from: u64,
 }
 
 impl Film {
@@ -88,6 +90,7 @@ impl Server {
             interrupt_list: false,
             interrupt_open: false,
             fail_read: None,
+            lost_from: u64::MAX,
         })))
     }
     fn open_reader(&self, hint: Option<i64>) -> Reader {
@@ -138,7 +141,7 @@ impl SegmentFetcher for Server {
         }
         if let RequestKind::Media { sequence } = req.kind
             && sequence >= 100
-            && sequence + (f.grace as u64) < 100 + f.first() as u64
+            && (sequence >= f.lost_from || sequence + (f.grace as u64) < 100 + f.first() as u64)
         {
             return Err(IoError::UnexpectedEof);
         }
@@ -412,6 +415,118 @@ fn live_master_start_after_break() {
         let mut r = s.reference();
         let t = d.start_us() + 1_000_000;
         compare_seek(&mut d, &mut r, t);
+    }
+}
+
+#[test]
+fn live_restart_with_lost_segments() {
+    for format in FORMATS {
+        let s = Server::new(format);
+        s.0.borrow_mut().now = 20;
+        let mut d = s.open_reader(Some(0));
+        {
+            let mut f = s.0.borrow_mut();
+            f.now = 5;
+            f.lost_from = 105;
+        }
+        let answers: Vec<_> = (0..4).map(|_| drain(&mut d)).collect();
+        assert!(
+            matches!(answers[2..], [Error::Restarted, Error::Restarted]),
+            "{format} {answers:?}"
+        );
+    }
+}
+
+#[test]
+fn live_windows_of_two_servers() {
+    for format in FORMATS {
+        let s = Server::new(format);
+        s.0.borrow_mut().now = 6;
+        let mut d = s.open_reader(Some(0));
+        let oldest = d.window().oldest_us;
+        // The other server keeps two segments more at the front.
+        for now in 7..12 {
+            {
+                let mut f = s.0.borrow_mut();
+                f.now = now;
+                f.width = if now % 2 == 1 { 7 } else { 5 };
+            }
+            assert!(d.refresh().unwrap(), "{format} {now}");
+            assert_eq!(d.window().newest_us, oldest + (now as i64 - 1) * 1_000_000);
+        }
+        let mut r = s.reference();
+        r.seek(r.start_us() + 5_000_000).unwrap();
+        d.seek(oldest + 4_000_000).unwrap();
+        for _ in 0..8 {
+            compare(d.read_packet().unwrap().unwrap(), &mut r);
+        }
+    }
+}
+
+#[test]
+fn live_empty_list_in_between() {
+    for format in FORMATS {
+        let s = Server::new(format);
+        s.0.borrow_mut().disc = Some(4);
+        let mut d = s.open_reader(Some(4_000_000));
+        let mut r = s.reference();
+        r.seek(r.start_us() + 4_000_000).unwrap();
+        assert!(matches!(drain(&mut d), Error::NotReady));
+        let before = d.window();
+        s.0.borrow_mut().width = 0;
+        assert!(!d.refresh().unwrap());
+        assert_eq!(d.window(), before);
+        {
+            let mut f = s.0.borrow_mut();
+            f.now = 8;
+            f.width = 5;
+        }
+        // Back to the run before the break, then over it.
+        let target = d.start_us() + 3_000_000;
+        let mut r = s.reference();
+        assert_eq!(d.seek(target).unwrap(), r.seek(target).unwrap());
+        for _ in 0..12 {
+            compare(d.read_packet().unwrap().unwrap(), &mut r);
+        }
+    }
+}
+
+#[test]
+fn live_start_beyond_the_list() {
+    for format in FORMATS {
+        // The app seeks after opening and learns there that the place isn't listed yet.
+        let s = Server::new(format);
+        let mut d = s.open_reader(Some(50_000_000));
+        let mut r = s.reference();
+        compare(d.read_packet().unwrap().unwrap(), &mut r);
+        // RFC 8216 4.3.5.2: more than the list has means its end.
+        let s = Server::new(format);
+        s.0.borrow_mut().tags = "#EXT-X-START:TIME-OFFSET=50".into();
+        let mut d = s.open_reader(None);
+        let mut r = s.reference();
+        r.seek(r.start_us() + 2_000_000).unwrap();
+        compare(d.read_packet().unwrap().unwrap(), &mut r);
+    }
+}
+
+#[test]
+fn seek_to_the_start_of_a_later_run() {
+    for format in FORMATS {
+        for extra in 0..12 {
+            let s = Server::new(format);
+            let mut p = s.0.borrow().all.clone();
+            p.segments[5].discontinuity = true;
+            p.segments[0].duration_secs += f64::from(extra) * 1e-6;
+            let mut d = HlsDemuxer::open(s, HeapAllocator, Limits::default(), p).unwrap();
+            let target = d.start_us() + 5_000_000 + i64::from(extra);
+            let SeekOutcome::Done { landed_us } = d.seek(target).unwrap() else {
+                panic!()
+            };
+            assert!(
+                landed_us.abs_diff(target) < 100_000,
+                "{format} {extra}: {landed_us} for {target}"
+            );
+        }
     }
 }
 mod wrap;

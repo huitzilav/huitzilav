@@ -456,7 +456,8 @@ pub struct HlsWindow {
     pub oldest_us: i64,
     pub newest_us: i64,
     pub live_us: i64,
-    pub reserved: [u64; 4],
+    pub dropped: u64,
+    pub reserved: [u64; 3],
 }
 
 #[repr(C)]

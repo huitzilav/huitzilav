@@ -70,6 +70,8 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
 pub struct Window {
     /// Start of the first listed segment.
     pub oldest_us: i64,
+    /// Segments that left the front of the list since open.
+    pub dropped: usize,
     /// Estimated end of the last listed segment.
     pub newest_us: i64,
     /// Recommended join point.
@@ -98,6 +100,7 @@ impl Listed {
                 self.start
                     .filter(|s| s.time_offset >= 0.)
                     .map(|s| (s.time_offset * 1_000_000.) as i64)
+                    .filter(|&us| us < self.end_us())
             })
             .or_else(|| Some(self.live_point(0, self.end_us())))
     }
@@ -115,6 +118,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             .max(oldest_us);
         Window {
             oldest_us,
+            dropped: p.first(),
             newest_us,
             live_us: p.live_point(oldest_us, newest_us),
             rolling: p.rolling(),

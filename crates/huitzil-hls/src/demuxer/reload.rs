@@ -85,11 +85,13 @@ impl<F: SegmentFetcher> SharedChain<F> {
         if matches!(error, IoError::Interrupted | IoError::Aborted) {
             return error;
         }
-        if self.seg_idx >= self.playlist.first()
-            && self.playlist.rolling()
-            && let Err(e @ Error::Io(IoError::Interrupted | IoError::Aborted)) = self.refresh()
-        {
-            return self.signal(e);
+        if self.seg_idx >= self.playlist.first() && self.playlist.rolling() {
+            match self.refresh() {
+                // Without a list the segment's own error stands.
+                Ok(_) => {}
+                Err(Error::Io(e)) if !matches!(e, IoError::Interrupted | IoError::Aborted) => {}
+                Err(e) => return self.signal(e),
+            }
         }
         if self.seg_idx < self.playlist.first() {
             self.signal(Error::BehindWindow)

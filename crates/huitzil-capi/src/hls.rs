@@ -414,6 +414,7 @@ pub(super) extern "C" fn huitzil_hls_get_window(h: *mut Handle, out: *mut HlsWin
                 oldest_us: w.oldest_us,
                 newest_us: w.newest_us,
                 live_us: w.live_us,
+                dropped: w.dropped as _,
                 ..Default::default()
             },
         );

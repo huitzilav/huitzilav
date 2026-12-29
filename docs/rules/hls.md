@@ -155,27 +155,30 @@ Count from the initial media sequence. Keep durations and run numbers in the ove
 Compare maps inside the new snapshot when appending. Across a gap, estimate missing time with the target duration.
 Continue the last run only for equal discontinuity sequences and maps. Reject encrypted reloads as in HLS-D06.
 Ignore an older end. Three consecutive older lists or an index that cannot fit mean Restarted.
+A list that reaches the known end but starts earlier, as from a second server, adds nothing at the front. From an empty list take only ENDLIST.
 Keep at most one extra window from the reader’s position. Carry the time estimate across eviction and bound pending diagnostics at 1024.
-See live_playback and live_reload_errors.
+See live_playback, live_reload_errors, live_windows_of_two_servers and live_empty_list_in_between.
 
 ## HLS-D37 — Falling behind
 
 Finish queued packets and the open segment. Return BehindWindow when the next segment is gone.
 For segment I/O errors check the window, reloading once if rolling and the segment is still listed.
+If that reload fails, the segment's error stands, but Restarted and an encrypted list are reported.
 Interrupt and abort keep HLS-D17. Once behind, reads make no requests until a successful seek.
-See live_gap_is_sticky and live_retries.
+See live_gap_is_sticky, live_retries and live_restart_with_lost_segments.
 
 ## HLS-D38 — Joining and seeking (RFC 8216 §§4.3.5.2, 6.3.3–4)
 
 An unfinished list rolls after a drop or when opened without a type at a positive sequence.
 Use a nonnegative hint including zero, then media or master EXT-X-START, then three target durations before the end, clamped to the start.
+Ignore an EXT-X-START at or beyond the end. After a hint the host seeks, so open never waits for a place that is not listed yet.
 Try HLS-D28 in any run. Keep that run on the packet clock and align earlier runs before it.
 For rolling TS the byte cursor can lead delivery by several segments. Use open, run and seek timestamps instead of recording that cursor as a packet start.
 
 Window reports the current interval on the packet clock. Use a negative start offset or the default delay for live_us.
 Refresh once before a rolling seek. Never step back before the listed start. HLS-D22 still applies beyond the end.
 Explicit refresh keeps the reader in place and returns false for an unchanged list, an early request or a completed list.
-See live_join, live_master_start_after_break and live_pause_and_seek.
+See live_join, live_start_beyond_the_list, live_master_start_after_break and live_pause_and_seek.
 
 ## HLS-D39 — TS seeks across a wrap
 

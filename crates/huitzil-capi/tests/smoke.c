@@ -14,7 +14,7 @@ LAYOUT(huitzil_hint,64,len,16,32);
 LAYOUT(huitzil_hls_request,72,sequence,32,40);
 LAYOUT(huitzil_hls_stream,64,uri,24,32);
 LAYOUT(huitzil_hls_io,88,open,16,56);
-LAYOUT(huitzil_hls_window,64,live_us,24,32);
+LAYOUT(huitzil_hls_window,64,dropped,32,40);
 LAYOUT(huitzil_hls_info,64,target_duration_us,32,40);
 LAYOUT(huitzil_io,80,read_at,24,56);
 _Static_assert(offsetof(huitzil_io,resident)==48 && HUITZIL_KEEP==5, "ABI 1.11");

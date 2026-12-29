@@ -50,9 +50,7 @@ impl Snapshot {
     fn publish(&mut self, response: FetchedPlaylist, mut list: huitzil_hls::MediaPlaylist) {
         // Give active readers stale replies for restart detection. A stale
         // ENDLIST must not disable future requests on the shared download.
-        if reload::end(&list) >= reload::end(&self.loaded.playlist)
-            && list.media_sequence >= self.loaded.playlist.media_sequence
-        {
+        if reload::end(&list) >= reload::end(&self.loaded.playlist) {
             self.live |= list.media_sequence > self.loaded.playlist.media_sequence;
             list.start = list.start.or(self.loaded.playlist.start);
             self.loaded.playlist = list;
@@ -296,7 +294,14 @@ impl Session {
         Ok(list)
     }
     fn fetch(&self, uri: &str, probe: bool) -> Result<FetchedPlaylist, IoError> {
-        let mut source = self.wait(self.start(uri, false, false)?, false)?;
+        let pending = self.start(uri, false, false)?;
+        let segment = self.request_error.take();
+        let result = self.wait(pending, false);
+        // If the list is gone too, that explains the missing segment.
+        if segment.is_some() && self.request_error.get() != Some(HttpErrorKind::Gone) {
+            self.request_error.set(segment);
+        }
+        let mut source = result?;
         // Trust follows the entire chain from master to media to reloads.
         self.trusted.set(source.part_trusted());
         let max = Limits::default().max_hls_playlist_bytes;

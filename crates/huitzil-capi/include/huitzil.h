@@ -198,7 +198,8 @@ typedef struct huitzil_hls_info {
 typedef struct huitzil_hls_window {
     uint32_t struct_size, flags;
     int64_t oldest_us, newest_us, live_us; /* on the packet clock */
-    uint64_t reserved[4];
+    uint64_t dropped;                   /* segments that left the front of the list since open */
+    uint64_t reserved[3];
 } huitzil_hls_window;
 
 typedef struct huitzil_allocator {
