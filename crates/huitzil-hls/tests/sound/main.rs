@@ -11,6 +11,8 @@ struct State {
     requests: Vec<RequestKind>,
     guesses: Vec<(bool, RequestKind)>,
     fail: Option<(usize, IoError)>,
+    /// Ticks by which fMP4 fragments start later than in the file.
+    later: u64,
     next: Option<Vec<u8>>,
 }
 #[derive(Default, Clone)]
@@ -40,7 +42,14 @@ impl SegmentFetcher for Server {
         }
         let data = std::fs::read(req.uri)?;
         let (off, n) = req.byte_range.unwrap();
-        Ok(Bytes(data[off as usize..(off + n) as usize].to_vec()))
+        let mut bytes = data[off as usize..(off + n) as usize].to_vec();
+        if s.later > 0
+            && let Some(i) = bytes.windows(4).position(|w| w == b"tfdt")
+        {
+            let time = bytes[i + 8..].first_chunk_mut::<8>().unwrap();
+            *time = (u64::from_be_bytes(*time) + s.later).to_be_bytes();
+        }
+        Ok(Bytes(bytes))
     }
     fn upcoming_run(&mut self, init: Option<&SegmentRequest<'_>>, media: &SegmentRequest<'_>) {
         self.0
@@ -293,6 +302,7 @@ fn sound_lengths() {
     }
 }
 mod errors;
+mod landing;
 mod live;
 
 #[test]

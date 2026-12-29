@@ -53,7 +53,11 @@ impl Head {
     }
 }
 
+/// The most that the sound may begin behind the picture after a skip (HLS-D42).
+const LATEST_SOUND_US: i64 = 100_000;
+
 fn estimate(playlist: &MediaPlaylist, sequence: u64, at: i64) -> Option<usize> {
+    let at = at.saturating_add(LATEST_SOUND_US);
     let mut seconds = 0.;
     let mut chosen = None;
     for (i, s) in playlist.segments.iter().enumerate() {
@@ -94,6 +98,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             options,
             Mode::Picture,
         )?;
+        if main.tracks.iter().all(|t| t.kind == TrackKind::Audio) {
+            return Ok(main);
+        }
         let (seq, rolling) = {
             let chain = main.shared.borrow();
             (
@@ -111,7 +118,11 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             .unwrap_or(main.base_offset_us);
         let at = landing.saturating_sub(main.base_offset_us);
         let initial = !rolling && at == 0;
-        let idx = estimate(&sound.playlist, seq, at).ok_or(Error::NotReady)?;
+        let idx = estimate(&sound.playlist, seq, at).ok_or(if sound.playlist.end_list {
+            Error::InvalidPlaylist("no sound for this part of the picture")
+        } else {
+            Error::NotReady
+        })?;
         let options = OpenOptions {
             imports,
             ..Default::default()
@@ -131,8 +142,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             if !reader.is_ended() && reader.window().newest_us <= landing {
                 return Err(Error::NotReady);
             }
-            if reader.estimated_segment_start_us(idx) > landing
-                || reader.segment_index_for_time(landing) != idx
+            let reach = reader.sound_reach(landing);
+            if reader.estimated_segment_start_us(idx) > reach
+                || reader.segment_index_for_time(reach) != idx
             {
                 reader.seek(landing)?;
             }
@@ -157,8 +169,24 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         Ok(main)
     }
 
+    /// Lists cut by their own clocks begin up to two packets apart. A sound segment that begins
+    /// so much behind `target` will do, or a skip would fetch the one before it for a single
+    /// packet. 100 µs are for rounded times (HLS-D42).
+    pub(super) fn sound_reach(&self, target: i64) -> i64 {
+        let packet = self.clock.as_ref().map_or(0, |c| c.packet_us);
+        let two = packet.saturating_mul(2).min(packet.max(LATEST_SOUND_US));
+        target.saturating_add((two - 100).max(0))
+    }
+
+    /// How far the picture goes on without the sound of a break it hasn't come to (HLS-D41).
+    fn break_patience_us(&self) -> i64 {
+        i64::try_from(self.target_duration_us())
+            .unwrap_or(i64::MAX)
+            .saturating_mul(3)
+    }
+
     fn announce_seek(&self, target: i64) {
-        let idx = self.segment_index_for_time(target);
+        let idx = self.segment_index_for_time(self.sound_reach(target));
         let mut state = self.shared.borrow_mut();
         let SharedChain {
             playlist,
@@ -189,9 +217,10 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     // A duration estimate can fall on the wrong side of a break. Never probe
     // a later epoch just because the sound segments are cut differently.
     pub(super) fn sound_index(&self, idx: usize) -> Result<usize, Error> {
-        let Some(c) = self.clock.as_ref().filter(|c| c.follower) else {
+        let Some(c) = self.clock.as_ref().filter(|c| c.follower && !c.alone) else {
             return Ok(idx);
         };
+        let patience = self.break_patience_us();
         let seq = c.sequence();
         let st = self.shared.borrow();
         let list = &st.playlist;
@@ -209,7 +238,14 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             (idx..list.end())
                 .find(matches)
                 .ok_or(Error::NotReady)
-                .or_else(|e| if list.end_list { Ok(idx) } else { Err(e) })
+                .or_else(|e| {
+                    let listed = list.time(list.end()).saturating_sub(list.time(idx));
+                    if list.end_list || listed > patience {
+                        Ok(idx)
+                    } else {
+                        Err(e)
+                    }
+                })
         } else {
             Ok((list.first()..idx).rev().find(matches).unwrap_or(idx))
         }
@@ -218,6 +254,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     pub(super) fn can_step_back(&self, idx: usize) -> bool {
         self.clock.as_ref().is_none_or(|c| {
             !c.follower
+                || c.alone
                 || self
                     .shared
                     .borrow()
@@ -237,6 +274,12 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         for packet in &mut packets {
             self.apply_run_offset(packet)
         }
+        let primary = |p: &&Packet| p.track_id == self.primary_track_id;
+        let packet_us = packets
+            .iter()
+            .find(primary)
+            .and_then(|p| ticks_to_us(p.duration, self.track_time_base(p.track_id)));
+        self.clock.as_mut().unwrap().packet_us = packet_us.unwrap_or(0);
         self.buffered_packets = packets;
     }
 
@@ -371,10 +414,28 @@ impl<F: SegmentFetcher, A: Allocator> Sound<F, A> {
         Ok(())
     }
 
+    fn overdue(&self) -> bool {
+        self.reader.unopened_run.is_some_and(|run| {
+            let listed = self.reader.estimated_segment_start_us(run);
+            let latest = listed.saturating_add(self.reader.break_patience_us());
+            self.picture.time.is_some_and(|t| t > latest)
+        })
+    }
+
     fn read(&mut self, main: &mut HlsDemuxer<F, A>) -> Result<Option<Packet>, Error> {
         let picture_wait = waiting(self.picture(main))?;
         let audio_wait = waiting(self.audio())?;
         let clock_wait = self.reader.clock.as_ref().unwrap().waiting && self.pending.is_none();
+        if clock_wait && self.overdue() {
+            // The picture has gone past the break the sound waits at.
+            let sequence = self.reader.shared.borrow().current_sequence;
+            self.reader.diagnostics.push(Diagnostic {
+                rule: "HLS-D41",
+                offset: sequence.unwrap_or(0),
+                track: None,
+            });
+            self.reader.clock.as_mut().unwrap().alone = true;
+        }
         if picture_wait && !self.audio.can_advance(main)
             || audio_wait && !clock_wait && !self.picture.can_advance(&self.reader)
             || clock_wait && picture_wait

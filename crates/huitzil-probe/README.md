@@ -11,7 +11,8 @@ cargo run -p huitzil-probe -- --stats --packets --duration 2 https://example.org
 
 The probe detects the format from the first 4 KiB. Use `--format` to override that:
 `mp4`, `mkv`, `ts`, `hls`, `rawaudio`, `flac`, `ogg`, `wav`, `avi`, `srt`, `webvtt`, `ass` or `sup`.
-An HLS master lists variants in playlist order and selects the first (index 0).
+An HLS master lists variants in playlist order and selects the first (index 0),
+with its sound if that has a playlist of its own.
 Media playlists use their existing segments.
 
 By default the probe shows tracks, known duration and opening diagnostics.

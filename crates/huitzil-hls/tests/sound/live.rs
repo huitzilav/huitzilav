@@ -111,7 +111,8 @@ fn sound_growth() {
 
 #[test]
 fn sound_rolling() {
-    for fmt in FORMATS {
+    // After a pause only the list that is read first has been asked for again.
+    for (fmt, both) in FORMATS.into_iter().flat_map(|f| [(f, true), (f, false)]) {
         let v = Server::default();
         let a = Server::default();
         let video = list(fmt, "video");
@@ -128,7 +129,9 @@ fn sound_rolling() {
         assert!(w.rolling && w.oldest_us > d.start_us());
         update(&v, &video, 22, 30, true);
         update(&a, &audio, 15, 20, true);
-        assert!(d.refresh().unwrap());
+        if both {
+            assert!(d.refresh().unwrap());
+        }
         assert!(matches!(drain(&mut d), Error::BehindWindow));
         assert!(matches!(d.read_packet(), Err(Error::BehindWindow)));
         let w = d.window();

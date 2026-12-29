@@ -94,26 +94,9 @@ fn load(
     };
 
     let variant = single_variant(&master, allow_sound)?;
-    let selected = master.variants[0]
-        .audio
-        .as_ref()
-        .and_then(|group| {
-            master
-                .media
-                .iter()
-                .filter(|r| r.media_type == "AUDIO" && &r.group_id == group)
-                .min_by_key(|r| {
-                    if r.default {
-                        0
-                    } else if r.autoselect {
-                        1
-                    } else {
-                        2
-                    }
-                })
-        })
-        .and_then(|r| Some((r, r.uri.as_deref()?)))
-        .filter(|(_, uri)| *uri != variant);
+    let selected = master
+        .separate_sound(&master.variants[0])
+        .and_then(|r| Some((r, r.uri.as_deref()?)));
     if let Some((_, uri)) = selected {
         check_uri(uri, limits)?;
         fetch.upcoming_sound(uri);

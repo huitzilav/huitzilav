@@ -108,6 +108,7 @@ As for files, a blocked callback can't be broken by the library: the host cancel
   There is no manual choice or switching. Sound must be in TS or fragmented MP4.
   One handle reports both sets of tracks and their common window. List counts, durations and start come from the picture.
   Both lists must end for ENDED. If sound is late after a seek, read again after NOT_READY.
+  After a seek the first sound can be up to 100 ms, or one packet if that is longer, behind the picture (HLS-D42). Its times are exact, so play it at its time.
 - **Growing playlists** (for example Silo's streams with copied video): the library reloads when it needs a segment that isn't listed yet. If there is nothing
   new, the call returns `HUITZIL_E_NOT_READY`. This is not the end and not a failure: the host waits and calls again. To limit the request
   rate, `open` may answer `HUITZIL_HLS_UNCHANGED` without asking the server. Reloads ask for the media playlist's final address, the one its segment

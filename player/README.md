@@ -28,7 +28,8 @@ huitzil-player [--track ID] [--subtitle ID] [-H 'Name: value']... [--play SCRIPT
 ```
 
 Give a filename or HTTP(S) URL. HuitzilAV detects the container, including HLS.
-For a master playlist the player picks the first variant. It plays the available
+For a master playlist the player picks the first variant, with its sound if that has a
+playlist of its own. It plays the available
 playlist and stops at its end. A seek on a forward-only source may reopen the
 input and decode from the beginning. Repeat `-H` for more headers. The player
 supplies them to HLS requests of the same origin and omits input names, URLs,

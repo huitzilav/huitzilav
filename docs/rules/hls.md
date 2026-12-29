@@ -199,14 +199,20 @@ See sound_selection.
 
 The picture establishes one offset per discontinuity sequence. Reuse it after seeks and map changes.
 Sound waits for that offset unless the picture has passed the sequence or ended. Apply HLS-D39 after the shared offset.
-Discard offsets older than both retained lists. See shared_epochs.
+Discard offsets older than both retained lists. If the picture is three target durations past the listed place of the break and hasn't had it,
+the lists number their breaks differently: report it once and line up the sound by itself from then on, as in HLS-D11.
+See shared_epochs and sound_with_other_break_numbers_does_not_wait_for_ever.
 
 ## HLS-D42 — Joining tracks (RFC 8216 §4.3.4.2.1)
 
 Keep the picture list’s non-audio tracks, then the selected list’s audio tracks with fresh IDs. Fill missing language and name from the rendition.
 Open sound in the picture’s discontinuity sequence and correct the estimate on the packet clock. Preserve leading sound at the start.
+Sound may begin up to two of its packets behind the landing, at most 100 ms, or one packet if that is longer. Lists cut by their own clocks begin that
+far apart, and the segment before would cost a request for a single packet.
+A variant without a picture keeps its own sound.
 Compare one packet from each list by DTS, falling back to PTS and then the preceding time. Picture wins ties. Drain either complete tail.
-See sound_complete, sound_seek, sound_lengths, sound_breaks and sound_replaces_embedded_track.
+See sound_complete, sound_seek, sound_lengths, sound_breaks, sound_replaces_embedded_track, sound_just_behind_the_picture_takes_one_request,
+sound_begins_soon_after_a_skip and variant_without_picture_keeps_its_own_sound.
 
 ## HLS-D43 — Retrying with two lists
 
@@ -218,6 +224,7 @@ Retry a failed sound seek from the new picture landing and omit earlier sound. S
 Use the intersection of the two windows and clamp the picture’s live point to it. Either list can roll. Both must end.
 Refresh both lists. While one waits, hold the other at one target duration beyond the waiting list’s end.
 An unavailable sound seek waits on subsequent reads. Either list can put the handle behind the window.
+Then ask for both, or the two lists of different age would have no time in common.
 See sound_growth, sound_rolling, sound_late_seek and sound_reload_errors.
 
 ## HLS-D45 — Sound hints

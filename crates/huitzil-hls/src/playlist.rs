@@ -196,6 +196,23 @@ pub struct MultivariantPlaylist {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+impl MultivariantPlaylist {
+    /// The sound that `variant` takes from a playlist of its own, if any (`HLS-D40`).
+    #[must_use]
+    pub fn separate_sound(&self, variant: &VariantStream) -> Option<&MediaRendition> {
+        let group = variant.audio.as_ref()?;
+        self.media
+            .iter()
+            .filter(|r| r.media_type == "AUDIO" && &r.group_id == group)
+            .min_by_key(|r| match (r.default, r.autoselect) {
+                (true, _) => 0,
+                (_, true) => 1,
+                _ => 2,
+            })
+            .filter(|r| r.uri.as_ref().is_some_and(|uri| *uri != variant.uri))
+    }
+}
+
 /// Parse an HLS playlist using default [`Limits`] and no imported `EXT-X-DEFINE` variables.
 pub fn parse(bytes: &[u8], playlist_uri: &str) -> Result<Playlist, Error> {
     parse_with_options(bytes, playlist_uri, None, &Limits::default()).map(|o| o.playlist)

@@ -48,7 +48,7 @@ and the rules of other parts. Tests below are relative to the huitzil-capi crate
 | CAPI-D41 | [Files from the network](../capi.md#files-from-the-network), HTTP-D84 | Save the confirmed servers in order. Check the whole block before restoring any entry. Leave expiry and performance limits to the reader. A short output buffer stays untouched. | src/http/saved/tests.rs, tests/http_smoke.c (saved), fuzz `client_saved` |
 | CAPI-D42 | HLS-D24, HTTP-D103 | With http_hls, open explicit HLS and AUTO .m3u8 directly. Probe small files and lengthless responses in AUTO. Ready includes master selection. Preserve playlist errors and give each film an independent list. | tests/http/playlist.rs (recognition_and_lifetime, playlist_errors, vod_packets_and_seeks), tests/http_smoke.c |
 | CAPI-D43 | HTTP-D50, HTTP-D104, HLS-D35 | Resolve references after redirects. Share login generations and keep login and all app headers except User-Agent off after a foreign hop, including through master selection and reloads. Include active and finished parts in download totals. | tests/http/playlist/auth.rs, once_per_part_and_parallel_init |
-| CAPI-D44 | HLS-D09, HLS-D17, CAPI-D39 | Overlap init and media. Match announcements by kind, address and range. Retry a failed announcement on demand. Cancel abandoned requests without joining, suppress announcements with four outstanding cancellations. Close stays permanent through interrupt rearming. | once_per_part_and_parallel_init, tests/http/playlist/recovery.rs |
+| CAPI-D44 | HLS-D09, HLS-D17, CAPI-D39 | Overlap init and media. Match announcements by kind, address and range. Retry a failed announcement on demand. Cancel abandoned requests without joining, suppress announcements with four outstanding cancellations (per list, CAPI-D48). Close stays permanent through interrupt rearming. | once_per_part_and_parallel_init, tests/http/playlist/recovery.rs |
 | CAPI-D45 | RFC 8216 §6.3.4, HLS-D14 | A growing list returns NotReady until a target duration since the last load began, half after an unchanged list. Report the status of a failed reload and allow a later retry. | playlist_reload_intervals, growing_and_reload_status |
 
 ### Saved servers (CAPI-D41)
@@ -77,7 +77,8 @@ See playlist_reload_intervals, live_empty_download_reopens, live_http_pause and 
 
 With hls_separate_audio, HTTP loads the selected sound alongside the variant. Share counters, cancellation and error reporting.
 Give each list a snapshot and reload deadline. Start both with the master’s trust and follow redirects independently.
-See sound_redirect_and_callbacks and sound_gone.
+Announced requests are left out while four per list are still open.
+See sound_redirect_and_callbacks, sound_gone and sound_of_a_quick_skip_is_asked_for_with_the_picture.
 
 ## CAPI-D49 — Callback opt-in
 

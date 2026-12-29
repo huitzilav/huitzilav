@@ -37,6 +37,10 @@ pub(super) struct Clock {
     timeline: Rc<RefCell<Timeline>>,
     pub(super) follower: bool,
     pub(super) waiting: bool,
+    /// The two lists number their breaks differently, so there is nothing to wait for.
+    pub(super) alone: bool,
+    /// How long one packet of sound is, in µs.
+    pub(super) packet_us: i64,
 }
 
 impl Clock {
@@ -47,6 +51,8 @@ impl Clock {
             timeline: Rc::new(RefCell::new(timeline)),
             follower: false,
             waiting: false,
+            alone: false,
+            packet_us: 0,
         }
     }
     pub(super) fn follower(&self) -> Self {
@@ -54,6 +60,8 @@ impl Clock {
             timeline: self.timeline.clone(),
             follower: true,
             waiting: false,
+            alone: false,
+            packet_us: 0,
         }
     }
     pub(super) fn finish(&self) {
@@ -66,7 +74,7 @@ impl Clock {
         self.timeline.borrow().leader
     }
     pub(super) fn wait(&mut self, sequence: u64) -> bool {
-        self.waiting = self.follower && self.timeline.borrow().waits(sequence);
+        self.waiting = self.follower && !self.alone && self.timeline.borrow().waits(sequence);
         self.waiting
     }
 }

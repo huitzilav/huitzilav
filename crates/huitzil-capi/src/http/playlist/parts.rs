@@ -8,6 +8,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 pub(super) struct Parts {
     pub closed: AtomicBool,
     pub playlist: AtomicBool,
+    /// The sound has a playlist of its own.
+    pub sound: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -103,8 +105,9 @@ impl Session {
         let mut state = self.parts.state.lock().unwrap();
         state.collect();
         // Reserve room before announcing. Even if all films abandon their
-        // current hints together, at most four such calls can still be running.
-        if ahead && state.active.len() >= 4 {
+        // current hints together, at most four such calls per list can still be running.
+        let lists = 1 + usize::from(self.parts.sound.load(Ordering::Acquire));
+        if ahead && state.active.len() >= 4 * lists {
             return Err(IoError::Interrupted);
         }
         self.poll()?;

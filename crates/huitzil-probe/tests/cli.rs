@@ -69,6 +69,15 @@ fn fragmented_and_master() {
 }
 
 #[test]
+fn sound_in_its_own_playlist() {
+    let master = "../huitzil-hls/tests/sound/fmp4-master.m3u8";
+    let s = probe(&["--seek", "20", "--packets", "6", master], 0);
+    assert_eq!(s.matches("kind=").count(), 2, "{s}");
+    assert!(s.contains("\"spa\"") || s.contains("\"es\""), "{s}");
+    assert_eq!(s.matches("packet track=").count(), 6, "{s}");
+}
+
+#[test]
 fn json_seek() {
     let s = probe(
         &["--json", "--seek", "0.2", "--stats", "--packets", "1", MP4],

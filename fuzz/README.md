@@ -13,7 +13,7 @@ workspace: normal builds never see it.
 | `ts` | `TsDemuxer`, 188 and 192 byte packets |
 | `mkv` | `MkvDemuxer`, Matroska and WebM |
 | `hls_playlist` | the playlist parser, media and multivariant, with `EXT-X-DEFINE` |
-| `hls_live` | Advance, skip, damage and end rolling TS and fMP4 lists during playback and seek |
+| `hls_live` | Advance, skip, damage and end rolling TS and fMP4 lists during playback and seek, also with the sound in a list of its own |
 | `hls_demux` | `HlsDemuxer` over in-memory segments |
 | `http_parse` | the HTTP transport's header parsing and range validators |
 | `http_alt_svc` | arbitrary Alt-Svc fields and the HTTP/3 port chosen from generated lists |
@@ -50,7 +50,7 @@ The first 8 bytes of a demuxer input choose the host's behaviour: forward-only, 
 size, short reads, interrupted reads, seek targets. See `Control` in [src/lib.rs](src/lib.rs).
 `hls_demux` inputs continue with the playlist and the segments, separated by `FF "SEG" FF`.
 
-For `hls_live` the low bit of byte zero selects TS or fMP4. Up to 64 command bytes follow.
+For `hls_live` the low bit of byte zero selects TS or fMP4, the next one a separate sound list. Command 7 goes to the other list. Up to 64 command bytes follow.
 The low three bits choose advance, jump, stale, refresh, seek, interrupt, read or drain diagnostics.
 List commands use bits 3–5 for a discontinuity, ENDLIST and damaged text, and bits 6–7 for the width.
 Each update changes address tokens. The target checks window order, retained segment count and recovery after falling behind.

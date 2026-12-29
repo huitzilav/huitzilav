@@ -240,6 +240,7 @@ struct Loader<'a> {
 }
 impl huitzil_hls::PlaylistFetcher for Loader<'_> {
     fn upcoming_sound(&mut self, uri: &str) {
+        self.main.parts.sound.store(true, Ordering::Release);
         let audio = self.main.clone();
         let start = Instant::now();
         let pending = audio.start(uri, false, false);

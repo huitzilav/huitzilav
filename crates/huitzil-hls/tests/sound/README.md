@@ -17,3 +17,5 @@ for fmt in mpegts fmp4; do
   done
 done
 ```
+
+`fmp4-master.m3u8` is written by hand.

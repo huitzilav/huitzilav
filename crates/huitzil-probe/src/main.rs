@@ -5,7 +5,7 @@ mod input;
 mod output;
 use huitzil_container::{SeekOutcome, Timeline, any::AnyDemuxer};
 use huitzil_core::{Diagnostic, HeapAllocator, Limits, Packet, Track};
-use huitzil_hls::{HlsDemuxer, Playlist};
+use huitzil_hls::{HlsDemuxer, OpenOptions, Playlist, SoundPlaylist};
 use huitzil_transport_http::Mode;
 use input::{Fetcher, Source, Totals};
 use output::{Fields, micros, quote};
@@ -366,13 +366,27 @@ fn probe(o: &Options) -> Result<()> {
                     o.input.clone()
                 };
                 let mut playlist = src.playlist(&base, None)?;
-                let mut imports = None;
+                let mut options = OpenOptions::default();
+                let mut sound = None;
                 if let Playlist::Multivariant(m) = playlist {
                     let first = m.variants.first().ok_or((2, "no HLS variants"))?;
+                    if let Some(rendition) = m.separate_sound(first)
+                        && let Some(uri) = &rendition.uri
+                    {
+                        let list = fetch.open_input(uri)?.playlist(uri, Some(&m.defines))?;
+                        let Playlist::Media(playlist) = list else {
+                            return Err((2, "expected HLS media playlist"));
+                        };
+                        let rendition = rendition.clone();
+                        sound = Some(SoundPlaylist {
+                            rendition,
+                            playlist,
+                        });
+                    }
                     playlist = fetch
                         .open_input(&first.uri)?
                         .playlist(&first.uri, Some(&m.defines))?;
-                    imports = Some(m.defines);
+                    options.imports = Some(m.defines);
                     variants = m.variants;
                     diagnostics = m.diagnostics;
                 }
@@ -385,19 +399,17 @@ fn probe(o: &Options) -> Result<()> {
                             as i64,
                     )
                 }
-                Box::new(
-                    HlsDemuxer::open_with_imports(
-                        fetch.clone(),
-                        HeapAllocator,
-                        limits,
-                        media,
-                        imports,
-                    )
-                    .map_err(|err| match err {
-                        huitzil_hls::Error::Io(_) => READ,
-                        _ => (2, "cannot open HLS media"),
-                    })?,
-                )
+                let (main, alloc) = (fetch.clone(), HeapAllocator);
+                let film = if let Some(sound) = sound {
+                    let audio = fetch.clone();
+                    HlsDemuxer::open_with_sound(main, alloc, limits, media, options, audio, sound)
+                } else {
+                    HlsDemuxer::open_with(main, alloc, limits, media, options)
+                };
+                Box::new(film.map_err(|err| match err {
+                    huitzil_hls::Error::Io(_) => READ,
+                    _ => (2, "cannot open HLS media"),
+                })?)
             }
             _ => return Err(USAGE),
         };

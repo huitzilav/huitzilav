@@ -219,6 +219,10 @@ done
 # TS and fMP4 live lists. Advance, pause, interrupt, seek, receive old or damaged lists.
 printf '\x00\xc0\x03\xfe\xc1\x03\xfe\x04\x05\xfe' > "$FUZZ_DIR/hls_live/seeds/pause"
 printf '\x01\xc8\x03\xca\x03\x22\x03\x0c\xfe\xd0\x03' > "$FUZZ_DIR/hls_live/seeds/break"
+# Both lists go on, a break in each, skips to the live point and the oldest place
+sound='\xc0\x07\xc0\x03\xfe\xc8\x07\xc8\x03\xfe\x0c\xfe\x04\x7e'
+printf '%b' "\\x02$sound" > "$FUZZ_DIR/hls_live/seeds/sound-ts"
+printf '%b' "\\x03$sound" > "$FUZZ_DIR/hls_live/seeds/sound-fmp4"
 sep=$FUZZ_DIR/hls_demux/sep.tmp
 printf '\xffSEG\xff' > "$sep"
 seeds hls_demux ts_vod "$hls/ts_vod/index.m3u8" "$sep" "$hls/ts_vod/seg0.ts" "$sep" \

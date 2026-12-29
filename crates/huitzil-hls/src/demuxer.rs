@@ -829,6 +829,11 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         }
         let result = self.read_joined();
         self.behind = matches!(result, Err(Error::BehindWindow));
+        if self.behind && self.sound.is_some() {
+            // HLS-D44. The window needs both lists as they are now. An error comes back with the
+            // next request.
+            let _ = self.refresh();
+        }
         result
     }
 
@@ -1005,7 +1010,8 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         }
 
         // 1. Pick segment whose playlist time range contains target_us.
-        let seg_idx = self.sound_index(self.segment_index_for_time(target_us))?;
+        let seg_idx = self.segment_index_for_time(self.sound_reach(target_us));
+        let seg_idx = self.sound_index(seg_idx)?;
         let landing = self.scan_for_landing(seg_idx, target_us, false)?;
         Ok(SeekOutcome::Done {
             landed_us: landing.landed_us,
@@ -1155,7 +1161,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             }
 
             if let Some(first_us) = first_primary_pts_us
-                && first_us > target_us
+                && first_us > self.sound_reach(target_us)
                 && seg_idx > 0
                 && step_backs < self.limits.max_hls_seek_step_backs
                 && let Some(prev_idx) = self.prev_non_gap(seg_idx)

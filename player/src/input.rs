@@ -6,7 +6,9 @@ use crate::{
 };
 use huitzil_container::{any::AnyDemuxer, detect_format as detect, id3_end};
 use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, Packet, Track, TransportHint};
-use huitzil_hls::{HlsDemuxer, Playlist, SegmentFetcher, SegmentRequest};
+use huitzil_hls::{
+    HlsDemuxer, OpenOptions, Playlist, SegmentFetcher, SegmentRequest, SoundPlaylist,
+};
 use huitzil_transport_http::{
     HttpClient, HttpClientConfig, HttpConfig, HttpSource, Interrupter, Mode, SharedReader,
 };
@@ -14,6 +16,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 
+#[derive(Clone)]
 struct Fetcher<'a> {
     options: &'a Options,
     client: HttpClient,
@@ -278,8 +281,26 @@ pub fn open_named<'a>(
     };
     let mut playlist = src.playlist(&base, None)?;
     let mut imports = None;
+    let mut sound = None;
     if let Playlist::Multivariant(master) = playlist {
         let variant = master.variants.first().ok_or(Open)?;
+        let list = |uri: &str| {
+            fetch
+                .source(uri, Some(Mode::Progressive))
+                .map_err(|_| Open)?
+                .playlist(uri, Some(&master.defines))
+        };
+        if let Some(rendition) = master.separate_sound(variant)
+            && let Some(uri) = &rendition.uri
+        {
+            let Playlist::Media(playlist) = list(uri)? else {
+                return Err(Open);
+            };
+            sound = Some(SoundPlaylist {
+                rendition: rendition.clone(),
+                playlist,
+            });
+        }
         if let Some(group) = variant.closed_captions.as_deref().filter(|g| *g != "NONE") {
             names.extend(
                 master
@@ -288,18 +309,19 @@ pub fn open_named<'a>(
                     .filter(|r| r.media_type == "CLOSED-CAPTIONS" && r.group_id == group),
             );
         }
-        let uri = &variant.uri;
-        playlist = fetch
-            .source(uri, Some(Mode::Progressive))
-            .map_err(|_| Open)?
-            .playlist(uri, Some(&master.defines))?;
+        playlist = list(&variant.uri)?;
         imports = Some(master.defines);
     }
     let Playlist::Media(media) = playlist else {
         return Err(Open);
     };
-    Ok(Box::new(
-        HlsDemuxer::open_with_imports(fetch, HeapAllocator, limits, media, imports)
-            .map_err(|_| Open)?,
-    ))
+    let mut options = OpenOptions::default();
+    options.imports = imports;
+    let film = if let Some(sound) = sound {
+        let audio = fetch.clone();
+        HlsDemuxer::open_with_sound(fetch, HeapAllocator, limits, media, options, audio, sound)
+    } else {
+        HlsDemuxer::open_with(fetch, HeapAllocator, limits, media, options)
+    };
+    Ok(Box::new(film.map_err(|_| Open)?))
 }

@@ -249,6 +249,7 @@ fn other_decoders_and_hls() {
         "huitzil-audio-adapters/tests/fixtures/he-2.mkv",
         "huitzil-hls/tests/fixtures/ts_vod/index.m3u8",
         "huitzil-hls/tests/fixtures/fmp4_vod/index.m3u8",
+        "huitzil-hls/tests/sound/fmp4-master.m3u8",
     ] {
         let json = report(player().args(["--fast", &format!("../crates/{file}")]));
         assert!(number(&json, "played_seconds") > 0., "{file}: {json}");
