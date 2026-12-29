@@ -68,3 +68,40 @@ fn overlapping_sound() {
         assert!(media.iter().any(|m| m.0 == 1), "{media:?}");
     });
 }
+
+#[test]
+fn sound_preparation_lifetime() {
+    let config = Config {
+        flags: SEPARATE_AUDIO,
+        ..Config::new()
+    };
+    let mut script = sound(false);
+    // A picture failure leaves an unused sound request for the worker to close.
+    script.fail_open = Some((2, 0, -35));
+    let s = Session::new(script, config);
+    assert_eq!(s.info().err(), Some(NETWORK));
+    s.ctx.wait(|g| g.released == 1);
+    assert_eq!(s.ctx.lock().media, [(1, 0)]);
+
+    let mut script = sound(false);
+    script.block = Some(("read", 3, 1));
+    let s = Session::new(script, config);
+    s.ctx.wait(|g| g.blocked);
+    // Reading segment one must not have started the one after it.
+    let media = s.ctx.lock().media.clone();
+    assert!(
+        media.iter().all(|&(_, sequence)| sequence <= 1),
+        "{media:?}"
+    );
+    s.ctx.resume();
+    s.info().unwrap();
+    assert_eq!(s.drain().1, END);
+    let media = s.ctx.lock().media.clone();
+    for (list, count) in [(0, 40), (1, 27)] {
+        let got: Vec<_> = media
+            .iter()
+            .filter_map(|&(id, n)| (id == list).then_some(n))
+            .collect();
+        assert_eq!(got, (0..count).collect::<Vec<_>>());
+    }
+}

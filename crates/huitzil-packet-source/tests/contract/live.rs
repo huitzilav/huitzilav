@@ -334,3 +334,22 @@ fn listed_and_observed_end() {
         assert_eq!(s.seek(w.newest_us, 0), Err(expected));
     }
 }
+
+#[test]
+fn tagged_join_and_wait() {
+    let mut script = Script::film("fmp4");
+    script.slide(5, false);
+    let list = String::from_utf8(script.lists.pop_front().unwrap())
+        .unwrap()
+        .replace("#EXTM3U", "#EXTM3U\n#EXT-X-START:TIME-OFFSET=-2");
+    script.lists.push_back(list.into_bytes());
+    script.slide(6, false);
+    let s = Session::new(script, live());
+    let i = s.info().unwrap();
+    assert_eq!(i.list_position_us, 3_000_000);
+    // A reload on reaching the end has advanced the window while read waits.
+    s.ctx.wait(|g| g.reloads >= 3);
+    let w = s.window().unwrap();
+    assert_eq!(w.oldest_us, i.landed_us - 2_000_000);
+    assert_eq!(w.newest_us, i.landed_us + 3_000_000);
+}
