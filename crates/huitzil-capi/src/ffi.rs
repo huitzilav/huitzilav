@@ -32,7 +32,9 @@ macro_rules! declarations {
 use crate::audio;
 #[cfg(feature = "hls")]
 use crate::hls;
+pub use crate::http::{Client, Http};
 use crate::{self as root, extra};
+use crate::{Ptr, http};
 declarations! {
     root::huitzil_abi_version() -> u32;
     root::huitzil_has_capability(p: *const c_char) -> i32;
@@ -90,4 +92,21 @@ declarations! {
     subtitles::huitzil_subtitles_reset(h: *mut Subtitles) -> i32;
     #[cfg(feature="subtitles")]
     subtitles::huitzil_subtitles_destroy(h: *mut Subtitles) -> i32;
+}
+
+declarations! {
+    http::huitzil_client_open(cfg: *const ClientConfig, out: *mut *mut Client) -> i32;
+    http::huitzil_client_network_changed(client: *mut Client) -> i32;
+    http::huitzil_client_destroy(client: *mut Client) -> i32;
+    http::huitzil_http_start(client: *mut Client, req: *const HttpRequest, out: *mut *mut Http) -> i32;
+    http::huitzil_http_wait(h: *mut Http, timeout_ms: u32) -> i32;
+    http::huitzil_http_set_headers(h: *mut Http, headers: *const Header, count: u64) -> i32;
+    http::huitzil_http_set_buffer(h: *mut Http, bytes: u64) -> i32;
+    http::huitzil_http_get_info(h: *mut Http, out: *mut HttpInfo) -> i32;
+    http::huitzil_http_close(h: *mut Http) -> i32;
+    http::huitzil_http_destroy(h: *mut Http) -> i32;
+    http::huitzil_open_http(h: *mut Http, a: *const Allocator, c: *const Config, out: *mut *mut Handle) -> i32;
+    http::huitzil_http_read_at(h: Ptr, offset: u64, buf: *mut u8, len: u64) -> i64;
+    http::huitzil_http_resident(h: Ptr, offset: u64, len: u64) -> i32;
+    http::huitzil_http_hint(h: Ptr, hint: *const Hint) -> ();
 }

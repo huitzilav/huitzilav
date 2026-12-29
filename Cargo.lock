@@ -370,11 +370,15 @@ dependencies = [
 name = "huitzil-capi"
 version = "0.1.0"
 dependencies = [
+ "http",
  "huitzil-audio",
  "huitzil-container",
  "huitzil-core",
  "huitzil-hls",
  "huitzil-subtitles",
+ "huitzil-transport-http",
+ "rcgen",
+ "rustls",
 ]
 
 [[package]]

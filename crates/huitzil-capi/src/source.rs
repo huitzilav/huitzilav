@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use huitzil_core::{HintPriority, TransportHint};
+#[derive(Clone)]
+pub(super) enum Input {
+    Host(Io),
+    #[cfg(feature = "http")]
+    Network(huitzil_transport_http::ReaderView),
+}
 pub(super) struct Source {
     pub flag: Arc<AtomicBool>,
     pub stats: Rc<Cell<Counters>>,
-    pub io: Io,
+    pub io: Input,
     pub prefix: Vec<u8>,
     pub end: u64,
 }
@@ -85,59 +91,86 @@ impl ByteSource for Source {
     }
 }
 
-impl Io {
+impl ByteSource for Input {
     fn size(&self) -> Option<u64> {
-        (self.size != u64::MAX).then_some(self.size)
+        match self {
+            Self::Host(io) => (io.size != u64::MAX).then_some(io.size),
+            #[cfg(feature = "http")]
+            Self::Network(view) => view.size(),
+        }
     }
     fn seekable(&self) -> bool {
-        self.flags & 1 != 0
+        match self {
+            Self::Host(io) => io.flags & 1 != 0,
+            #[cfg(feature = "http")]
+            Self::Network(view) => view.seekable(),
+        }
     }
     // CAPI-D26. Older hosts leave the callback word zero.
     fn resident(&self, offset: u64, len: u64) -> bool {
-        self.resident
-            .is_none_or(|f| f(self.opaque, offset, len) != 0)
+        match self {
+            Self::Host(io) => io.resident.is_none_or(|f| f(io.opaque, offset, len) != 0),
+            #[cfg(feature = "http")]
+            Self::Network(view) => view.resident(offset, len),
+        }
     }
     fn aborted(&self) -> bool {
-        self.abort.is_some_and(|f| f(self.opaque) != 0)
+        match self {
+            Self::Host(io) => io.abort.is_some_and(|f| f(io.opaque) != 0),
+            #[cfg(feature = "http")]
+            Self::Network(view) => view.aborted(),
+        }
     }
     fn read_at(&mut self, off: u64, b: &mut [u8]) -> Result<usize, IoError> {
-        let f = self.read_at.ok_or(IoError::UnexpectedEof)?;
-        let n = f(self.opaque, off, b.as_mut_ptr(), b.len() as u64);
-        if n < 0 || n as u64 > b.len() as u64 {
-            return Err(IoError::Other("read callback failed".into()));
+        match self {
+            Self::Host(io) => {
+                let f = io.read_at.ok_or(IoError::UnexpectedEof)?;
+                let n = f(io.opaque, off, b.as_mut_ptr(), b.len() as u64);
+                if n < 0 || n as u64 > b.len() as u64 {
+                    return Err(IoError::Other("read callback failed".into()));
+                }
+                Ok(n as usize)
+            }
+            #[cfg(feature = "http")]
+            Self::Network(view) => view.read_at(off, b),
         }
-        Ok(n as usize)
     }
     fn hint(&mut self, h: TransportHint) {
-        let Some(f) = self.hint else { return };
-        let (kind, offset, len, priority) = match h {
-            TransportHint::WillRead {
-                offset,
-                len,
-                priority,
-            } => (
-                1,
-                offset,
-                len,
-                if priority == HintPriority::Now { 1 } else { 2 },
-            ),
-            TransportHint::IndexAt { offset, len } => (2, offset, len, 0),
-            TransportHint::SeekTarget { offset, len } => (3, offset, len, 0),
-            TransportHint::Landing { offset, len } => (6, offset, len, 0),
-            TransportHint::Keep { offset, len } => (5, offset, len, 0),
-            TransportHint::Sequential => (4, 0, 0, 0),
-        };
-        f(
-            self.opaque,
-            &Hint {
-                struct_size: size_of::<Hint>() as _,
-                kind,
-                offset,
-                len,
-                priority,
-                ..Default::default()
-            },
-        )
+        match self {
+            Self::Host(io) => {
+                let Some(f) = io.hint else { return };
+                let (kind, offset, len, priority) = match h {
+                    TransportHint::WillRead {
+                        offset,
+                        len,
+                        priority,
+                    } => (
+                        1,
+                        offset,
+                        len,
+                        if priority == HintPriority::Now { 1 } else { 2 },
+                    ),
+                    TransportHint::IndexAt { offset, len } => (2, offset, len, 0),
+                    TransportHint::SeekTarget { offset, len } => (3, offset, len, 0),
+                    TransportHint::Landing { offset, len } => (6, offset, len, 0),
+                    TransportHint::Keep { offset, len } => (5, offset, len, 0),
+                    TransportHint::Sequential => (4, 0, 0, 0),
+                };
+                f(
+                    io.opaque,
+                    &Hint {
+                        struct_size: size_of::<Hint>() as _,
+                        kind,
+                        offset,
+                        len,
+                        priority,
+                        ..Default::default()
+                    },
+                )
+            }
+            #[cfg(feature = "http")]
+            Self::Network(view) => view.hint(h),
+        }
     }
 }
 
@@ -150,11 +183,11 @@ fn probe_one_byte_reads() {
     let mut source = Source {
         flag: Default::default(),
         stats: Default::default(),
-        io: Io {
+        io: Input::Host(Io {
             size: 4096,
             read_at: Some(read),
             ..Default::default()
-        },
+        }),
         prefix: Vec::new(),
         end: 0,
     };
@@ -179,15 +212,19 @@ fn resident_and_keep() {
     let mut source = Source {
         flag: Default::default(),
         stats: Default::default(),
-        io: Io {
+        io: Input::Host(Io {
             hint: Some(hint),
             ..Default::default()
-        },
+        }),
         prefix: Vec::new(),
         end: 0,
     };
     assert!(source.resident(123, 457));
-    source.io.resident = Some(resident);
+    source.io = Input::Host(Io {
+        hint: Some(hint),
+        resident: Some(resident),
+        ..Default::default()
+    });
     assert!(source.resident(123, 456));
     assert!(!source.resident(123, 457));
     source.hint(TransportHint::Keep {

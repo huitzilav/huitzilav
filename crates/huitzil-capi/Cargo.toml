@@ -11,6 +11,8 @@ name = "huitzil"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+huitzil-transport-http = { path = "../huitzil-transport-http", optional = true, default-features = false, features = ["http2"] }
+http = { version = "1", optional = true }
 huitzil-hls = { path = "../huitzil-hls", optional = true }
 huitzil-audio = { path = "../huitzil-audio", optional = true }
 huitzil-subtitles = { path = "../huitzil-subtitles", optional = true }
@@ -18,7 +20,9 @@ huitzil-core = { path = "../huitzil-core" }
 huitzil-container = { path = "../huitzil-container", default-features=false, features=["isobmff","mpegts","matroska","rawaudio","flac","ogg","wav","avi","srt","webvtt"] }
 
 [features]
-default = ["ass","sup","hls","audio","subtitles"]
+http = ["dep:huitzil-transport-http", "dep:http"]
+http3 = ["http", "huitzil-transport-http/http3"]
+default = ["http3","ass","sup","hls","audio","subtitles"]
 audio = ["dep:huitzil-audio"]
 subtitles = ["dep:huitzil-subtitles"]
 hls = ["dep:huitzil-hls"]
@@ -28,3 +32,7 @@ fuzzing = ["audio","subtitles"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[dev-dependencies]
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

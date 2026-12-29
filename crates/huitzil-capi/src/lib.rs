@@ -22,6 +22,8 @@ mod extra;
 pub mod ffi;
 #[cfg(feature = "hls")]
 mod hls;
+#[cfg_attr(not(feature = "http"), path = "http/disabled.rs")]
+mod http;
 mod metadata;
 mod source;
 mod storage;
@@ -37,7 +39,7 @@ use huitzil_core::{
     AllocError, AudioProfile, ByteSource, CodecId, HostBuffer, IoError, Limits, PacketBuf,
 };
 use metadata::Metadata;
-use source::Source;
+use source::{Input, Source};
 use std::{
     ffi::{CStr, c_char, c_void},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -61,7 +63,7 @@ enum Status {
     Aborted = -7,
     Mismatch = -8,
     Internal = -9,
-    #[cfg(feature = "hls")]
+    #[cfg(any(feature = "hls", feature = "http"))]
     NotReady = -10,
     #[cfg(feature = "hls")]
     NoMedia = -11,
@@ -120,6 +122,8 @@ fn detect(bytes: &[u8]) -> Result<u32, Status> {
 }
 /// Opaque C handle. Only pass pointers returned by the open functions.
 pub struct Handle {
+    #[cfg(feature = "http")]
+    network: Option<std::sync::Mutex<huitzil_transport_http::Interrupter>>,
     flag: Arc<AtomicBool>,
     state: Option<State>,
 }
@@ -149,6 +153,8 @@ impl State {
 }
 
 struct OpenContext {
+    #[cfg(feature = "http")]
+    network: Option<huitzil_transport_http::Interrupter>,
     config: Config,
     pool: Pool,
     flag: Arc<AtomicBool>,
@@ -196,6 +202,8 @@ impl OpenContext {
             ..Default::default()
         }));
         Ok(Self {
+            #[cfg(feature = "http")]
+            network: None,
             config: c,
             pool,
             flag,
@@ -209,6 +217,8 @@ impl OpenContext {
         write(
             out,
             Box::into_raw(Box::new(Handle {
+                #[cfg(feature = "http")]
+                network: self.network.map(std::sync::Mutex::new),
                 flag: flag.clone(),
                 state: Some(State {
                     flag,
@@ -230,14 +240,14 @@ impl OpenContext {
     }
 }
 enum Engine {
-    File(AnyDemuxer<Source, Pool>, Io),
+    File(AnyDemuxer<Source, Pool>, Input),
     #[cfg(feature = "hls")]
     Hls(Box<hls::Playback>),
 }
 impl Engine {
     fn aborted(&self) -> bool {
         match self {
-            Self::File(_, io) => io.abort.is_some_and(|f| f(io.opaque) != 0),
+            Self::File(_, io) => io.aborted(),
             #[cfg(feature = "hls")]
             Self::Hls(d) => d.aborted(),
         }
@@ -263,7 +273,7 @@ impl Engine {
             Self::Hls(d) => d.demux.take_diagnostics(),
         }
     }
-    fn file(&mut self) -> Result<(&mut AnyDemuxer<Source, Pool>, &mut Io), Status> {
+    fn file(&mut self) -> Result<(&mut AnyDemuxer<Source, Pool>, &mut Input), Status> {
         match self {
             Self::File(d, io) => Ok((d, io)),
             #[cfg(feature = "hls")]
@@ -368,7 +378,7 @@ fn call(h: *mut Handle, f: impl FnOnce(&mut State) -> Call) -> i32 {
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_abi_version() -> u32 {
-    catch_unwind(|| (1 << 16) | 15).unwrap_or(0)
+    catch_unwind(|| (1 << 16) | 16).unwrap_or(0)
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
@@ -386,6 +396,8 @@ extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
             b"hls" | b"hls_start_hint" | b"hls_seek_tolerance" | b"hls_set_seek_tolerance"
         ) && cfg!(feature = "hls"))
             || (matches!(name, b"subtitles" | b"captions") && cfg!(feature = "subtitles"))
+            || (matches!(name, b"http" | b"http2") && cfg!(feature = "http"))
+            || (name == b"http3" && cfg!(feature = "http3"))
             || (name == b"audio" && cfg!(feature = "audio"))
         {
             return 1;
@@ -422,15 +434,16 @@ extern "C" fn huitzil_open(
         if io.read_at.is_none() || io.flags > 1 {
             return Err(Status::Arg);
         }
-        open_file(OpenContext::new(a, c)?, io, out)
+        open_file(OpenContext::new(a, c)?, Input::Host(io), out)
     })
 }
-fn open_file(context: OpenContext, io: Io, out: *mut *mut Handle) -> Call {
+fn open_file(context: OpenContext, io: Input, out: *mut *mut Handle) -> Call {
     let OpenContext {
         config: c,
         pool,
         ref flag,
         ref stats,
+        ..
     } = context;
     if c.format == HLS {
         return Err(Status::Unsupported);
@@ -438,7 +451,7 @@ fn open_file(context: OpenContext, io: Io, out: *mut *mut Handle) -> Call {
     let mut source = Source {
         flag: flag.clone(),
         stats: stats.clone(),
-        io,
+        io: io.clone(),
         prefix: Vec::new(),
         end: 0,
     };
@@ -473,7 +486,7 @@ fn open_file(context: OpenContext, io: Io, out: *mut *mut Handle) -> Call {
         struct_size: size_of::<Format>() as _,
         format,
         track_count: tracks.len() as _,
-        seekable: seekable(format, io),
+        seekable: seekable(format, &io),
         duration_us: i64::MIN,
         ..Default::default()
     };
@@ -701,27 +714,47 @@ extern "C" fn huitzil_destroy(h: *mut Handle) -> i32 {
 }
 
 // CAPI-D07. TS bisection needs the file size.
-fn seekable(format: u32, io: Io) -> u32 {
+fn seekable(format: u32, io: &Input) -> u32 {
     if matches!(FORMATS[format as usize], "srt" | "webvtt" | "ass") {
         return 1;
     }
-    io.flags & u32::from(!matches!(FORMATS[format as usize], "ts" | "sup") || io.size != u64::MAX)
+    u32::from(
+        io.seekable() && (!matches!(FORMATS[format as usize], "ts" | "sup") || io.size().is_some()),
+    )
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_interrupt(h: *mut Handle) -> i32 {
     guard(|| {
         check(h)?;
         // SAFETY: CAPI-D06. The host keeps h live until interrupt returns.
-        // Only this immutable Arc field is borrowed, disjoint from owner state.
+        // The flag and network lock are disjoint from owner state.
         let flag = unsafe { &(*h).flag };
+        #[cfg(feature = "http")]
+        // SAFETY: As above. Only interrupt and clear use this lock. Holding it
+        // across both steps orders each pair as a unit. Otherwise clear could
+        // rearm a new interrupt after the owner had already cleared its flag.
+        if let Some(lock) = unsafe { &(*h).network } {
+            let interrupt = lock.lock().unwrap();
+            flag.store(true, Ordering::Relaxed);
+            interrupt.interrupt();
+            return Ok(Status::Ok);
+        }
         flag.store(true, Ordering::Relaxed);
         Ok(Status::Ok)
     })
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_clear_interrupt(h: *mut Handle) -> i32 {
-    call(h, |h| {
-        h.flag.store(false, Ordering::Relaxed);
+    call(h, |state| {
+        #[cfg(feature = "http")]
+        // SAFETY: call validated h and borrows only state. See interrupt.
+        if let Some(lock) = unsafe { &(*h).network } {
+            let interrupt = lock.lock().unwrap();
+            interrupt.rearm();
+            state.flag.store(false, Ordering::Relaxed);
+            return Ok(Status::Ok);
+        }
+        state.flag.store(false, Ordering::Relaxed);
         Ok(Status::Ok)
     })
 }
@@ -747,7 +780,7 @@ extern "C" fn huitzil_resume(h: *mut Handle, io: *const Io, timeline: u32, start
         let (demux, previous) = h.demux.file()?;
         demux.resume(
             Source {
-                io,
+                io: Input::Host(io),
                 prefix: Vec::new(),
                 end: 0,
                 flag: h.flag.clone(),
@@ -764,8 +797,8 @@ extern "C" fn huitzil_resume(h: *mut Handle, io: *const Io, timeline: u32, start
             h.format.chapter_count = d.chapters().len() as _;
         }
         h.strings.clear();
-        *previous = io;
-        h.format.seekable = seekable(h.format.format, io);
+        *previous = Input::Host(io);
+        h.format.seekable = seekable(h.format.format, previous);
         Ok(Status::Ok)
     })
 }

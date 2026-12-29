@@ -5,10 +5,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* ABI 1.15. Zero initialize descriptors and set struct_size = sizeof(object)
+/* ABI 1.16. Zero initialize descriptors and set struct_size = sizeof(object)
  * including on outputs. Future trailing bytes are ignored. All pointers must
- * be aligned, live, and non-overlapping. Serialize the calls on a handle, except huitzil_interrupt. Callbacks
- * must not throw, reenter (except huitzil_interrupt), or retain borrowed buffers. Keep opaque contexts
+ * be aligned, live, and non-overlapping. Serialize calls except for huitzil_interrupt and the network calls below. Callbacks
+ * must not throw, reenter (except huitzil_interrupt and login as below), or retain borrowed buffers. Keep opaque contexts
  * alive through destroy (or successful I/O replacement), including when moving a handle between threads. */
 typedef struct huitzil_handle huitzil_handle;
 enum { HUITZIL_OK=0, HUITZIL_END=1, HUITZIL_NEEDS_REOPEN=2, HUITZIL_E_ARG=-1, HUITZIL_E_DATA=-2,
@@ -408,10 +408,85 @@ int32_t huitzil_captions_open(const huitzil_track *video, uint32_t channel, cons
 /* Call after the last packet: only then can next_change_us name the last captions. Reset takes it back. */
 int32_t huitzil_subtitles_end(huitzil_subtitles *);
 
+/* ABI 1.16. Check "http", "http2" and "http3". Client and download calls may run
+ * concurrently. Serialize destroy with other host calls on that object. It waits
+ * for callbacks and disables them. Callbacks must not close or destroy anything.
+ * Close cancels all cursors. Destroy alone leaves open films playing.
+ * Strings are NUL-terminated UTF-8. Callback arguments are borrowed for the call. */
+typedef struct huitzil_client huitzil_client;      /* connections, certificates, what is known about servers */
+typedef struct huitzil_http huitzil_http;          /* one address */
+
+typedef struct huitzil_header { const char *name, *value; } huitzil_header;          /* never grows */
+typedef struct huitzil_bytes { const uint8_t *data; uint64_t size; } huitzil_bytes;  /* never grows */
+
+enum { HUITZIL_NO_HTTP2=1, HUITZIL_NO_HTTP3=2 };   /* flags of a client */
+typedef struct huitzil_client_config {             /* NULL or zero: defaults */
+    uint32_t struct_size, flags;
+    const huitzil_bytes *roots;                    /* DER certificates instead of Mozilla's list */
+    uint64_t root_count;
+    void *opaque;
+    /* Optional. Asked on a thread of the library when the list rejects a server, for example for a
+     * certificate that the user installed. Check the name and the whole chain. Nonzero accepts. */
+    int32_t (*accept_certificate)(void *opaque, const char *host, const huitzil_bytes *chain, uint64_t count);
+    uint32_t connect_timeout_ms, stall_timeout_ms; /* 0: 10 and 20 seconds */
+    uint64_t reserved[4];
+} huitzil_client_config;
+
+enum { HUITZIL_HTTP_RESUMES=1 };                   /* playback goes on somewhere in the middle */
+typedef struct huitzil_http_request {
+    uint32_t struct_size, flags;
+    const char *url;                               /* all strings are copied */
+    const huitzil_header *headers;                 /* for the server of the address only, not after a redirect elsewhere */
+    uint64_t header_count;
+    const char *proxy;
+    uint32_t format;                               /* what the app expects, or AUTO. Decides only what is loaded first */
+    uint32_t login_timeout_ms;                     /* how long a request waits for new headers, 0: 15 seconds */
+    uint32_t open_retry_ms, retry_ms;              /* how long a lost connection is tried again, 0: 15 seconds
+                                                    * before the file is open and 120 seconds afterwards */
+    uint64_t buffer_bytes;                         /* read-ahead, 0: 16 MiB */
+    void *opaque;
+    /* Optional. The server refused the login (401). Runs on a thread of the library: note it, return at
+     * once and call huitzil_http_set_headers later, or call it here if the headers are ready. */
+    void (*login)(void *opaque, huitzil_http *);
+    uint64_t reserved[4];
+} huitzil_http_request;
+
+enum { HUITZIL_HTTP_CONNECTING, HUITZIL_HTTP_READY, HUITZIL_HTTP_FAILED, HUITZIL_HTTP_CLOSED };
+enum { HUITZIL_HTTP_NO_ERROR, HUITZIL_HTTP_STATUS, HUITZIL_HTTP_TLS, HUITZIL_HTTP_UNREACHABLE,
+       HUITZIL_HTTP_CHANGED, HUITZIL_HTTP_NO_LENGTH, HUITZIL_HTTP_BAD_ANSWER, HUITZIL_HTTP_BAD_REQUEST };
+typedef struct huitzil_http_info {
+    uint32_t struct_size, state;
+    uint32_t error, http_status;                   /* why, and the server's number, such as 404 */
+    uint64_t size;                                 /* UINT64_MAX until it is known */
+    uint64_t bytes_received, buffered_bytes, requests, reconnects, retries;
+    uint64_t waits, wait_us, longest_wait_us, download_us;
+    uint64_t reserved[6];
+} huitzil_http_info;
+
+int32_t huitzil_client_open(const huitzil_client_config *, huitzil_client **);
+int32_t huitzil_client_network_changed(huitzil_client *);   /* Wi-Fi to cable, or back from standby */
+int32_t huitzil_client_destroy(huitzil_client *);
+
+int32_t huitzil_http_start(huitzil_client *, const huitzil_http_request *, huitzil_http **);
+/* Waits until the file is open: HUITZIL_OK, HUITZIL_E_NOT_READY after timeout_ms, or why it failed. Not needed before huitzil_open_http. */
+int32_t huitzil_http_wait(huitzil_http *, uint32_t timeout_ms);
+int32_t huitzil_http_set_headers(huitzil_http *, const huitzil_header *, uint64_t count);
+int32_t huitzil_http_set_buffer(huitzil_http *, uint64_t bytes);
+int32_t huitzil_http_get_info(huitzil_http *, huitzil_http_info *);      /* never waits */
+int32_t huitzil_http_close(huitzil_http *);
+int32_t huitzil_http_destroy(huitzil_http *);
+
+int32_t huitzil_open_http(huitzil_http *, const huitzil_allocator *, const huitzil_config *, huitzil_handle **);
+
+/* For an app with its own demuxer. These have the form of the callbacks in huitzil_io, with the download as opaque. */
+int64_t huitzil_http_read_at(void *, uint64_t offset, uint8_t *, uint64_t len);
+int32_t huitzil_http_resident(void *, uint64_t offset, uint64_t len);
+void huitzil_http_hint(void *, const huitzil_hint *);
+
 /* Major in high 16 bits. Capabilities are NUL-terminated format names
  * (mkv, mp4, ts, flac, ogg, wav, avi, rawaudio, srt, webvtt, ass, sup, hls) or
  * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance",
- * "hls_set_seek_tolerance", "audio", "subtitles", "captions" or "earlier_subtitles". */
+ * "hls_set_seek_tolerance", "audio", "subtitles", "captions", "http", "http2", "http3" or "earlier_subtitles". */
 uint32_t huitzil_abi_version(void);
 int32_t huitzil_has_capability(const char *name);
 /* kind 0 = header, 1 = packet. needed includes each NUL. Short buffers are unchanged. */

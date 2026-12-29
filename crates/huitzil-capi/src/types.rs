@@ -459,3 +459,66 @@ pub struct HlsInfo {
     pub target_duration_us: u64,
     pub reserved: [u64; 3],
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Header {
+    pub name: *const c_char,
+    pub value: *const c_char,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Bytes {
+    pub data: *const u8,
+    pub size: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ClientConfig {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub roots: *const Bytes,
+    pub root_count: u64,
+    pub opaque: Ptr,
+    pub accept_certificate: Option<extern "C" fn(Ptr, *const c_char, *const Bytes, u64) -> i32>,
+    pub connect_timeout_ms: u32,
+    pub stall_timeout_ms: u32,
+    pub reserved: [u64; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HttpRequest {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub url: *const c_char,
+    pub headers: *const Header,
+    pub header_count: u64,
+    pub proxy: *const c_char,
+    pub format: u32,
+    pub login_timeout_ms: u32,
+    pub open_retry_ms: u32,
+    pub retry_ms: u32,
+    pub buffer_bytes: u64,
+    pub opaque: Ptr,
+    pub login: Option<extern "C" fn(Ptr, *mut http::Http)>,
+    pub reserved: [u64; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HttpInfo {
+    pub struct_size: u32,
+    pub state: u32,
+    pub error: u32,
+    pub http_status: u32,
+    pub size: u64,
+    pub bytes_received: u64,
+    pub buffered_bytes: u64,
+    pub requests: u64,
+    pub reconnects: u64,
+    pub retries: u64,
+    pub waits: u64,
+    pub wait_us: u64,
+    pub longest_wait_us: u64,
+    pub download_us: u64,
+    pub reserved: [u64; 6],
+}
