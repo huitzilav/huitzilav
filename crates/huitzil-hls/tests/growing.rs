@@ -26,12 +26,13 @@ struct State {
     next: Option<Result<Vec<u8>, IoError>>,
     opens: Vec<u64>,
     reloads: usize,
+    redirected: Vec<String>,
     truncate: Option<(u64, usize)>,
     failure: Option<IoError>,
     change_pps_from: Option<u64>,
 }
 #[derive(Clone, Default)]
-struct Fetch(Rc<RefCell<State>>);
+struct Fetch(Rc<RefCell<State>>, Option<&'static str>);
 impl SegmentFetcher for Fetch {
     type Source = Bytes;
     fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Bytes, IoError> {
@@ -61,7 +62,14 @@ impl SegmentFetcher for Fetch {
             init[pos + 7] ^= 1;
             return Ok(Bytes(init));
         }
+        if let Some(name) = req.uri.strip_prefix("https://new.example/") {
+            self.0.borrow_mut().redirected.push(name.to_owned());
+            return Ok(Bytes(fs::read(format!("tests/fixtures/fmp4_vod/{name}"))?));
+        }
         Ok(Bytes(fs::read(req.uri)?))
+    }
+    fn reload_uri(&self) -> Option<&str> {
+        self.1
     }
     fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
         let mut state = self.0.borrow_mut();
@@ -78,7 +86,7 @@ fn fixture(name: &str) -> huitzil_hls::MediaPlaylist {
     pl
 }
 
-fn compare_after_growth(name: &str, target: i64) {
+fn compare_after_growth(name: &str, target: i64, redirect: bool) {
     let mut pl = fixture(name);
     let complete = fs::read(&pl.uri).unwrap();
     let mut reference = HlsDemuxer::open(
@@ -90,7 +98,10 @@ fn compare_after_growth(name: &str, target: i64) {
     .unwrap();
     pl.end_list = false;
     pl.segments.truncate(2);
-    let fetch = Fetch::default();
+    let mut fetch = Fetch::default();
+    if redirect {
+        fetch.1 = Some("https://new.example/list");
+    }
     let mut event = HlsDemuxer::open(fetch.clone(), HeapAllocator, Limits::default(), pl).unwrap();
     assert_eq!(event.seek(target).unwrap(), reference.seek(target).unwrap());
     assert_eq!(fetch.0.borrow().reloads, 1);
@@ -112,15 +123,18 @@ fn compare_after_growth(name: &str, target: i64) {
         assert!(Some(p) == event.read_packet().unwrap());
     }
     assert!(event.read_packet().unwrap().is_none());
+    if redirect {
+        assert_eq!(fetch.0.borrow().redirected, ["seg2.m4s"]);
+    }
 }
 
 #[test]
 fn growing_ts_keeps_open_pes() {
-    compare_after_growth("ts_vod", 1_423_222 + 3_990_000)
+    compare_after_growth("ts_vod", 1_423_222 + 3_990_000, false)
 }
 #[test]
 fn growing_fmp4_keeps_scan_packets() {
-    compare_after_growth("fmp4_vod", 23_242 + 3_990_000)
+    compare_after_growth("fmp4_vod", 23_242 + 3_990_000, false)
 }
 
 fn growing_pair() -> (Fetch, HlsDemuxer<Fetch, HeapAllocator>) {
@@ -577,4 +591,9 @@ fn in_band_parameter_sets_are_not_announced() {
             assert!(p.side_data.is_empty());
         }
     }
+}
+
+#[test]
+fn redirected_reload_keeps_packets_across_map_change() {
+    compare_after_growth("fmp4_vod", 23_242 + 3_990_000, true)
 }

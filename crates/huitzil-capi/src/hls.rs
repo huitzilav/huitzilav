@@ -206,6 +206,7 @@ impl HlsRequest {
 pub(super) struct Fetcher {
     host: Rc<Host>,
     playlist_uri: String,
+    reload_uri: Option<String>,
     limits: Limits,
 }
 impl SegmentFetcher for Fetcher {
@@ -233,7 +234,13 @@ impl SegmentFetcher for Fetcher {
         Ok(self
             .host
             .playlist(&self.playlist_uri, true, &self.limits)?
-            .map(|p| p.bytes))
+            .map(|p| {
+                self.reload_uri = p.effective_uri;
+                p.bytes
+            }))
+    }
+    fn reload_uri(&self) -> Option<&str> {
+        self.reload_uri.as_deref()
     }
 }
 
@@ -290,6 +297,7 @@ pub(super) extern "C" fn huitzil_open_hls(
         let fetcher = Fetcher {
             host: host.clone(),
             playlist_uri: loaded.playlist.uri.clone(),
+            reload_uri: None,
             limits,
         };
         let mut options = huitzil_hls::OpenOptions::default();

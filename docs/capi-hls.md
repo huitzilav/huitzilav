@@ -66,7 +66,7 @@ int32_t huitzil_hls_set_seek_tolerance(huitzil_handle *, uint64_t tolerance_us);
   - It should return once the request is **sent**, without waiting for the response. A failure may then show up in the first `read_at`.
     This lets the init segment and the first media segment load at the same time. Waiting costs one round trip per fMP4 open.
   - Playlists are the exception: when a redirect is followed, `open` waits for the final address and reports it in `uri`, because
-    segment addresses are relative to it.
+    segment addresses are relative to it. This also applies to reloads. Earlier versions ignored the reported address on reload.
   - A byte range is part of the request. Stream offset 0 is the first byte of the range.
 - **`read_at`** follows the `huitzil_io` contract: short reads are fine, 0 is the end, negative is an error. Without `HUITZIL_IO_SEEKABLE` the
   offsets only go forward, without gaps.

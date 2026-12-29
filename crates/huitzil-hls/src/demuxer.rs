@@ -188,13 +188,13 @@ impl<F: SegmentFetcher> SharedChain<F> {
 
         let parsed = parse_with_options(
             &bytes,
-            &self.playlist.uri,
+            self.fetcher.reload_uri().unwrap_or(&self.playlist.uri),
             self.imports.as_ref(),
             &self.limits,
         )
         .map_err(|e| IoError::Other(e.to_string()))?;
 
-        let Playlist::Media(new_pl) = parsed.playlist else {
+        let Playlist::Media(mut new_pl) = parsed.playlist else {
             return Err(IoError::Other(
                 "reloaded playlist is not a media playlist".to_string(),
             ));
@@ -210,6 +210,22 @@ impl<F: SegmentFetcher> SharedChain<F> {
         }
 
         let had_len = self.playlist.segments.len();
+        // HLS-D35: the same map may resolve to a different address after a
+        // redirect. Rebase the existing run by position so it does not split
+        // at the first appended segment. A new MAP tag still starts a run.
+        if self.playlist.uri != new_pl.uri {
+            let index = self.seg_idx.min(had_len.saturating_sub(1));
+            if let Some(old) = self.playlist.segments.get(index)
+                && same_map(&self.run_map, &old.map)
+            {
+                self.run_map = new_pl.segments[index].map.clone();
+            }
+            for (old, new) in self.playlist.segments.iter_mut().zip(&mut new_pl.segments) {
+                old.uri = std::mem::take(&mut new.uri);
+                old.map = new.map.take();
+            }
+            self.playlist.uri = new_pl.uri;
+        }
         self.playlist.target_duration = new_pl.target_duration;
         if new_pl.segments.len() > had_len {
             let added = new_pl.segments.len() - had_len;

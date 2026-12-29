@@ -54,6 +54,11 @@ pub trait SegmentFetcher {
         Ok(None)
     }
 
+    /// Effective base URI of the last reload, if it followed a redirect (HLS-D35).
+    fn reload_uri(&self) -> Option<&str> {
+        None
+    }
+
     /// Advisory notification of the next media segment the adapter will open (`HLS-D09`).
     ///
     /// May precede the first media open of a run. Replace any older hint,

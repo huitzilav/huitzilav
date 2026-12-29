@@ -100,3 +100,9 @@ Keep the first run’s tracks. For each track, compare nonempty run extradata wi
 After seek and overlap filtering, attach changed bytes as NewExtradata with zero id and mapping type, including on a return seek.
 Switching between Annex B and length-prefixed video fails HLS-D12.
 Video in TS announces nothing: its headers are in band, and real encoders change them between keyframes within a run.
+
+## HLS-D35 — Redirects on reload
+
+Resolve relative references in a reload against the effective URI reported by the fetcher.
+Keep the old prefix by position even when the base changes. A map change within the appended
+part follows the usual run boundary rules. See `redirected_reload_keeps_packets_across_map_change`.
