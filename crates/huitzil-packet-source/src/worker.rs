@@ -231,6 +231,8 @@ impl Playback<'_> {
     // reports a restart only once, so publish that result before reading again.
     fn refresh(&mut self) -> Result<(), i32> {
         let start = Instant::now();
+        // The next one is due an interval later, even if this one sends no request.
+        self.b.last_list.set(start);
         let result = self.engine.refresh();
         self.b.error.set(0);
         let i = snapshot(self.s, &self.engine)?;
