@@ -212,3 +212,10 @@ See sound_complete, sound_seek, sound_lengths, sound_breaks and sound_replaces_e
 
 Keep the other list’s held packet across errors. Keep the old picture cursor until a seek lands. On success discard both held packets.
 Retry a failed sound seek from the new picture landing and omit earlier sound. See sound_request_retries and sound_seek_errors.
+
+## HLS-D44 — Two growing lists
+
+Use the intersection of the two windows and clamp the picture’s live point to it. Either list can roll. Both must end.
+Refresh both lists. While one waits, hold the other at one target duration beyond the waiting list’s end.
+An unavailable sound seek waits on subsequent reads. Either list can put the handle behind the window.
+See sound_growth, sound_rolling, sound_late_seek and sound_reload_errors.

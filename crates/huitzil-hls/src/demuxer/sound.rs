@@ -3,6 +3,12 @@
 use super::*;
 use crate::{MediaRendition, SoundPlaylist};
 
+pub(super) enum Mode {
+    Single,
+    Picture,
+    Audio(usize),
+}
+
 pub(super) struct Sound<F: SegmentFetcher, A: Allocator> {
     pub(super) reader: HlsDemuxer<F, A>,
     pub(super) tracks: Vec<Track>,
@@ -20,7 +26,22 @@ struct Head {
     done: bool,
 }
 
+fn waiting(result: Result<(), Error>) -> Result<bool, Error> {
+    match result {
+        Err(Error::NotReady) => Ok(true),
+        Ok(()) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 impl Head {
+    fn can_advance<F: SegmentFetcher, A: Allocator>(&self, other: &HlsDemuxer<F, A>) -> bool {
+        self.packet.is_some()
+            && self.time.is_none_or(|t| {
+                let lead = i64::try_from(other.target_duration_us()).unwrap_or(i64::MAX);
+                t <= other.window().newest_us.saturating_add(lead)
+            })
+    }
     fn hold<F: SegmentFetcher, A: Allocator>(&mut self, d: &HlsDemuxer<F, A>, packet: Packet) {
         self.time = packet
             .dts
@@ -58,7 +79,14 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         sound: SoundPlaylist,
     ) -> Result<Self, Error> {
         let imports = options.imports.clone();
-        let mut main = Self::open_with(fetcher, allocator, limits, playlist, options)?;
+        let mut main = Self::open_list(
+            fetcher,
+            SharedAllocator(Rc::new(RefCell::new(allocator))),
+            limits,
+            playlist,
+            options,
+            Mode::Picture,
+        )?;
         let (seq, rolling) = {
             let chain = main.shared.borrow();
             (
@@ -87,7 +115,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             limits,
             sound.playlist,
             options,
-            Some(idx),
+            Mode::Audio(idx),
         )?;
         reader.clock = Some(clock.follower());
         main.clock = Some(clock);
@@ -121,6 +149,60 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         Ok(main)
     }
 
+    fn prune(&self, audio: &Self) {
+        let oldest = |d: &Self| {
+            let st = d.shared.borrow();
+            let list = &st.playlist;
+            list.get(list.end() - list.retained())
+                .map_or(u64::MAX, |s| s.discontinuity_sequence)
+        };
+        self.clock
+            .as_ref()
+            .unwrap()
+            .forget(oldest(self).min(oldest(audio)));
+    }
+
+    // A duration estimate can fall on the wrong side of a break. Never probe
+    // a later epoch just because the sound segments are cut differently.
+    pub(super) fn sound_index(&self, idx: usize) -> Result<usize, Error> {
+        let Some(c) = self.clock.as_ref().filter(|c| c.follower) else {
+            return Ok(idx);
+        };
+        let seq = c.sequence();
+        let st = self.shared.borrow();
+        let list = &st.playlist;
+        let Some(segment) = list.get(idx) else {
+            return Err(Error::BehindWindow);
+        };
+        if segment.discontinuity_sequence == seq {
+            return Ok(idx);
+        }
+        let matches = |&i: &usize| {
+            list.get(i)
+                .is_some_and(|s| !s.gap && s.discontinuity_sequence == seq)
+        };
+        if segment.discontinuity_sequence < seq {
+            (idx..list.end())
+                .find(matches)
+                .ok_or(Error::NotReady)
+                .or_else(|e| if list.end_list { Ok(idx) } else { Err(e) })
+        } else {
+            Ok((list.first()..idx).rev().find(matches).unwrap_or(idx))
+        }
+    }
+
+    pub(super) fn can_step_back(&self, idx: usize) -> bool {
+        self.clock.as_ref().is_none_or(|c| {
+            !c.follower
+                || self
+                    .shared
+                    .borrow()
+                    .playlist
+                    .get(idx)
+                    .is_some_and(|s| s.discontinuity_sequence == c.sequence())
+        })
+    }
+
     fn align_initial(&mut self, idx: usize, landing: i64) {
         let raw = self.base_offset_us;
         self.settle_offset(idx, raw, 0, landing);
@@ -139,6 +221,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             return self.read_next_packet();
         };
         let result = sound.read(self);
+        self.prune(&sound.reader);
         self.sound = Some(sound);
         result
     }
@@ -157,6 +240,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             }
             Ok(out)
         });
+        self.prune(&sound.reader);
         self.sound = Some(sound);
         result
     }
@@ -251,10 +335,14 @@ impl<F: SegmentFetcher, A: Allocator> Sound<F, A> {
     }
 
     fn read(&mut self, main: &mut HlsDemuxer<F, A>) -> Result<Option<Packet>, Error> {
-        self.picture(main)?;
-        match self.audio() {
-            Err(Error::NotReady) if self.reader.clock.as_ref().unwrap().waiting => {}
-            result => result?,
+        let picture_wait = waiting(self.picture(main))?;
+        let audio_wait = waiting(self.audio())?;
+        let clock_wait = self.reader.clock.as_ref().unwrap().waiting && self.pending.is_none();
+        if picture_wait && !self.audio.can_advance(main)
+            || audio_wait && !clock_wait && !self.picture.can_advance(&self.reader)
+            || clock_wait && picture_wait
+        {
+            return Err(Error::NotReady);
         }
         if self.picture.packet.is_some()
             && (self.audio.packet.is_none() || self.picture.time <= self.audio.time)

@@ -45,6 +45,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     #[must_use]
     pub fn is_ended(&self) -> bool {
         self.shared.borrow().playlist.end_list
+            && self.sound.as_ref().is_none_or(|s| s.reader.is_ended())
     }
 
     /// Latest EXT-X-TARGETDURATION in microseconds, or zero if absent.
@@ -116,14 +117,23 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         let newest_us = p
             .estimate(p.end(), self.base_offset_us, false)
             .max(oldest_us);
-        Window {
+        let mut w = Window {
             oldest_us,
             dropped: p.first(),
             newest_us,
             live_us: p.live_point(oldest_us, newest_us),
             rolling: p.rolling(),
             ended: p.end_list,
+        };
+        if let Some(sound) = &self.sound {
+            let a = sound.reader.window();
+            w.oldest_us = w.oldest_us.max(a.oldest_us);
+            w.newest_us = w.newest_us.min(a.newest_us).max(w.oldest_us);
+            w.live_us = w.live_us.clamp(w.oldest_us, w.newest_us);
+            w.rolling |= a.rolling;
+            w.ended &= a.ended;
         }
+        w
     }
 
     /// Ask for one reload, preserving playback. False means too early, unchanged or already ended.
@@ -131,6 +141,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         let changed = self.shared.borrow_mut().refresh()?;
         if changed && self.shared.borrow().playlist.first() > 0 {
             self.hinted_landing = None;
+        }
+        if let Some(sound) = &mut self.sound {
+            return Ok(sound.reader.refresh()? || changed);
         }
         Ok(changed)
     }

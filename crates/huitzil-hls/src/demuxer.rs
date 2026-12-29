@@ -91,6 +91,7 @@ impl<A: Allocator> Allocator for SharedAllocator<A> {
 struct SharedChain<F: SegmentFetcher> {
     #[cfg(test)]
     legacy_seek: bool,
+    paired: bool,
     fetcher: F,
     playlist: Listed,
     run: usize,
@@ -609,7 +610,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             limits,
             playlist,
             options,
-            None,
+            sound::Mode::Single,
         )
     }
 
@@ -619,7 +620,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         limits: Limits,
         playlist: MediaPlaylist,
         options: OpenOptions,
-        direct: Option<usize>,
+        mode: sound::Mode,
     ) -> Result<Self, Error> {
         let imports = options.imports;
         let seek_tolerance_us = i64::try_from(options.seek_tolerance_us).unwrap_or(i64::MAX);
@@ -646,6 +647,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         let shared = Rc::new(RefCell::new(SharedChain {
             #[cfg(test)]
             legacy_seek: false,
+            paired: !matches!(mode, sound::Mode::Single),
             fetcher,
             playlist,
             imports,
@@ -674,7 +676,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         }));
 
         let first_idx = find_next_non_gap(&shared, 0)?;
-        if let Some(idx) = direct {
+        if let sound::Mode::Audio(idx) = mode {
             let mut d = Self::discover(shared, shared_alloc, limits, idx, false, 0)?;
             d.finish_landing(true);
             return Ok(d);
@@ -1003,7 +1005,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         }
 
         // 1. Pick segment whose playlist time range contains target_us.
-        let seg_idx = self.segment_index_for_time(target_us);
+        let seg_idx = self.sound_index(self.segment_index_for_time(target_us))?;
         let landing = self.scan_for_landing(seg_idx, target_us, false)?;
         Ok(SeekOutcome::Done {
             landed_us: landing.landed_us,
@@ -1157,6 +1159,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                 && seg_idx > 0
                 && step_backs < self.limits.max_hls_seek_step_backs
                 && let Some(prev_idx) = self.prev_non_gap(seg_idx)
+                && self.can_step_back(prev_idx)
             {
                 seg_idx = prev_idx;
                 step_backs += 1;
@@ -1663,6 +1666,7 @@ fn open_run<F: SegmentFetcher, A: Allocator>(
         RunFormat::Ts => {
             // HLS-D21: a short last segment may run out during the TS open probe.
             let growing_seek = shared.borrow().playlist.rolling()
+                || shared.borrow().paired && !shared.borrow().playlist.end_list
                 || for_seek
                     && (!shared.borrow().playlist.end_list
                         || shared.borrow().hint_phase != start::Phase::Off);
