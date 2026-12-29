@@ -112,6 +112,29 @@ Resumes at one hour, before the guess and with all of this, medians of five in m
 | | 26 ms, 100 Mbit/s | 298 / 391 | 281 / 367 | 302 / 386 | 293 / 378 |
 | | 60 ms, 25 Mbit/s | 850 / 1236 | 899 / 1299 | 812 / 1175 | 759 / 1138 |
 
+### Short indexes
+
+Up to 1 MiB an index is read whole, above that in parts. Going from part to part takes about three more round trips after the first answer, because one part says where the next one is.
+On a connection that is already fast, the rest of an index of 2 or 3 MB comes in less time than that. An app that has just played another film, or shown the page of this one, has such a
+connection. So the demuxer also announces the rest as a whole if it is at most 4 MiB (MP4-D52), and the reader asks for it at once if the line brings it in three round trips (HTTP-D99).
+The parts still go out on their own, so nothing waits for the large answer.
+
+Resumes at about one hour in a film of two hours with a 2.8 MB index in front, HTTP/1.1, a server that keeps its speed after a pause. Measured on 2026-12-28, medians of six to eight, time
+to the first picture in ms:
+
+| Line | Connection used 1.5 s before | | New connection | |
+|---|---|---|---|---|
+| | before | after | before | after |
+| 90 ms, 200 Mbit/s | 554 | 379 | 829 | 804 |
+| 130 ms, 100 Mbit/s | 681 | 601 | 1115 | 1087 |
+| 26 ms, 100 Mbit/s | 249 | 262 | 265 | 271 |
+| 60 ms, 25 Mbit/s | 728 | 745 | 860 | 823 |
+
+- The first two lines gained 50 to 175 ms in every round at other places, and 45 and 60 ms from the start of the film. The other differences are smaller than the spread.
+- Always reading up to 5 MB whole would have been wrong: 164 ms slower on the near line and 300 to 370 ms slower on new connections.
+- With a 4 MB index it gains 109 ms at 130 ms and 300 Mbit/s and nothing at 90 ms and 200 Mbit/s. A trial with 9 MB gained nothing on the faster of the two, hence the limit. Over HTTP/2 a trial made no difference.
+- **Open the demuxer as soon as the reader is open, with the start time.** When it opened 250 ms later, the picture came 180 ms later on the first line and 110 ms later on the second.
+
 **C interface (ABI 1.12).** Hosts can handle kind 5 for `Keep`, kind 6 for `Landing` and the optional `resident` callback in `huitzil_io`. Ignore unknown kinds.
 
 ## Marks

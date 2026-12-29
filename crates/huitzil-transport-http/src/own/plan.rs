@@ -606,21 +606,9 @@ impl State {
         }
         if let Some((start, end, _)) = page {
             let bytes = self.lines.iter().map(|l| l.flying);
-            let line = (0..self.usable_lines())
-                .filter(|&k| {
-                    let l = &self.lines[k];
-                    // The server kept the first connection, so it will keep the new one as well.
-                    (l.online || l.asks && self.lines[0].online)
-                        && l.asked.len() < 16
-                        && (!self.solo || l.asked.is_empty())
-                        && self.stretch((start, end), k, bytes.clone(), now).is_some()
-                })
-                .min_by(|&a, &b| {
-                    let cost = |k| self.before(k, self.weight((start, end)), now);
-                    cost(a)
-                        .total_cmp(&cost(b))
-                        .then(self.lines[a].flying.cmp(&self.lines[b].flying))
-                })?;
+            let line = self.line_for_index(self.weight((start, end)), now, |k| {
+                self.stretch((start, end), k, bytes.clone(), now).is_some()
+            })?;
             let end = self.stretch((start, end), line, bytes, now)?;
             if let Some(t) = self.joins(line, now) {
                 self.wake = Some(self.wake.map_or(t, |w| w.min(t)));
@@ -630,6 +618,9 @@ impl State {
                 index: Some(Index::Page),
                 ..Ask::new(line, start, end)
             });
+        }
+        if let Some(ask) = self.rest_of_index(now) {
+            return Some(ask);
         }
         if self.searching(now) {
             return None;
@@ -656,6 +647,29 @@ impl State {
             return None;
         }
         self.read_ahead(line, self.flying(), self.coming(), now)
+    }
+    /// The connection that brings `n` bytes of an index first, of those that `may`.
+    pub(super) fn line_for_index(
+        &self,
+        n: u64,
+        now: Instant,
+        may: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        (0..self.usable_lines())
+            .filter(|&k| {
+                let l = &self.lines[k];
+                // The server kept the first connection, so it will keep the new one as well.
+                (l.online || l.asks && self.lines[0].online)
+                    && l.asked.len() < 16
+                    && (!self.solo || l.asked.is_empty())
+                    && may(k)
+            })
+            .min_by(|&a, &b| {
+                let cost = |k| self.before(k, n, now);
+                cost(a)
+                    .total_cmp(&cost(b))
+                    .then(self.lines[a].flying.cmp(&self.lines[b].flying))
+            })
     }
     /// A page behind a long answer that is still gaining speed comes several round trips later, but
     /// a connection with nothing except a question is about to be ready. Until when to wait for it.

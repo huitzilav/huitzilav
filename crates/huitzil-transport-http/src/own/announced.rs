@@ -12,12 +12,17 @@ const TURN: Duration = Duration::from_millis(10);
 /// The same for a reader that has just opened the file. This is a quarter of a round trip where that
 /// is longer. The first answer is still coming then, so nothing is lost, but not more than this.
 const FIRST_TURN: Duration = Duration::from_millis(50);
+/// Going through an index part by part takes about so many more round trips after the first answer.
+/// What comes in that time may as well come whole.
+const TRIPS: u64 = 3;
 #[derive(Default)]
 pub(super) struct Piece {
     start: u64,
     pub(super) end: u64,
     data: Vec<u8>,
     soon: bool,
+    /// It goes on from the first answer, so it is the rest of an index that a reader is at.
+    rest: bool,
     /// It did not come the first time.
     failed: bool,
     flight: Option<(u64, u64)>,
@@ -228,11 +233,12 @@ impl Announced {
         let mut rest = None;
         for p in &mut *pieces {
             if p.open() && (a.start..a.end).contains(&p.ready()) {
-                if a.index == Some(Index::Page) && p.end > a.end {
+                if (a.index == Some(Index::Page) || p.rest) && p.end > a.end {
                     rest = Some(Piece {
                         start: a.end,
                         end: p.end,
                         soon: p.soon,
+                        rest: p.rest,
                         used: p.used,
                         ..Default::default()
                     });
@@ -351,13 +357,21 @@ impl State {
                         (!self.has_cell(offset)).then_some((offset, len.min(self.size - offset)));
                 }
             }
-            Keep { offset, len } => self.announced.add(
-                offset,
-                offset.saturating_add(len).min(self.size),
-                true,
-                false,
-                vec![],
-            ),
+            Keep { offset, len } => {
+                let end = offset.saturating_add(len).min(self.size);
+                // HTTP-D99. What the first answer brings is left out.
+                let rest = self.cells.contains_key(&(offset / CELL));
+                let covered = if rest {
+                    self.covered(offset, end)
+                } else {
+                    vec![]
+                };
+                let before = self.announced.kept.len();
+                self.announced.add(offset, end, true, false, covered);
+                for p in &mut self.announced.kept[before..] {
+                    p.rest = rest;
+                }
+            }
             WillRead {
                 offset,
                 len,
@@ -395,15 +409,21 @@ impl State {
                     .iter()
                     .map(|p| (p.start, p.ready()))
                     .collect();
-                for k in offset / CELL..end.div_ceil(CELL) {
-                    if let Some(c) = self.cells.get(&k) {
-                        covered.push((k * CELL + c.from, (k * CELL).saturating_add(CELL)));
-                    }
-                }
+                covered.extend(self.covered(offset, end));
                 self.announced.add(offset, end, false, soon, covered);
             }
             Sequential | IndexAt { .. } => {}
         }
+    }
+
+    /// The parts between `offset` and `end` that are here or coming with the film.
+    fn covered(&self, offset: u64, end: u64) -> Vec<(u64, u64)> {
+        (offset / CELL..end.div_ceil(CELL))
+            .filter_map(|k| {
+                let c = self.cells.get(&k)?;
+                Some((k * CELL + c.from, (k * CELL).saturating_add(CELL)))
+            })
+            .collect()
     }
 
     pub(super) fn resident(&self, mut at: u64, len: u64) -> bool {
@@ -511,6 +531,25 @@ impl State {
     pub(super) fn promised(&self, at: u64) -> u64 {
         let here = self.announced.lands.as_ref().filter(|l| l.contains(&at));
         here.map_or(0, |l| l.end - at)
+    }
+
+    /// HTTP-D99. While a reader goes through a short index part by part, the rest of it comes as well.
+    pub(super) fn rest_of_index(&self, now: Instant) -> Option<Ask> {
+        let rest = || self.announced.kept.iter().filter(|p| p.rest && p.open());
+        let missing: u64 = rest().map(|p| p.end - p.ready()).sum();
+        if missing > TRIPS * self.speed.all.peak()
+            || !self.announced.busy(now).0
+            || self.announced.retry.is_some_and(|t| t > now)
+        {
+            return None;
+        }
+        let p = rest().find(|p| p.flight.is_none())?;
+        let (start, end) = (p.ready(), p.end.min(p.ready() + REQUEST));
+        let line = self.line_for_index(end - start, now, |_| true)?;
+        Some(Ask {
+            index: Some(Index::Keep),
+            ..Ask::new(line, start, end)
+        })
     }
 
     pub(super) fn background(&mut self, line: usize, now: Instant) -> Option<Ask> {

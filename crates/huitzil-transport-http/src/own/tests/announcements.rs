@@ -506,3 +506,74 @@ fn reading_a_cold_kept_range_needs_no_film_stock() {
     assert_eq!(ask.index, Some(Index::Page));
     assert_eq!(p.lock().runs[0].pos, 0);
 }
+
+/// HTTP-D99. The first MiB of an index of 3 MiB is coming, and its first part has said where the next ones are.
+fn short_index(per_round_trip: u64, t: Instant) -> State {
+    let mut s = ready(t);
+    s.queue(0, Asked::new(0, 1 << 20));
+    s.reserve(0, 1 << 20);
+    s.speed.arrived(0, per_round_trip, t);
+    s.hint(Keep {
+        offset: CELL,
+        len: (3 << 20) - CELL,
+    });
+    s
+}
+
+#[test]
+fn the_rest_of_a_short_index_comes_beside_its_parts() {
+    let t = Instant::now();
+    let mut s = short_index(1 << 20, t);
+    s.hint(page(2 << 20, 16384));
+    let mut asked = vec![];
+    while let Some(a) = s.next(t) {
+        asked.push((a.start, a.end, a.index));
+        s.queue(a.line, a.request());
+        s.announced.check();
+    }
+    // The part first, because nothing else says where the reader goes on. What is coming already is left out.
+    let part = (2 << 20, (2 << 20) + 16384, Some(Index::Page));
+    let rest = |n: u64| (n << 20, (n + 1) << 20, Some(Index::Keep));
+    assert_eq!(asked, [part, rest(1), rest(2)]);
+}
+
+#[test]
+fn the_rest_of_an_index_waits_for_the_film() {
+    let t = Instant::now();
+    let answers = |s: &mut State| s.next(t).map(|a| a.index);
+    // More than comes while the reader goes from part to part.
+    let mut s = short_index(CELL, t);
+    s.hint(page(2 << 20, 16384));
+    let a = s.next(t).unwrap();
+    s.queue(a.line, a.request());
+    assert_eq!(answers(&mut s), None);
+    // Nobody is going through the index.
+    let mut s = short_index(1 << 20, t);
+    assert_ne!(answers(&mut s), Some(Some(Index::Keep)));
+    // It has nothing to do with what the reader is at.
+    let mut s = ready(t);
+    s.speed.arrived(0, 1 << 20, t);
+    s.hint(Keep {
+        offset: 40 << 20,
+        len: CELL,
+    });
+    s.hint(page(2 << 20, 16384));
+    let a = s.next(t).unwrap();
+    s.queue(a.line, a.request());
+    assert_eq!(answers(&mut s), None);
+}
+
+#[test]
+fn a_failed_rest_of_an_index_is_not_asked_for_at_once_again() {
+    let t = Instant::now();
+    let mut s = short_index(1 << 20, t);
+    s.hint(page(2 << 20, 16384));
+    let part = s.next(t).unwrap();
+    s.queue(part.line, part.request());
+    let rest = s.next(t).unwrap();
+    assert_eq!(rest.index, Some(Index::Keep));
+    s.announced.sent(&rest.request());
+    s.announced.release(&rest.request(), true, t);
+    assert_eq!(s.rest_of_index(t), None);
+    assert!(s.rest_of_index(t + Duration::from_secs(1)).is_some());
+}

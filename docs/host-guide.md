@@ -124,6 +124,8 @@ When opening a seekable MP4 with `AnyDemuxer::open_with`, leave `OpenOptions.sta
 positive resume time in microseconds and still call `seek(t)` immediately after open.
 A different first operation can waste prefetch bytes but does not change playback (MP4-D38).
 Matroska uses a positive time in the same way: its index and the place of the start are asked for during the open (MKV-D49).
+Open the demuxer as soon as the reader is open, even if the player isn't ready for packets yet. Until then nobody asks for the place of the start.
+In a long MP4 opened 250 ms later, the first picture came 110 to 180 ms later ([measurements](long-mp4.md#short-indexes)).
 In C, check `huitzil_has_capability("start_hint")`, include `HUITZIL_START_HINT` in `huitzil_config.flags`
 and set `start_time_us`. Zero or negative times predict playback from the beginning (CAPI-D14).
 

@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 pub(super) const THRESHOLD: u64 = 1024 * 1024;
 const MIN_SKIP: u64 = 256 * 1024;
 const WINDOW: u64 = 16 * 1024;
+/// So much of an index can be left for a source to bring it whole.
+const REST: u64 = 4 * 1024 * 1024;
 
 pub(super) struct Movie {
     pub payload: Vec<u8>,
@@ -37,6 +39,13 @@ pub(super) fn walk(
     }
     let probe_end = base + probe.len() as u64;
     let distant = probe_end < end && !source.resident(probe_end, end - probe_end);
+    if distant && end - probe_end <= REST {
+        // MP4-D52. A source that knows the line may bring it beside the parts.
+        source.hint(TransportHint::Keep {
+            offset: probe_end,
+            len: end - probe_end,
+        });
+    }
     let scout = distant.then(|| {
         Scout::new(
             source,

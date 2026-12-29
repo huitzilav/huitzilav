@@ -9,6 +9,8 @@ pub(super) struct Distant<'a> {
     piece: usize,
     /// How much comes in one round trip. A longer part takes more of them.
     pub(super) speed: u64,
+    /// Bring the rest of a short index at once.
+    whole: bool,
     /// Start, end and time of arrival. They don't overlap.
     pub(super) coming: Vec<(u64, u64, u32)>,
 }
@@ -20,6 +22,7 @@ impl<'a> Distant<'a> {
             now: 0,
             piece: usize::MAX,
             speed: u64::MAX,
+            whole: false,
             coming: vec![],
         }
     }
@@ -76,6 +79,11 @@ impl ByteSource for Distant<'_> {
             };
             self.ask(offset, offset + len);
         }
+        if let TransportHint::Keep { offset, len } = hint
+            && self.whole
+        {
+            self.ask(offset, offset + len);
+        }
         self.input.hint(hint);
     }
     /// Returns what comes first, like a source that reads from a network.
@@ -118,6 +126,54 @@ fn opening(data: &[u8], start_time_us: Option<i64>) -> [u32; 2] {
     }
     d.read_packet().unwrap().unwrap();
     [open, d.reader.source.now]
+}
+
+type Packets = Vec<(u32, Option<i64>, Vec<u8>)>;
+
+/// Opens a film at one hour and reads on. The number is how many round trips the first packet took.
+fn at_one_hour(data: &[u8], whole: bool) -> (Distant<'_>, u32, Packets) {
+    let time = 3_603_000_000;
+    let mut source = Distant::new(data);
+    source.whole = whole;
+    let options = crate::any::OpenOptions {
+        start_time_us: Some(time),
+        ..Default::default()
+    };
+    let mut d = Mp4Demuxer::open_with(source, HeapAllocator, Limits::default(), &options).unwrap();
+    d.seek(time).unwrap();
+    let mut trips = None;
+    let packets = (0..50).map(|_| {
+        let p = d.read_packet().unwrap().unwrap();
+        trips.get_or_insert(d.reader.source.now);
+        (p.track_id, p.pts, p.data.to_vec())
+    });
+    let packets = packets.collect();
+    (d.reader.source, trips.unwrap(), packets)
+}
+
+/// MP4-D52. The rest of a short index is announced, and with it there is no more going from part to part.
+#[test]
+fn rest_of_a_short_index() {
+    // The announcements come before the first read of the walk.
+    let rest = |source: &Distant<'_>| {
+        let mut before = source.input.hints.iter().take_while(|h| h.0 <= 2);
+        before.find_map(|&(_, hint)| match hint {
+            TransportHint::Keep { offset, len } => Some((offset, offset + len)),
+            _ => None,
+        })
+    };
+    let short = film_in_chunks(1, Some(1000));
+    let (_, parts, expected) = at_one_hour(&short, false);
+    let (source, whole, packets) = at_one_hour(&short, true);
+    assert!(packets == expected);
+    assert!(whole < parts, "{whole} instead of {parts} round trips");
+    let (start, end) = rest(&source).unwrap();
+    assert!(start < short.len() as u64 - (3 << 20));
+    assert_eq!(end, short.len() as u64);
+    // Of a long one the parts that matter come first (MP4-D43).
+    let long = film(4);
+    assert!(long.len() > 8 << 20);
+    assert_eq!(rest(&at_one_hour(&long, true).0), None);
 }
 
 /// MP4-D44. Include half-second chunks, whose offset tables fall below 256 KiB.
