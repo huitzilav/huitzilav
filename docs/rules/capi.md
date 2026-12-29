@@ -59,3 +59,15 @@ no spaces). Next come the original and HTTP/3 ports (16 bits each), expiry (64 b
 (64 bits), optional TCP speed (64 bits, bytes per second), slower film count (one byte) and optional rest expiry (64 bits).
 Times are whole milliseconds, absolute times since 1970 UTC. Flags are one byte, zero or one. Each optional field starts
 with such a flag and only a one is followed by the value. The last eight bytes are FNV-1a 64 over all preceding bytes.
+
+## CAPI-D46 — Live HLS
+
+ABI 1.17 advertises hls_live with HLS. Get the packet-clock window without I/O or interrupt changes.
+Refresh checks cancellation like a read and returns OK even when unchanged. Map BehindWindow to −12 and Restarted to −8.
+See hls_smoke.c (live), smoke.c, live_http_pause and live_http_status.
+
+## CAPI-D47 — HTTP list reuse
+
+Before opening a film from an empty or rolling list, update the saved list if due. Share the live snapshot and deadline across films.
+Compare media sequence plus count to decide whether to halve the next interval. Keep each film’s playback cursor independent.
+See playlist_reload_intervals, live_empty_download_reopens and live_http_pause.

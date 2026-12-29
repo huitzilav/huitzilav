@@ -275,3 +275,6 @@ fn once_per_part_and_parallel_init() {
 mod auth;
 #[path = "playlist/recovery.rs"]
 mod recovery;
+
+#[path = "playlist/live.rs"]
+mod live;

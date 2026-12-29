@@ -305,6 +305,11 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
 
 - `load_media_playlist` follows one distinct variant, resolving references after redirects. Several variants
   and separate audio are unsupported. HLS-D25 reports skipped subtitles, I-frame or image playlists once.
+- For live TV, open a single media list with sound in the same segments. `window()` returns the playable interval and
+  recommended live position on the packet clock. `refresh()` asks once for a newer list and preserves queued packets.
+  After BehindWindow, seek to `window().oldest_us` or `window().live_us`. Reopen on Restarted.
+  A rolling list uses a nonnegative hint, then EXT-X-START, then a delay of three target durations.
+  See [Live lists](capi-hls.md#live-lists) for C. The separate packet source requires a fixed list origin.
 - For growing lists, retry an empty open or a stalled read after `Error::NotReady`. A seek near the listed
   end can land on a keyframe already found. At or beyond the estimated end, seek reloads once before
   choosing a segment. A failed reload or still-unlisted target leaves playback in place (HLS-D21–D23).
@@ -312,7 +317,7 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
   MP4 takes a packet time. HLS counts microseconds from the first listed segment. In C, check `hls_start_hint`
   and set `HUITZIL_START_HINT`. After opening, seek to `start_us() + hint` (C uses `huitzil_hls_info.start_us + hint`).
   The first playable segment qualifies. A positive hint can override EXT-X-START and start playback at the buffered landing.
-  Zero preserves ordinary playback until a seek and honors EXT-X-START. A negative hint opens normally.
+  On other lists zero preserves ordinary playback until a seek and honors EXT-X-START. A negative hint opens normally.
   The origin is exact for segment zero. For later segments it uses preceding listed durations, including gaps, so rounding
   can change the landing near a keyframe (HLS-D28).
 - If you start playback at the landing, set `seek_tolerance_us` at open to get the first picture sooner (HLS-D29).

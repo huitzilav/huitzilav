@@ -382,7 +382,7 @@ fn call(h: *mut Handle, f: impl FnOnce(&mut State) -> Call) -> i32 {
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_abi_version() -> u32 {
-    catch_unwind(|| (1 << 16) | 16).unwrap_or(0)
+    catch_unwind(|| (1 << 16) | 17).unwrap_or(0)
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
@@ -397,7 +397,11 @@ extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
             b"start_hint" | b"resident" | b"landing" | b"earlier_subtitles"
         ) || (matches!(
             name,
-            b"hls" | b"hls_start_hint" | b"hls_seek_tolerance" | b"hls_set_seek_tolerance"
+            b"hls"
+                | b"hls_live"
+                | b"hls_start_hint"
+                | b"hls_seek_tolerance"
+                | b"hls_set_seek_tolerance"
         ) && cfg!(feature = "hls"))
             || (matches!(name, b"subtitles" | b"captions") && cfg!(feature = "subtitles"))
             || (matches!(name, b"http" | b"http2") && cfg!(feature = "http"))
@@ -817,6 +821,16 @@ extern "C" fn huitzil_open_hls(
     _: *const Config,
     _: *mut *mut Handle,
 ) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "hls"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_hls_get_window(_: *mut Handle, _: *mut HlsWindow) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "hls"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_hls_refresh(_: *mut Handle) -> i32 {
     Status::Unsupported as i32
 }
 #[cfg(not(feature = "hls"))]

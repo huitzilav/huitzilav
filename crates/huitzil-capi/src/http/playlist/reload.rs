@@ -6,15 +6,15 @@ use std::time::{Duration, Instant};
 pub(super) struct Reload {
     start: Instant,
     delay: Duration,
-    count: usize,
+    end: u128,
 }
 
 impl Reload {
-    pub fn new(start: Instant, target: u64, count: usize) -> Self {
+    pub fn new(start: Instant, target: u64, end: u128) -> Self {
         Self {
             start,
             delay: Duration::from_secs(target),
-            count,
+            end,
         }
     }
     pub fn begin(&mut self, now: Instant) -> bool {
@@ -24,12 +24,12 @@ impl Reload {
         self.start = now;
         true
     }
-    pub fn loaded(&mut self, target: u64, count: usize) {
+    pub fn loaded(&mut self, target: u64, end: u128) {
         self.delay = Duration::from_secs(target);
-        if count == self.count {
+        if end == self.end {
             self.delay /= 2;
         }
-        self.count = count;
+        self.end = end;
     }
 }
 
@@ -46,4 +46,8 @@ fn playlist_reload_intervals() {
     r.loaded(3, 2);
     assert!(!r.begin(at(7499)));
     assert!(r.begin(at(7500)));
+}
+
+pub(super) fn end(list: &huitzil_hls::MediaPlaylist) -> u128 {
+    u128::from(list.media_sequence) + list.segments.len() as u128
 }

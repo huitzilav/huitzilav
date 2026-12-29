@@ -12,6 +12,7 @@ pub const HUITZIL_E_ABORTED: i32 = -7;
 pub const HUITZIL_E_NOT_CONTINUATION: i32 = -8;
 pub const HUITZIL_E_INTERNAL: i32 = -9;
 pub const HUITZIL_E_NOT_READY: i32 = -10;
+pub const HUITZIL_E_BEHIND_WINDOW: i32 = -12;
 pub const HUITZIL_E_NO_MEDIA: i32 = -11;
 
 pub const HUITZIL_FORMAT_AUTO: u32 = 0;
@@ -164,6 +165,7 @@ pub const HUITZIL_HLS_MEDIA: u32 = 3;
 
 pub const HUITZIL_HLS_UNCHANGED: u32 = 1;
 
+pub const HUITZIL_HLS_ROLLING: u32 = 2;
 pub const HUITZIL_HLS_ENDED: u32 = 1;
 
 pub const HUITZIL_BUILTIN_FIRST: u32 = 1;

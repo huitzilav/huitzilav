@@ -40,7 +40,10 @@ impl Host {
     }
     fn result<T>(&self, result: Result<T, HlsError>) -> Result<T, Status> {
         let failure = self.failure.take();
-        result.map_err(|e| failure.unwrap_or_else(|| e.into()))
+        result.map_err(|e| match e {
+            HlsError::Io(IoError::Other(_)) => failure.unwrap_or_else(|| e.into()),
+            _ => e.into(),
+        })
     }
     fn poll(&self) -> Result<(), IoError> {
         if self.flag.load(Ordering::Relaxed) {
@@ -393,5 +396,46 @@ pub(super) extern "C" fn huitzil_hls_set_seek_tolerance(h: *mut Handle, toleranc
 
 #[cfg(feature = "fuzzing")]
 pub mod host;
+
+// CAPI-D46. A lookup never consumes an interrupt or calls the transport.
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_hls_get_window(h: *mut Handle, out: *mut HlsWindow) -> i32 {
+    call(h, |h| {
+        descriptor(out)?;
+        let Engine::Hls(d) = &h.demux else {
+            return Err(Status::Unsupported);
+        };
+        let w = d.demux.window();
+        write(
+            out,
+            HlsWindow {
+                struct_size: size_of::<HlsWindow>() as _,
+                flags: u32::from(w.ended) | (u32::from(w.rolling) << 1),
+                oldest_us: w.oldest_us,
+                newest_us: w.newest_us,
+                live_us: w.live_us,
+                ..Default::default()
+            },
+        );
+        Ok(Status::Ok)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_hls_refresh(h: *mut Handle) -> i32 {
+    call(h, |h| {
+        if !matches!(h.demux, Engine::Hls(_)) {
+            return Err(Status::Unsupported);
+        }
+        h.poll_abort()?;
+        let Engine::Hls(d) = &mut h.demux else {
+            unreachable!()
+        };
+        let result = d.host.result(d.demux.refresh());
+        h.collect_events();
+        result.map(|_| Status::Ok)
+    })
+}
+
 #[cfg(test)]
 mod tests;

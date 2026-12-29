@@ -10,7 +10,7 @@ This page describes what is in the repository today and why it is built that way
 | Format detection | Recognises a format from its first bytes and reads track details from the headers. Never decodes to learn them | Opening costs few requests |
 | Demuxers | MP4 (fragmented and regular), Matroska and WebM, MPEG-TS and M2TS, FLAC, Ogg, WAV, AVI, raw audio | Forward-only sources work, damaged data is skipped |
 | Audio | Decodes PCM, FLAC, ALAC, MP1, MP2, MP3, Vorbis and Opus packets into interleaved floating-point samples | Reuses buffers and applies cuts at the output rate |
-| HLS | Reads playlists, chains TS and fMP4 segments, seeks | One stream across segments, growing lists |
+| HLS | Reads playlists, chains TS and fMP4 segments, seeks | One stream across segments, growing and rolling lists |
 | HTTP | Ranged reads with a cache, read-ahead, retries, progressive streams | Few requests and short waits |
 | Subtitle files | SRT, WebVTT, ASS and SSA files. Also splits PGS (`.sup`) files into display sets | One subtitle path for files and embedded tracks |
 | Drawing subtitles | Turns PGS, DVD and DVB subtitles into images, and the lines of SRT, WebVTT, ASS and CEA-608 into a script for a text renderer that the host brings | The server never has to burn subtitles into the picture |
@@ -135,7 +135,6 @@ The parsers have fuzz targets, which also try short reads, interruptions and for
 
 | Feature | Why | What happens |
 |---|---|---|
-| Live streams with a sliding window | They change what duration and seeking mean everywhere | HLS returns "unsupported" when listed segments disappear. Growing lists that keep their segments work |
 | Switching between HLS qualities | Which quality to play is the player's decision. Media servers such as Silo, Jellyfin and Plex usually serve one per stream | A master playlist with one variant is followed. Several variants or separate audio are "unsupported" |
 | Encrypted streams and DRM | Not needed for the servers the engine was built for | HLS returns "unsupported". Matroska leaves out encrypted tracks. In MP4 there is no check yet: an encrypted track appears with an unknown codec |
 

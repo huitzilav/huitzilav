@@ -428,10 +428,10 @@ fn map_io_err<F: SegmentFetcher>(e: IoError, shared: &Rc<RefCell<SharedChain<F>>
     if let Some(ev) = shared.borrow_mut().pending_event.take() {
         return ev;
     }
-    if let IoError::Other(ref msg) = e {
-        if msg == SENTINEL_NOT_READY {
-            return Error::NotReady;
-        }
+    if let IoError::Other(ref msg) = e
+        && msg == SENTINEL_NOT_READY
+    {
+        return Error::NotReady;
     }
     Error::Io(e)
 }

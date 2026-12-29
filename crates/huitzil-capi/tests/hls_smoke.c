@@ -58,6 +58,14 @@ static FILE *resource(struct host *h, const huitzil_hls_request *r, huitzil_hls_
     }
     if (!strcmp(uri,"multiple"))
         return playlist("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na\n#EXT-X-STREAM-INF:BANDWIDTH=2\nb\n");
+    if (!strcmp(uri,"live")) {
+        ++h->reloads;
+        return playlist(h->reloads==1 ?
+            "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"fmp4_vod/init.mp4\"\n"
+            "#EXTINF:2,\nfmp4_vod/seg0.m4s\n#EXTINF:2,\nfmp4_vod/seg1.m4s\n" :
+            "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:9\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY-SEQUENCE:1\n"
+            "#EXT-X-MAP:URI=\"fmp4_vod/init.mp4\"\n#EXTINF:2,\nfmp4_vod/seg2.m4s\n");
+    }
     if (!strcmp(uri,"event")) {
         strcpy(h->redirect,"ts_vod/index.m3u8");
         out->uri=h->redirect;
@@ -253,6 +261,31 @@ static void tolerance(unsigned size, unsigned flags, int64_t expected) {
     assert(landed==info.start_us+2000000);
     destroy(&h);
 }
+static void live(void) {
+    struct host h={0};
+    huitzil_hls_io io=callbacks(&h);
+    assert(huitzil_has_capability("hls_live"));
+    assert(huitzil_open_hls("live",&io,NULL,NULL,&h.handle)==HUITZIL_OK);
+    huitzil_hls_window w={.struct_size=4};
+    assert(huitzil_hls_get_window(h.handle,&w)==HUITZIL_E_ARG);
+    w.struct_size=sizeof w;
+    assert(huitzil_interrupt(h.handle)==HUITZIL_OK);
+    assert(huitzil_hls_get_window(h.handle,&w)==HUITZIL_OK && w.flags==HUITZIL_HLS_ROLLING);
+    assert(huitzil_hls_refresh(h.handle)==HUITZIL_E_ABORTED && h.reloads==1);
+    assert(huitzil_clear_interrupt(h.handle)==HUITZIL_OK);
+    huitzil_packet p={.struct_size=sizeof p};
+    assert(huitzil_read_packet(h.handle,&p)==HUITZIL_OK);
+    assert(huitzil_packet_free(h.handle,&p)==HUITZIL_OK);
+    assert(huitzil_hls_refresh(h.handle)==HUITZIL_OK && h.reloads==2);
+    assert(drain(&h,NULL,0)==HUITZIL_E_BEHIND_WINDOW);
+    assert(drain(&h,NULL,0)==HUITZIL_E_BEHIND_WINDOW && h.reloads==2);
+    assert(huitzil_hls_get_window(h.handle,&w)==HUITZIL_OK && w.live_us==w.oldest_us);
+    int64_t t;
+    assert(huitzil_seek(h.handle,w.live_us,0,&t)==HUITZIL_OK && h.reloads==3);
+    assert(huitzil_read_packet(h.handle,&p)==HUITZIL_OK);
+    assert(huitzil_packet_free(h.handle,&p)==HUITZIL_OK);
+    destroy(&h);
+}
 static void growing(void) {
     struct host h={.growing=1};
     huitzil_hls_io io=callbacks(&h);
@@ -413,6 +446,7 @@ void hls_smoke(huitzil_allocator *a) {
     playback("gap/index.m3u8",a,0);
     validation();
     damaged();
+    live();
     growing();
     failures();
 }

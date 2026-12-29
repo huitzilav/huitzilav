@@ -1,6 +1,6 @@
 # C interface (`huitzil-capi`)
 
-The engine's C interface, ABI 1.16: a shared library, a static library and one hand-written header,
+The engine's C interface (ABI 1.17) includes a shared library, a static library and one hand-written header,
 [huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files on disk and [on the network](#files-from-the-network), [HLS](capi-hls.md), [sound decoders](#sound-decoders) and [subtitle drawing](#subtitle-drawing).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
 
@@ -69,8 +69,9 @@ The calls for HLS are in [capi-hls.md](capi-hls.md). `huitzil_ass_font_names` is
 | `HUITZIL_E_NOMEM` | The allocator returned NULL or the opening thread could not start |
 | `HUITZIL_E_LIMIT` | A size above one of the `Limits`, a short buffer in `huitzil_ass_font_names` or `huitzil_client_save`, or a full queue in `huitzil_subtitles_push` |
 | `HUITZIL_E_ABORTED` | An interrupt, an abort callback or a closed download stopped the call |
-| `HUITZIL_E_NOT_CONTINUATION` | `huitzil_resume` got a stream that doesn't match, or the tracks changed within an HLS stream |
+| `HUITZIL_E_NOT_CONTINUATION` | `huitzil_resume` got a stream that doesn't match, an HLS stream restarted, or its tracks changed |
 | `HUITZIL_E_NOT_READY` | A growing HLS playlist needs more segments or the wait for a download timed out. Retry later |
+| `HUITZIL_E_BEHIND_WINDOW` | Playback fell behind a live list. [Get the window and seek](capi-hls.md#live-lists) |
 | `HUITZIL_E_NO_MEDIA` | An ended HLS list had only runs without a map and without a byte |
 | `HUITZIL_E_INTERNAL` | A caught panic. The handle is now poisoned, and every later call except interrupt and destroy returns this code |
 
@@ -254,7 +255,8 @@ Ready means the media playlist is loaded, including selection of a single varian
 Each `huitzil_open_http` starts its own film from this list. Pass AUTO or HLS in the film config.
 The [HLS start hint, seek tolerance and list information](capi-hls.md) work as for callback playback.
 A growing list can return `HUITZIL_E_NOT_READY`. Try again later. The reader limits reloads to once per
-target duration, or half that after an unchanged list. Sliding windows, encryption, multiple qualities
+target duration, or half that after an unchanged list. Opening an empty or rolling list again uses the latest snapshot and refreshes it when due.
+See [Live lists](capi-hls.md#live-lists) for the window, pause and recovery calls. Encryption, multiple qualities
 and separate audio playlists remain unsupported. Use `huitzil_seek` on the film. It cannot use `huitzil_resume`.
 
 Playlist and segment requests use HTTP/1.1 even when the client allows newer versions. They reuse the client's

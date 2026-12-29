@@ -22,16 +22,28 @@ pub(crate) struct Fetcher {
     effective: Option<String>,
     imports: Option<BTreeMap<String, String>>,
     reload: Reload,
+    cache: Arc<Mutex<Snapshot>>,
+    live: bool,
+    origin: u64,
+    generation: u64,
 }
 impl Fetcher {
-    pub(super) fn new(session: Rc<Session>, loaded: &LoadedPlaylist, reload: Reload) -> Self {
+    pub(super) fn new(
+        session: Rc<Session>,
+        snapshot: &Snapshot,
+        cache: Arc<Mutex<Snapshot>>,
+    ) -> Self {
         Self {
             session,
             ahead: None,
-            uri: loaded.playlist.uri.clone(),
+            uri: snapshot.uri.clone(),
             effective: None,
-            imports: loaded.imports.clone(),
-            reload,
+            imports: snapshot.loaded.imports.clone(),
+            reload: snapshot.reload,
+            cache,
+            live: snapshot.live,
+            origin: snapshot.loaded.playlist.media_sequence,
+            generation: snapshot.generation,
         }
     }
 
@@ -88,28 +100,54 @@ impl SegmentFetcher for Fetcher {
     }
     fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
         self.session.poll()?;
-        if !self.reload.begin(Instant::now()) {
-            return Ok(None);
-        }
         let trusted = self.session.trusted.get();
-        let response = self.session.fetch(&self.uri, false)?;
+        let result = if self.live {
+            let Ok(mut snapshot) = self.cache.try_lock() else {
+                return Ok(None);
+            };
+            if self.generation == snapshot.generation {
+                snapshot.update(&self.session)?;
+            }
+            self.session.trusted.set(trusted && snapshot.trusted);
+            if self.generation == snapshot.generation {
+                return Ok(None);
+            }
+            self.generation = snapshot.generation;
+            let response = snapshot.latest.as_ref().ok_or(IoError::UnexpectedEof)?;
+            self.effective = response.effective_uri.clone();
+            Some(response.bytes.clone())
+        } else {
+            if !self.reload.begin(Instant::now()) {
+                return Ok(None);
+            }
+            let response = self.session.fetch(&self.uri, false)?;
+            let list = self
+                .session
+                .parse_reload(&response, &self.uri, self.imports.as_ref())?;
+            self.reload.loaded(list.target_duration, reload::end(&list));
+            self.effective = response.effective_uri.clone();
+            if list.media_sequence > self.origin {
+                // This film just observed the first slide on a previously growing list.
+                let mut snapshot = self.cache.lock().unwrap();
+                self.live = true;
+                if !snapshot.live {
+                    snapshot.reload = self.reload;
+                    snapshot.trusted &= self.session.trusted.get();
+                    let bytes = response.bytes.clone();
+                    snapshot.publish(response, list);
+                    self.generation = snapshot.generation;
+                    if self.session.trusted.get() != trusted {
+                        self.ahead = None;
+                    }
+                    return Ok(Some(bytes));
+                }
+            }
+            Some(response.bytes)
+        };
         if self.session.trusted.get() != trusted {
             self.ahead = None;
         }
-        self.effective = response.effective_uri;
-        let parsed = huitzil_hls::parse_with_options(
-            &response.bytes,
-            self.effective.as_deref().unwrap_or(&self.uri),
-            self.imports.as_ref(),
-            &Limits::default(),
-        )
-        .map_err(|e| self.session.fail(e.into()))?;
-        let Playlist::Media(list) = parsed.playlist else {
-            return Err(self.session.fail(Status::Data));
-        };
-        self.reload
-            .loaded(list.target_duration, list.segments.len());
-        Ok(Some(response.bytes))
+        Ok(result)
     }
     fn reload_uri(&self) -> Option<&str> {
         self.effective.as_deref()

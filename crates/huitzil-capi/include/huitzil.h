@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* ABI 1.16. Zero initialize descriptors and set struct_size = sizeof(object)
+/* ABI 1.17. Zero initialize descriptors and set struct_size = sizeof(object)
  * including on outputs. Future trailing bytes are ignored. All pointers must
  * be aligned, live, and non-overlapping. Serialize calls except for huitzil_interrupt and the network calls below. Callbacks
  * must not throw, reenter (except huitzil_interrupt and login as below), or retain borrowed buffers. Keep opaque contexts
@@ -13,7 +13,7 @@ extern "C" {
 typedef struct huitzil_handle huitzil_handle;
 enum { HUITZIL_OK=0, HUITZIL_END=1, HUITZIL_NEEDS_REOPEN=2, HUITZIL_E_ARG=-1, HUITZIL_E_DATA=-2,
  HUITZIL_E_IO=-3, HUITZIL_E_UNSUPPORTED=-4, HUITZIL_E_NOMEM=-5, HUITZIL_E_LIMIT=-6,
- HUITZIL_E_ABORTED=-7, HUITZIL_E_NOT_CONTINUATION=-8, HUITZIL_E_INTERNAL=-9, HUITZIL_E_NOT_READY=-10, HUITZIL_E_NO_MEDIA=-11 };
+ HUITZIL_E_ABORTED=-7, HUITZIL_E_NOT_CONTINUATION=-8, HUITZIL_E_INTERNAL=-9, HUITZIL_E_NOT_READY=-10, HUITZIL_E_NO_MEDIA=-11, HUITZIL_E_BEHIND_WINDOW=-12 };
 enum { HUITZIL_FORMAT_AUTO, HUITZIL_FORMAT_MKV, HUITZIL_FORMAT_MP4, HUITZIL_FORMAT_TS, HUITZIL_FORMAT_FLAC,
  HUITZIL_FORMAT_OGG, HUITZIL_FORMAT_WAV, HUITZIL_FORMAT_AVI, HUITZIL_FORMAT_RAWAUDIO,
  HUITZIL_FORMAT_SRT, HUITZIL_FORMAT_WEBVTT, HUITZIL_FORMAT_ASS, HUITZIL_FORMAT_SUP, HUITZIL_FORMAT_HLS=13 };
@@ -157,7 +157,7 @@ typedef struct huitzil_io {
 } huitzil_io;
 enum { HUITZIL_HLS_PLAYLIST = 1, HUITZIL_HLS_INIT, HUITZIL_HLS_MEDIA };
 enum { HUITZIL_HLS_UNCHANGED = 1 };          /* open result, playlist reloads only */
-enum { HUITZIL_HLS_ENDED = 1 };              /* huitzil_hls_info flags */
+enum { HUITZIL_HLS_ENDED = 1, HUITZIL_HLS_ROLLING = 2 }; /* window flags, info reports ENDED only */
 
 typedef struct huitzil_hls_request {
     uint32_t struct_size, kind;
@@ -194,6 +194,12 @@ typedef struct huitzil_hls_info {
     uint64_t target_duration_us;        /* latest EXT-X-TARGETDURATION, zero if absent */
     uint64_t reserved[3];
 } huitzil_hls_info;
+
+typedef struct huitzil_hls_window {
+    uint32_t struct_size, flags;
+    int64_t oldest_us, newest_us, live_us; /* on the packet clock */
+    uint64_t reserved[4];
+} huitzil_hls_window;
 
 typedef struct huitzil_allocator {
     uint32_t struct_size;
@@ -496,7 +502,7 @@ void huitzil_http_hint(void *, const huitzil_hint *);
 /* Major in high 16 bits. Capabilities are NUL-terminated format names
  * (mkv, mp4, ts, flac, ogg, wav, avi, rawaudio, srt, webvtt, ass, sup, hls) or
  * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance",
- * "hls_set_seek_tolerance", "audio", "subtitles", "captions", "http", "http2", "http3", "http_hls" or "earlier_subtitles". */
+ * "hls_set_seek_tolerance", "hls_live", "audio", "subtitles", "captions", "http", "http2", "http3", "http_hls" or "earlier_subtitles". */
 uint32_t huitzil_abi_version(void);
 int32_t huitzil_has_capability(const char *name);
 /* kind 0 = header, 1 = packet. needed includes each NUL. Short buffers are unchanged. */
@@ -522,7 +528,8 @@ int32_t huitzil_open(const huitzil_io *, const huitzil_allocator *, const huitzi
  * range before reuse. Drop outstanding hints after destroy.
  * With "hls_start_hint", pass HUITZIL_START_HINT and a playlist position.
  * After open, get huitzil_hls_info and seek to start_us + start_time_us.
- * The first playable segment qualifies. Zero honors EXT-X-START and
+ * The first playable segment qualifies. On rolling lists zero overrides
+ * EXT-X-START. On other lists zero honors EXT-X-START and
  * preserves ordinary playback until a seek. Negative hints open normally.
  * The fixed origin is exact for segment zero. Later direct opens use
  * preceding playlist durations, including gaps.
@@ -530,6 +537,10 @@ int32_t huitzil_open(const huitzil_io *, const huitzil_allocator *, const huitzi
 int32_t huitzil_open_hls(const char *playlist_uri, const huitzil_hls_io *, const huitzil_allocator *,
                     const huitzil_config *, huitzil_handle **);
 int32_t huitzil_hls_get_info(huitzil_handle *, huitzil_hls_info *);
+/* ABI 1.17, hls_live. Lookup leaves interrupts alone. Refresh may fetch a list.
+ * After HUITZIL_E_BEHIND_WINDOW seek to oldest_us or live_us to resume. */
+int32_t huitzil_hls_get_window(huitzil_handle *, huitzil_hls_window *);
+int32_t huitzil_hls_refresh(huitzil_handle *);
 /* Check "hls_set_seek_tolerance" or huitzil_abi_version() >= 65545 (ABI 1.9).
  * Set the tolerance for subsequent HLS seeks, capped at INT64_MAX.
  * Zero restores the usual scan. No I/O, packet loss or interrupt change.

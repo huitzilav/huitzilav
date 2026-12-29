@@ -274,3 +274,31 @@ fn playlist_line_limit() {
     let s = Session::new(script, quick(0));
     assert_eq!(s.info().err(), Some(UNSUPPORTED))
 }
+
+#[test]
+fn live_rejected_at_open() {
+    let mut script = Script::vod("fmp4");
+    let list = String::from_utf8(script.growing(3))
+        .unwrap()
+        .replace("#EXT-X-PLAYLIST-TYPE:EVENT\n", "")
+        .replace("SEQUENCE:0", "SEQUENCE:1");
+    script.lists.push_back(list.into_bytes());
+    assert_eq!(
+        Session::new(script, quick(0)).info().err(),
+        Some(UNSUPPORTED)
+    );
+}
+
+#[test]
+fn live_rejected_on_slide() {
+    let mut script = Script::vod("fmp4");
+    let first = script.growing(2);
+    let next = String::from_utf8(script.growing(3))
+        .unwrap()
+        .replace("SEQUENCE:0", "SEQUENCE:1")
+        .replace("#EXTINF:2.000000,\nseg0.m4s\n", "");
+    script.lists = [first, next.into_bytes()].into();
+    let s = Session::new(script, quick(0));
+    s.info().unwrap();
+    assert_eq!(s.drain().1, UNSUPPORTED);
+}

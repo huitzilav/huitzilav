@@ -16,7 +16,7 @@ fn shift_pes(packet: &mut [u8]) {
         return;
     }
     let n = if pes[7] & 0x40 == 0 { 5 } else { 10 };
-    for ts in pes[9..9 + n].chunks_exact_mut(5) {
+    for ts in pes[9..9 + n].as_chunks_mut::<5>().0 {
         let mut t = u64::from((ts[0] >> 1) & 7) << 30
             | u64::from(ts[1]) << 22
             | u64::from(ts[2] >> 1) << 15
@@ -35,7 +35,7 @@ fn shift_pes(packet: &mut [u8]) {
 fn live_seek_over_wrap() {
     let s = Server::new("mpegts");
     let mut bytes = s.0.borrow().bytes.to_vec();
-    for packet in bytes.chunks_exact_mut(188) {
+    for packet in bytes.as_chunks_mut::<188>().0 {
         shift_pes(packet);
     }
     s.0.borrow_mut().bytes = Box::leak(bytes.into_boxed_slice());

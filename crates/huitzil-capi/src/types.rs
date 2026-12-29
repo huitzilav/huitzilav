@@ -450,6 +450,17 @@ pub struct HlsIo {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+pub struct HlsWindow {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub oldest_us: i64,
+    pub newest_us: i64,
+    pub live_us: i64,
+    pub reserved: [u64; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub struct HlsInfo {
     pub struct_size: u32,
     pub flags: u32,

@@ -14,6 +14,7 @@ LAYOUT(huitzil_hint,64,len,16,32);
 LAYOUT(huitzil_hls_request,72,sequence,32,40);
 LAYOUT(huitzil_hls_stream,64,uri,24,32);
 LAYOUT(huitzil_hls_io,88,open,16,56);
+LAYOUT(huitzil_hls_window,64,live_us,24,32);
 LAYOUT(huitzil_hls_info,64,target_duration_us,32,40);
 LAYOUT(huitzil_io,80,read_at,24,56);
 _Static_assert(offsetof(huitzil_io,resident)==48 && HUITZIL_KEEP==5, "ABI 1.11");
@@ -272,11 +273,14 @@ int main(int argc, char **argv) {
     assert(HUITZIL_FORMAT_HLS==13 && HUITZIL_E_NOT_READY==-10);
     if (!huitzil_has_capability("hls")) {
         assert(huitzil_open_hls(NULL,NULL,NULL,NULL,NULL)==HUITZIL_E_UNSUPPORTED);
+        assert(!huitzil_has_capability("hls_live"));
+        assert(huitzil_hls_get_window(NULL,NULL)==HUITZIL_E_UNSUPPORTED);
+        assert(huitzil_hls_refresh(NULL)==HUITZIL_E_UNSUPPORTED);
         assert(huitzil_hls_get_info(NULL,NULL)==HUITZIL_E_UNSUPPORTED);
     }
     assert(huitzil_has_capability("resident"));
     assert(HUITZIL_LANDING == 6 && huitzil_has_capability("landing"));
-    assert(huitzil_abi_version() == 65552 && huitzil_has_capability("start_hint") && huitzil_has_capability("mkv"));
+    assert(huitzil_abi_version() == 65553 && huitzil_has_capability("start_hint") && huitzil_has_capability("mkv"));
     assert(huitzil_destroy(NULL) == HUITZIL_OK);
     FILE *f = fopen(argv[1],"rb");
     assert(f && !fseek(f,0,SEEK_END));

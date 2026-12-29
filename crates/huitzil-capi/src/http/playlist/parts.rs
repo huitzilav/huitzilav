@@ -150,7 +150,7 @@ impl Session {
                         pending.cancel = None;
                         self.parts.error(None);
                     } else if !speculative {
-                        self.parts.error(pending.monitor.last_error());
+                        self.record_error(pending.monitor.last_error());
                     }
                     return result;
                 }

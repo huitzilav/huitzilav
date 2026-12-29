@@ -61,6 +61,10 @@ declarations! {
     #[cfg(feature="hls")]
     hls::huitzil_open_hls(uri: *const c_char, io: *const HlsIo, a: *const Allocator, c: *const Config, out: *mut *mut Handle) -> i32;
     #[cfg(feature="hls")]
+    hls::huitzil_hls_get_window(h: *mut Handle, out: *mut HlsWindow) -> i32;
+    #[cfg(feature="hls")]
+    hls::huitzil_hls_refresh(h: *mut Handle) -> i32;
+    #[cfg(feature="hls")]
     hls::huitzil_hls_get_info(h: *mut Handle, out: *mut HlsInfo) -> i32;
     #[cfg(feature="hls")]
     hls::huitzil_hls_set_seek_tolerance(h: *mut Handle, tolerance_us: u64) -> i32;

@@ -17,7 +17,10 @@ fn status(code: i32) -> Result<(), i32> {
         HUITZIL_E_IO => p::NETWORK,
         HUITZIL_E_ABORTED => p::CANCELLED,
         HUITZIL_E_NOT_READY => p::NOT_LISTED,
-        HUITZIL_E_UNSUPPORTED | HUITZIL_E_NOT_CONTINUATION | HUITZIL_E_LIMIT => p::UNSUPPORTED,
+        HUITZIL_E_BEHIND_WINDOW
+        | HUITZIL_E_UNSUPPORTED
+        | HUITZIL_E_NOT_CONTINUATION
+        | HUITZIL_E_LIMIT => p::UNSUPPORTED,
         HUITZIL_E_NOMEM => p::NOMEM,
         _ => p::INTERNAL,
     })
@@ -89,6 +92,16 @@ impl<'a> Engine<'a> {
         };
         // SAFETY: live handle and initialized descriptor.
         status(unsafe { huitzil_hls_get_info(self.handle, &mut i) })?;
+        // PKS-D05 assumes the origin stays listed throughout playback.
+        let mut window = HlsWindow {
+            struct_size: size_of::<HlsWindow>() as _,
+            ..Default::default()
+        };
+        // SAFETY: live handle and initialized descriptor.
+        status(unsafe { huitzil_hls_get_window(self.handle, &mut window) })?;
+        if window.flags & HUITZIL_HLS_ROLLING != 0 {
+            return Err(p::UNSUPPORTED);
+        }
         Ok(i)
     }
     pub fn count(&self) -> Result<u32, i32> {

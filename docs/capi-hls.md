@@ -3,7 +3,7 @@
 For HTTP and HTTPS without your own network code, use [`huitzil_open_http`](capi.md#files-from-the-network)
 with capability `http_hls`. The callback interface below lets an app supply its own transport.
 
-This page is part of [the C interface](capi.md), ABI 1.16. The library parses the playlist, picks segments, demuxes and seeks. The host does all the
+This page is part of [the C interface](capi.md), ABI 1.17. The library parses the playlist, picks segments, demuxes and seeks. The host does all the
 fetching, so its login headers, connection pool and cancelling stay in one place.
 
 ## What the host does
@@ -16,10 +16,10 @@ The declarations below are taken from [the header](../crates/huitzil-capi/includ
 
 ```c
 enum { HUITZIL_FORMAT_HLS = 13 };
-enum { HUITZIL_E_NOT_READY = -10, HUITZIL_E_NO_MEDIA = -11 };
+enum { HUITZIL_E_NOT_READY = -10, HUITZIL_E_NO_MEDIA = -11, HUITZIL_E_BEHIND_WINDOW = -12 };
 enum { HUITZIL_HLS_PLAYLIST = 1, HUITZIL_HLS_INIT, HUITZIL_HLS_MEDIA };
 enum { HUITZIL_HLS_UNCHANGED = 1 };          /* open result, playlist reloads only */
-enum { HUITZIL_HLS_ENDED = 1 };              /* huitzil_hls_info flags */
+enum { HUITZIL_HLS_ENDED = 1, HUITZIL_HLS_ROLLING = 2 };
 
 typedef struct huitzil_hls_request {
     uint32_t struct_size, kind;
@@ -57,6 +57,14 @@ typedef struct huitzil_hls_info {
     uint64_t reserved[3];
 } huitzil_hls_info;
 
+typedef struct huitzil_hls_window {
+    uint32_t struct_size, flags;
+    int64_t oldest_us, newest_us, live_us;
+    uint64_t reserved[4];
+} huitzil_hls_window;
+
+int32_t huitzil_hls_get_window(huitzil_handle *, huitzil_hls_window *);
+int32_t huitzil_hls_refresh(huitzil_handle *);
 int32_t huitzil_open_hls(const char *playlist_uri, const huitzil_hls_io *, const huitzil_allocator *,
                     const huitzil_config *, huitzil_handle **);
 int32_t huitzil_hls_get_info(huitzil_handle *, huitzil_hls_info *);
@@ -99,8 +107,34 @@ As for files, a blocked callback can't be broken by the library: the host cancel
   A seek into an empty tail lands at the estimated segment start and reads end immediately.
 - **Seeks near the end of a growing list:** a seek past the listed end reloads the list once. If the target is still not listed, it returns
   `HUITZIL_E_NOT_READY` and playback stays where it was. A seek close to the end lands on the best keyframe already found (HLS-D21, HLS-D22).
-- **Encrypted streams and live windows** are out of scope and return `HUITZIL_E_UNSUPPORTED`.
+- **Encrypted streams** are out of scope and return `HUITZIL_E_UNSUPPORTED`.
 - Addresses never appear in diagnostics or errors (HLS-D05).
+
+## Live lists
+
+Check `huitzil_has_capability("hls_live")` (ABI 1.17, 65553). Live TV needs one quality with sound in the same playlist.
+A list rolls when it drops segments, or starts without a playlist type at a positive media sequence. ENDLIST clears the rolling flag.
+
+- **Start.** Open normally to join three target durations before the end, or at EXT-X-START when present.
+  The media list takes precedence over the master. A nonnegative start hint wins over both, even at zero.
+- **Show the window.** Set `struct_size` and call `huitzil_hls_get_window`. This makes no requests. Show the interval from
+  `oldest_us` to `newest_us` on the packet clock. The latter is an estimated end. Use `live_us` for a Go live button.
+  It follows a negative EXT-X-START or the default delay. Check `HUITZIL_HLS_ROLLING` and `HUITZIL_HLS_ENDED` in `flags`.
+  The original `start_us` stays fixed. The listed duration and segment count cover the current window.
+- **Pause.** Call `huitzil_hls_refresh` to update the display or on return. It keeps the reader in place and returns OK even when
+  too early or unchanged. The callback host controls request timing. Wait one target duration from the previous request start,
+  half that after an unchanged list. The built-in HTTP transport does this automatically.
+- **Resume.** Read on to use buffered packets and any old segments still available. A rolling seek refreshes first.
+  Seeking too far back lands at the first playable listed segment. The following results tell the app what to do.
+
+| Result | Action |
+|---|---|
+| `HUITZIL_E_NOT_READY` | Nothing new yet. Wait and retry. |
+| `HUITZIL_E_BEHIND_WINDOW` | Get the window and seek to `oldest_us` or `live_us`. Reads keep returning this result until a seek succeeds. |
+| `HUITZIL_E_NOT_CONTINUATION` | The channel restarted or its tracks changed. Open it again. |
+| `HUITZIL_E_IO` | Check `http_status` for HTTP. A 404 or 410 can mean a missing segment or list. For a 410 on the list, open the address again. |
+
+HTTP retries a 503 within the configured retry time. After a long gap, missing durations are estimates based on the target duration.
 
 ## How the existing calls behave
 
@@ -137,7 +171,7 @@ After open, get `huitzil_hls_info` and seek to `start_us + start_time_us`.
 
 - A position in the first continuous run can open directly, including in the first playable segment. The library then has the landing ready
   for that seek, and reading without a seek starts there.
-- A positive hint can override `EXT-X-START`. Zero honours that tag and preserves ordinary playback until a seek. Negative hints open normally.
+- A positive hint can override `EXT-X-START`. Outside rolling lists, zero honours that tag and preserves ordinary playback until a seek. Negative hints open normally.
 - `start_us` stays fixed for the handle. It is exact for segment zero. For later segments it is estimated from the listed durations before them,
   including gaps.
 

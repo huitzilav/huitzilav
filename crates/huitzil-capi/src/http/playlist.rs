@@ -16,7 +16,50 @@ const MAGIC: &[u8; 7] = b"#EXTM3U";
 #[derive(Default)]
 pub(super) struct Download {
     parts: Arc<Parts>,
-    loaded: OnceLock<(LoadedPlaylist, Reload, Counters, bool)>,
+    loaded: OnceLock<Arc<Mutex<Snapshot>>>,
+}
+
+// CAPI-D47. Serialize updates to the list and its request deadline. Never
+// hold this lock while opening segments or waiting for a film to finish.
+struct Snapshot {
+    loaded: LoadedPlaylist,
+    reload: Reload,
+    stats: Counters,
+    trusted: bool,
+    uri: String,
+    live: bool,
+    latest: Option<FetchedPlaylist>,
+    generation: u64,
+}
+
+impl Snapshot {
+    fn update(&mut self, session: &Session) -> Result<(), IoError> {
+        if self.loaded.playlist.end_list || !self.reload.begin(Instant::now()) {
+            return Ok(());
+        }
+        session.trusted.set(session.trusted.get() && self.trusted);
+        let response = session.fetch(&self.uri, false);
+        self.trusted = session.trusted.get();
+        let response = response?;
+        let list = session.parse_reload(&response, &self.uri, self.loaded.imports.as_ref())?;
+        self.reload.loaded(list.target_duration, reload::end(&list));
+        self.publish(response, list);
+        Ok(())
+    }
+
+    fn publish(&mut self, response: FetchedPlaylist, mut list: huitzil_hls::MediaPlaylist) {
+        // Give active readers stale replies for restart detection. A stale
+        // ENDLIST must not disable future requests on the shared download.
+        if reload::end(&list) >= reload::end(&self.loaded.playlist)
+            && list.media_sequence >= self.loaded.playlist.media_sequence
+        {
+            self.live |= list.media_sequence > self.loaded.playlist.media_sequence;
+            list.start = list.start.or(self.loaded.playlist.start);
+            self.loaded.playlist = list;
+        }
+        self.latest = Some(response);
+        self.generation = self.generation.wrapping_add(1);
+    }
 }
 
 impl Download {
@@ -82,6 +125,7 @@ impl Download {
             flag: Default::default(),
             stats: Default::default(),
             failure: Cell::new(None),
+            request_error: Cell::new(None),
             trusted: Cell::new(true),
             opening: Cell::new(true),
         };
@@ -101,11 +145,22 @@ impl Download {
         let reload = Reload::new(
             start,
             loaded.playlist.target_duration,
-            loaded.playlist.segments.len(),
+            reload::end(&loaded.playlist),
         );
-        let _ = self
-            .loaded
-            .set((loaded, reload, session.stats.get(), session.trusted.get()));
+        let live = loaded.playlist.playlist_type.is_none()
+            && loaded.playlist.media_sequence > 0
+            && !loaded.playlist.end_list;
+        let snapshot = Snapshot {
+            uri: loaded.playlist.uri.clone(),
+            loaded,
+            reload,
+            stats: session.stats.get(),
+            trusted: session.trusted.get(),
+            live,
+            latest: None,
+            generation: 0,
+        };
+        let _ = self.loaded.set(Arc::new(Mutex::new(snapshot)));
         Ok(())
     }
 
@@ -118,10 +173,11 @@ impl Download {
         if !matches!(context.config.format, 0 | HLS) {
             return Err(Status::Arg);
         }
-        let (loaded, reload, stats, trusted) = self.loaded.get().ok_or(Status::Internal)?;
+        let cache = self.loaded.get().ok_or(Status::Internal)?;
+        let mut snapshot = cache.lock().unwrap();
         context.stats.set(Counters {
             struct_size: size_of::<Counters>() as _,
-            ..*stats
+            ..snapshot.stats
         });
         let interrupt = Interrupter::new();
         context.network = Some(interrupt.clone());
@@ -130,20 +186,27 @@ impl Download {
             parts: self.parts.clone(),
             interrupt,
             flag: context.flag.clone(),
-            trusted: Cell::new(*trusted),
+            trusted: Cell::new(snapshot.trusted),
             stats: context.stats.clone(),
             failure: Cell::new(None),
+            request_error: Cell::new(None),
             opening: Cell::new(true),
         });
-        let fetcher = Fetcher::new(session.clone(), loaded, *reload);
+        if snapshot.live || snapshot.loaded.playlist.segments.is_empty() {
+            session.result(snapshot.update(&session).map_err(Into::into))?;
+            snapshot.stats = session.stats.get();
+        }
+        let fetcher = Fetcher::new(session.clone(), &snapshot, cache.clone());
+        let loaded = LoadedPlaylist {
+            playlist: snapshot.loaded.playlist.clone(),
+            imports: snapshot.loaded.imports.clone(),
+        };
+        drop(snapshot);
         let result = hls::finish(
             context,
             hls::Owner::Network(session.clone()),
             hls::Parts::Network(Box::new(fetcher)),
-            LoadedPlaylist {
-                playlist: loaded.playlist.clone(),
-                imports: loaded.imports.clone(),
-            },
+            loaded,
             out,
         );
         session.opening.set(false);
@@ -158,6 +221,7 @@ pub(crate) struct Session {
     flag: Arc<AtomicBool>,
     stats: Rc<Cell<Counters>>,
     failure: Cell<Option<Status>>,
+    request_error: Cell<Option<HttpErrorKind>>,
     opening: Cell<bool>,
     trusted: Cell<bool>,
 }
@@ -178,7 +242,23 @@ impl Session {
     }
     pub(crate) fn result<T>(&self, result: Result<T, huitzil_hls::Error>) -> Result<T, Status> {
         let failure = self.failure.take();
-        result.map_err(|e| failure.unwrap_or_else(|| e.into()))
+        let original = self.request_error.take();
+        result.map_err(|e| {
+            // Rechecking the window after a failed segment may have cleared its status.
+            if let Some(kind) = original
+                && matches!(e, huitzil_hls::Error::Io(_))
+            {
+                self.parts.error(Some(kind));
+                return e.into();
+            }
+            failure.unwrap_or_else(|| e.into())
+        })
+    }
+    fn record_error(&self, error: Option<HttpErrorKind>) {
+        if self.request_error.get().is_none() {
+            self.request_error.set(error);
+        }
+        self.parts.error(error);
     }
     fn read(&self, source: &mut HttpSource, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
         self.poll()?;
@@ -190,12 +270,30 @@ impl Session {
             .saturating_add(result.as_ref().copied().unwrap_or(0) as u64);
         self.stats.set(stats);
         self.poll()?;
-        self.parts.error(if result.is_err() {
+        self.record_error(if result.is_err() {
             source.monitor().last_error()
         } else {
             None
         });
         result
+    }
+    fn parse_reload(
+        &self,
+        response: &FetchedPlaylist,
+        uri: &str,
+        imports: Option<&std::collections::BTreeMap<String, String>>,
+    ) -> Result<huitzil_hls::MediaPlaylist, IoError> {
+        let parsed = huitzil_hls::parse_with_options(
+            &response.bytes,
+            response.effective_uri.as_deref().unwrap_or(uri),
+            imports,
+            &Limits::default(),
+        )
+        .map_err(|e| self.fail(e.into()))?;
+        let Playlist::Media(list) = parsed.playlist else {
+            return Err(self.fail(Status::Data));
+        };
+        Ok(list)
     }
     fn fetch(&self, uri: &str, probe: bool) -> Result<FetchedPlaylist, IoError> {
         let mut source = self.wait(self.start(uri, false, false)?, false)?;
