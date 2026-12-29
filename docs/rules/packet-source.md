@@ -96,7 +96,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D23 | After a landing in an MKV, deliver what began earlier in the selected subtitle track and is still on the screen there (MKV-D54). It comes after the first picture with its real time, which is before the landing. | a_subtitle_that_began_before_the_landing |
 | PKS-D24 | Without LIVE start at the first rolling segment and refuse drops. | live_rejected_on_slide, untyped_list_starts_at_its_first_segment |
 | PKS-D25 | Append window to version 2. Publish under the queue lock. Check flags and descriptor sizes. | window_lifetime, file_window, c_host |
-| PKS-D26 | With LIVE count dropped segments toward growth and use the moving end for seeks. | sliding_film, join_and_seek |
+| PKS-D26 | With LIVE count dropped segments toward growth and use the moving end for seeks. | sliding_film, join_and_seek, listed_and_observed_end |
 | PKS-D27 | With LIVE report a restart or changed tracks after the queue. Otherwise report unsupported. | restart_and_track_change |
 | PKS-D28 | With LIVE refresh only while full or behind. Ignore failures except restarts. | paused_refresh, paused_restart, refresh_race_200 |
 | PKS-D29 | Deliver queued packets before reporting a lost segment. Keep the window current for recovery by seek. | behind_and_recover |

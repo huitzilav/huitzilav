@@ -93,8 +93,14 @@ impl<'a> Engine<'a> {
             _bridge: b,
         };
         // PKS-D24. Without a hint such a list opens near its end.
-        if !live && c.start_us <= 0 && engine.window()?.flags & HUITZIL_HLS_ROLLING != 0 {
-            engine.seek(engine.info()?.start_us, 0)?;
+        if !live && c.start_us == 0 {
+            let w = engine.window()?;
+            if w.dropped != 0 {
+                return Err(p::UNSUPPORTED);
+            }
+            if w.flags & HUITZIL_HLS_ROLLING != 0 {
+                engine.seek(engine.info()?.start_us, 0)?;
+            }
         }
         Ok(engine)
     }

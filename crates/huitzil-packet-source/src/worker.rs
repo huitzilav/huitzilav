@@ -58,12 +58,20 @@ struct Playback<'a> {
     damage: u32,
 }
 impl Playback<'_> {
+    fn edge(&self, i: HlsInfo) -> i64 {
+        if self.s.config.flags & LIVE != 0 {
+            self.s.lock().window.newest_us
+        } else {
+            // PKS-D24. Observed packet times may differ from the EXTINF sum.
+            i.start_us.saturating_add(i.listed_us)
+        }
+    }
     fn position(&mut self, mut target: i64, tol: u64, opening: bool) -> Result<i64, i32> {
         let mut clamped = false;
         loop {
-            let w = self.s.lock().window;
-            if opening && w.flags & ENDED != 0 && target >= w.newest_us {
-                target = w.newest_us.saturating_sub(1);
+            let i = self.engine.info()?;
+            if opening && ended(i) && target >= self.edge(i) {
+                target = self.edge(i).saturating_sub(1);
                 clamped = true
             }
             let start = Instant::now();
@@ -75,7 +83,8 @@ impl Playback<'_> {
             if result != Err(NOT_LISTED) {
                 return result;
             }
-            let outside = target >= self.s.lock().window.newest_us;
+            let edge = self.edge(i);
+            let outside = target >= edge;
             if outside && !opening {
                 return Err(NOT_LISTED);
             }
@@ -84,7 +93,7 @@ impl Playback<'_> {
             }
             match self.budget.pause(self.s, i) {
                 Err(STALLED) if opening && outside && !clamped => {
-                    target = self.s.lock().window.newest_us.saturating_sub(1);
+                    target = edge.saturating_sub(1);
                     clamped = true
                 }
                 other => other?,

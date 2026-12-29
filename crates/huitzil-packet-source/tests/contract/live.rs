@@ -268,7 +268,7 @@ fn paused_restart() {
 
 #[test]
 fn refresh_race_200() {
-    for n in 0..200 {
+    for n in 0..=200 {
         let mut script = Script::film("fmp4");
         script.slide(5, false);
         script.block = Some(("reload", 1, 0));
@@ -276,9 +276,10 @@ fn refresh_race_200() {
         s.info().unwrap();
         s.ctx.wait(|g| g.blocked);
         let w = s.window().unwrap();
+        // Last release alone must unblock the callback.
         if n == 0 {
             continue;
-        } // Last release alone must unblock the callback.
+        }
         std::thread::scope(|scope| {
             let gate = std::sync::Arc::new(std::sync::Barrier::new(3));
             let wait = gate.clone();
@@ -304,5 +305,32 @@ fn refresh_race_200() {
             }
             assert!(matches!(lookup.join().unwrap(), None | Some(CANCELLED)));
         });
+    }
+}
+
+// The last segment starts earlier than EXTINF predicts. Without LIVE, the
+// original wait policy counts the listed durations, even after reading it.
+#[test]
+fn listed_and_observed_end() {
+    for (flags, expected) in [(0, STALLED), (LIVE, NOT_LISTED)] {
+        let mut script = Script::vod("fmp4");
+        let list =
+            String::from_utf8(script.growing(3))
+                .unwrap()
+                .replacen("EXTINF:2.", "EXTINF:3.", 1);
+        script.lists.push_back(list.into_bytes());
+        let s = Session::new(
+            script,
+            Config {
+                flags,
+                list_wait_ms: 5,
+                ..Config::new()
+            },
+        );
+        s.info().unwrap();
+        assert_eq!(s.drain().1, STALLED);
+        let w = s.window().unwrap();
+        assert!(w.newest_us - w.oldest_us < 7_000_000);
+        assert_eq!(s.seek(w.newest_us, 0), Err(expected));
     }
 }
