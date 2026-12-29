@@ -1507,6 +1507,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
 
         // Framed audio splitting (TS-D28, TS-D29).
         if let Some(framer) = &mut st.audio_framer {
+            framer.inspect = !self.tracks_frozen;
             let (frames, updates) = framer.push(
                 &mut self.allocator,
                 parsed.payload,

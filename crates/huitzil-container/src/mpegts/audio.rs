@@ -135,6 +135,8 @@ pub(crate) struct AudioFramer {
     /// Last TrueHD major sync samples/rate.
     truehd_samples: u64,
     truehd_rate: u32,
+    /// Look for the profile in each frame. Nobody asks for it any more once the tracks are fixed.
+    pub(crate) inspect: bool,
 }
 
 impl AudioFramer {
@@ -155,6 +157,7 @@ impl AudioFramer {
             truehd_saved_pos: None,
             truehd_samples: 40,
             truehd_rate: 48_000,
+            inspect: true,
         }
     }
 
@@ -310,10 +313,14 @@ impl AudioFramer {
                             // TS-D44, TS-D45: inspect only the buffered access unit.
                             profile: merge_profile(
                                 updates.params,
-                                crate::audio_profile(
-                                    self.codec,
-                                    &self.buf[info.payload_offset..frame_len],
-                                ),
+                                self.inspect
+                                    .then(|| {
+                                        crate::audio_profile(
+                                            self.codec,
+                                            &self.buf[info.payload_offset..frame_len],
+                                        )
+                                    })
+                                    .flatten(),
                             ),
                             sample_rate: self.sample_rate,
                             channels: self.channels,
