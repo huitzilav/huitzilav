@@ -74,6 +74,17 @@ pub(super) struct Merge {
     refresh: Option<usize>,
     burst: Option<Burst>,
     announced: Vec<Option<(u64, u64)>>,
+    pub(super) ahead: Option<Ahead>,
+}
+
+/// Where the cursors of the last read-ahead stopped. The next one goes on there instead of passing
+/// the same samples again.
+pub(super) struct Ahead {
+    cursors: Vec<StblCursor>,
+    heads: Vec<Option<Head>>,
+    /// The end of the last sample they passed. The announcement can end inside it.
+    reach: u64,
+    end: u64,
 }
 
 fn choose(
@@ -213,13 +224,14 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
 
     pub(super) fn emit_stbl_will_read(&mut self, priority: HintPriority) {
         self.bytes_since_will_read = 0;
-        let mut cursors = Vec::with_capacity(self.track_order.len());
-        let mut heads = Vec::with_capacity(self.track_order.len());
-        for &id in &self.track_order {
-            let ts = &self.track_states[&id];
-            heads.push(Head::peek(id, ts, &ts.stbl_cursor));
-            cursors.push((ts.stbl_cursor.clone(), ts));
-        }
+        let states: Vec<_> = self
+            .track_order
+            .iter()
+            .map(|id| &self.track_states[id])
+            .collect();
+        let mut heads: Vec<_> = (self.track_order.iter().zip(&states))
+            .map(|(&id, ts)| Head::peek(id, ts, &ts.stbl_cursor))
+            .collect();
         let mut burst = self.merge.burst;
         let Some((mut i, _)) = choose(&heads, self.merge.enabled, &mut burst) else {
             return;
@@ -244,16 +256,34 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         if start >= limit {
             return;
         }
-        let mut end = first;
+        let known =
+            self.merge.ahead.take().filter(|a| {
+                initial.is_none() && a.end == self.last_will_read_end && first <= a.end
+            });
+        let (mut cursors, mut reach) = if let Some(a) = known {
+            heads = a.heads;
+            // No burst began before this place, or the cursors would not have been kept.
+            let Some((next, _)) = choose(&heads, self.merge.enabled, &mut burst) else {
+                return;
+            };
+            i = next;
+            (a.cursors, a.reach)
+        } else {
+            (
+                states.iter().map(|ts| ts.stbl_cursor.clone()).collect(),
+                first,
+            )
+        };
+        let mut end = reach.min(limit);
         while end < limit {
             let s = heads[i].unwrap().sample;
             if s.pos > end || s.pos < first {
                 break;
             }
-            end = end.max(s.pos.saturating_add(s.size as u64)).min(limit);
-            let (cursor, ts) = &mut cursors[i];
-            cursor.advance(&ts.sample_table);
-            heads[i] = Head::peek(s.track_id, ts, cursor);
+            reach = reach.max(s.pos.saturating_add(s.size as u64));
+            end = reach.min(limit);
+            cursors[i].advance(&states[i].sample_table);
+            heads[i] = Head::peek(s.track_id, states[i], &cursors[i]);
 
             let Some((next, _)) = choose(&heads, self.merge.enabled, &mut burst) else {
                 break;
@@ -268,6 +298,15 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                 self.merge.announced[b.track] = Some((first, end));
             } else {
                 self.last_will_read_end = end;
+                // A missing head can be a page of the index that comes later.
+                if end == limit && burst.is_none() && heads.iter().all(Option::is_some) {
+                    self.merge.ahead = Some(Ahead {
+                        cursors,
+                        heads,
+                        reach,
+                        end,
+                    });
+                }
             }
             self.initial_will_read_emitted = true;
             self.reader.emit_hint(TransportHint::WillRead {
@@ -284,5 +323,6 @@ impl Merge {
         self.refresh = None;
         self.burst = None;
         self.announced.fill(None);
+        self.ahead = None;
     }
 }

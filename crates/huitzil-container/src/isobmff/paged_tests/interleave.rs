@@ -2,6 +2,10 @@
 use super::*;
 
 fn movie(order: &[u32], edits: &[i32]) -> Vec<u8> {
+    movie_of(order, edits, 1)
+}
+
+fn movie_of(order: &[u32], edits: &[i32], size: u32) -> Vec<u8> {
     let header = |base| {
         let mut moov = words(b"mvhd", &[0, 0, 0, 1000, 0]);
         for (index, &edit) in edits.iter().enumerate() {
@@ -10,14 +14,14 @@ fn movie(order: &[u32], edits: &[i32]) -> Vec<u8> {
             let mut offsets = vec![0, 0];
             for (i, &tid) in order.iter().enumerate() {
                 if tid == id {
-                    offsets.push(base + i as u32);
+                    offsets.push(base + i as u32 * size);
                 }
             }
             let n = offsets.len() as u32 - 2;
             offsets[1] = n;
             let mut tables = words(b"stts", &[0, 1, n, scale / 4]);
             tables.extend(words(b"stsc", &[0, 1, 1, 1, 1]));
-            tables.extend(words(b"stsz", &[0, 1, n]));
+            tables.extend(words(b"stsz", &[0, size, n]));
             tables.extend(words(b"stco", &offsets));
             let mut t = track(id, tables);
             if n == 1 && id != 1 {
@@ -44,7 +48,7 @@ fn movie(order: &[u32], edits: &[i32]) -> Vec<u8> {
         atom(b"moov", &moov)
     };
     let mut data = header(header(0).len() as u32 + 8);
-    data.extend(atom(b"mdat", &vec![1; order.len()]));
+    data.extend(atom(b"mdat", &vec![1; order.len() * size as usize]));
     data
 }
 
@@ -213,4 +217,49 @@ fn distant_switch_defers_burst_hint() {
     let audio = (data.len() - 8) as u64;
     assert!(!d.reader.source.hints.iter().any(|(_, h)| matches!(h,
         TransportHint::WillRead { offset, priority: HintPriority::Soon, .. } if *offset == audio)));
+}
+
+// MP4-D26. The next read-ahead goes on where the last one stopped. Starting again from the current
+// sample must announce the same.
+#[test]
+fn read_ahead_goes_on() {
+    let orders = [
+        [1, 2].repeat(150),
+        [1, 1, 1, 2, 3].repeat(60),
+        // The second track lags behind, so there are bursts in between.
+        [
+            [1, 2].repeat(60),
+            vec![1; 40],
+            vec![2; 40],
+            [2, 1].repeat(60),
+        ]
+        .concat(),
+        // The third one ends early.
+        [[1, 2, 3].repeat(30), [1, 2].repeat(80)].concat(),
+    ];
+    for order in orders {
+        let edits = vec![0; *order.iter().max().unwrap() as usize];
+        let data = movie_of(&order, &edits, 70_001);
+        let hints = |again| {
+            let mut d = open(&data, false);
+            let mut kept = 0;
+            for n in 0.. {
+                if again {
+                    d.merge.ahead = None;
+                }
+                if n == 200 {
+                    d.seek(3_000_000).unwrap();
+                }
+                kept += u32::from(d.merge.ahead.is_some());
+                if d.read_packet().unwrap().is_none() {
+                    break;
+                }
+            }
+            (kept, format!("{:?}", d.reader.source.hints))
+        };
+        let ((kept, on), (_, again)) = (hints(false), hints(true));
+        // Every other sample of the second film starts or ends a burst.
+        assert_eq!(kept > 0, order[1] == 2);
+        assert_eq!(on, again);
+    }
 }
