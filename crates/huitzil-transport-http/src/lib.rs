@@ -42,6 +42,8 @@ mod stream;
 #[cfg(feature = "tls")]
 mod tls_record;
 pub use shared::{ReaderView, SharedReader};
+mod turn;
+pub use turn::ConnectionTurn;
 
 use std::fmt;
 use std::io::Read;
@@ -436,6 +438,9 @@ pub struct HttpConfig {
     /// HTTP CONNECT proxy URL. Default: `None` (direct, ignoring the environment).
     /// A proxied source uses a separate pool even with [`HttpSource::open_with_client`].
     pub proxy: Option<String>,
+    /// Whether this request or one that starts with it gets the open connection (HTTP-D105).
+    /// Only for [`HttpSource`]. Default: `None`, the quicker thread gets it.
+    pub turn: Option<ConnectionTurn>,
 }
 
 /// Where a film will play from, for [`HttpConfig::plays_from`]. The wrong one costs time, nothing else.
@@ -479,6 +484,7 @@ impl fmt::Debug for HttpConfig {
             .field("retry", &self.retry)
             .field("has_interrupter", &self.interrupter.is_some())
             .field("has_proxy", &self.proxy.is_some())
+            .field("turn", &self.turn)
             .finish()
     }
 }
@@ -518,6 +524,7 @@ impl HttpConfig {
             open_retry: None,
             interrupter: None,
             proxy: None,
+            turn: None,
         }
     }
 }

@@ -72,15 +72,17 @@ impl CHost {
                     None,
                     client.http_client.as_ref(),
                     None,
+                    None,
                 )
                 .map_err(std::io::Error::other)?;
                 return Ok(SegmentSource { inner, range: None });
             }
-            client.open_fresh(&SegmentRequest {
+            let request = SegmentRequest {
                 uri: &uri,
                 byte_range,
                 kind: huitzil_hls::RequestKind::Init,
-            })
+            };
+            client.open_fresh(&request, None)
         };
         Response::Pending(std::thread::Builder::new().spawn(request).ok())
     }

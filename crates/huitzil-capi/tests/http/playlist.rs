@@ -284,6 +284,8 @@ mod auth;
 mod recovery;
 #[path = "playlist/sound.rs"]
 mod sound;
+#[path = "playlist/turn.rs"]
+mod turn;
 
 #[path = "playlist/live.rs"]
 mod live;

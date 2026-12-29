@@ -243,7 +243,7 @@ impl huitzil_hls::PlaylistFetcher for Loader<'_> {
         self.main.parts.sound.store(true, Ordering::Release);
         let audio = self.main.clone();
         let start = Instant::now();
-        let pending = audio.start(uri, false, false);
+        let pending = audio.start(uri, false, false, None);
         self.sound = Some((audio, start, Some(pending)));
     }
     fn fetch(&mut self, uri: &str, sound: bool) -> Result<FetchedPlaylist, IoError> {
@@ -371,7 +371,7 @@ impl Session {
         Ok(list)
     }
     fn fetch(&self, uri: &str, probe: bool) -> Result<FetchedPlaylist, IoError> {
-        let pending = self.start(uri, false, false)?;
+        let pending = self.start(uri, false, false, None)?;
         self.receive(pending, probe)
     }
     fn receive(&self, pending: Pending, probe: bool) -> Result<FetchedPlaylist, IoError> {

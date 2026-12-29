@@ -368,3 +368,73 @@ fn unprobed_and_late_drops_close() {
         assert!(closed.load(Ordering::Acquire));
     }
 }
+
+/// Which connection a request with this turn gets, on a thread of its own.
+fn on_thread(
+    client: &crate::HttpClient,
+    url: String,
+    turn: crate::ConnectionTurn,
+) -> thread::JoinHandle<u8> {
+    let client = client.clone();
+    thread::spawn(move || {
+        let mut cfg = crate::HttpConfig::new(url);
+        cfg.turn = Some(turn);
+        connection(&client, cfg)
+    })
+}
+/// The server fills each answer with the connection's number.
+fn connection(client: &crate::HttpClient, cfg: crate::HttpConfig) -> u8 {
+    use huitzil_core::ByteSource;
+    let mode = crate::Mode::Progressive;
+    let mut source = crate::HttpSource::open_with_client(client, cfg, mode).unwrap();
+    let mut data = [0; 2];
+    assert_eq!(source.read_at(0, &mut data).unwrap(), 1);
+    assert_eq!(source.read_at(1, &mut data).unwrap(), 0);
+    data[0]
+}
+
+#[test]
+fn a_later_first_request_gets_the_open_connection() {
+    let s = Server::new();
+    let client = crate::HttpClient::new(&Default::default()).unwrap();
+    assert_eq!(
+        connection(&client, crate::HttpConfig::new(s.url("small"))),
+        1
+    );
+    let (first, second) = crate::ConnectionTurn::pair();
+    let second = on_thread(&client, s.url("small"), second);
+    thread::sleep(Duration::from_millis(3));
+    // A large answer keeps the connection busy while the second request looks.
+    let mut cfg = crate::HttpConfig::new(s.url("large"));
+    cfg.turn = Some(first);
+    let mode = crate::Mode::Progressive;
+    let mut source = crate::HttpSource::open_with_client(&client, cfg, mode).unwrap();
+    let mut data = [0];
+    huitzil_core::ByteSource::read_at(&mut source, 0, &mut data).unwrap();
+    assert_eq!((data[0], second.join().unwrap()), (1, 2));
+}
+
+#[test]
+fn a_turn_does_not_outlast_its_partner() {
+    let s = Server::new();
+    let client = crate::HttpClient::new(&Default::default()).unwrap();
+    assert_eq!(
+        connection(&client, crate::HttpConfig::new(s.url("small"))),
+        1
+    );
+    // The partner never starts, fails before it connects, or has been long done.
+    let (first, second) = crate::ConnectionTurn::pair();
+    let began = Instant::now();
+    assert_eq!(
+        on_thread(&client, s.url("small"), second.clone())
+            .join()
+            .unwrap(),
+        1
+    );
+    assert!(began.elapsed() < Duration::from_secs(10));
+    assert_eq!(on_thread(&client, s.url("small"), first).join().unwrap(), 1);
+    assert_eq!(
+        on_thread(&client, s.url("small"), second).join().unwrap(),
+        1
+    );
+}

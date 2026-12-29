@@ -34,7 +34,8 @@ pub trait SegmentFetcher {
 
     /// Open an uncached initialization segment and announce its first media
     /// segment before reading any init bytes. Hosts whose open waits for
-    /// response headers may overlap these two requests. Only the init is
+    /// response headers may overlap these two requests. Then let the media
+    /// request have a connection that is already open. Only the init is
     /// required to succeed. The subsequent media `open` remains authoritative.
     fn open_init(
         &mut self,

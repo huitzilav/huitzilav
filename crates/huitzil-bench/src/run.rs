@@ -16,6 +16,7 @@ use huitzil_core::{
     Track, TrackKind, TransportHint,
 };
 use huitzil_hls::{HlsDemuxer, Playlist, SegmentFetcher, SegmentRequest};
+use huitzil_transport_http::ConnectionTurn;
 
 use crate::client::HttpSource;
 use crate::json::{Object, Value};
@@ -363,6 +364,7 @@ impl BenchSource {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -376,6 +378,7 @@ impl BenchSource {
         transport_mode: Option<huitzil_transport_http::Mode>,
         http_client: Option<&huitzil_transport_http::HttpClient>,
         interrupter: Option<huitzil_transport_http::Interrupter>,
+        turn: Option<ConnectionTurn>,
     ) -> Result<Self, String> {
         match s.client {
             ClientKind::Simple => HttpSource::open(addr, path, s.net.mode, s.block)
@@ -386,6 +389,7 @@ impl BenchSource {
                 cfg.block_size = u32::try_from(s.block).unwrap_or(1024 * 1024);
                 cfg.open_tail_bytes = s.open_tail_bytes;
                 cfg.interrupter = interrupter;
+                cfg.turn = turn;
                 let mode = transport_mode.unwrap_or(match s.net.mode {
                     Mode::Ranged => huitzil_transport_http::Mode::Auto,
                     Mode::Forward => huitzil_transport_http::Mode::Progressive,
@@ -565,7 +569,11 @@ struct BenchSegmentFetcher {
 }
 
 impl SegmentClient {
-    fn open_fresh(&self, req: &SegmentRequest<'_>) -> Result<SegmentSource, IoError> {
+    fn open_fresh(
+        &self,
+        req: &SegmentRequest<'_>,
+        turn: Option<ConnectionTurn>,
+    ) -> Result<SegmentSource, IoError> {
         let path = uri_path(req.uri);
         // For `--client transport`, fetch whole segments in one streaming GET
         // (`Mode::Progressive`); keep `Mode::Auto` for `EXT-X-BYTERANGE` segments.
@@ -587,6 +595,7 @@ impl SegmentClient {
             transport_mode,
             self.http_client.as_ref(),
             self.interrupter.clone(),
+            turn,
         )
         .map_err(std::io::Error::other)?;
         Ok(SegmentSource {
@@ -626,7 +635,7 @@ impl SegmentFetcher for BenchSegmentFetcher {
         {
             drop(pending);
         }
-        self.client.open_fresh(req)
+        self.client.open_fresh(req, None)
     }
 
     fn open_init(
@@ -635,8 +644,9 @@ impl SegmentFetcher for BenchSegmentFetcher {
         media: &SegmentRequest<'_>,
     ) -> Result<Self::Source, IoError> {
         self.segments_opened.fetch_add(1, Ordering::Relaxed);
-        self.upcoming(media);
-        let result = self.client.open_fresh(init);
+        let (segment, turn) = ConnectionTurn::pair();
+        self.prefetch(media, Some(segment));
+        let result = self.client.open_fresh(init, Some(turn));
         if result.is_err() {
             self.prefetched = None;
         }
@@ -644,6 +654,12 @@ impl SegmentFetcher for BenchSegmentFetcher {
     }
 
     fn upcoming(&mut self, req: &SegmentRequest<'_>) {
+        self.prefetch(req, None);
+    }
+}
+
+impl BenchSegmentFetcher {
+    fn prefetch(&mut self, req: &SegmentRequest<'_>, turn: Option<ConnectionTurn>) {
         if self.client.settings.client != ClientKind::Transport {
             return;
         }
@@ -660,11 +676,14 @@ impl SegmentFetcher for BenchSegmentFetcher {
         let uri = req.uri.to_owned();
         if let Ok(worker) = std::thread::Builder::new().spawn(move || {
             let source = client
-                .open_fresh(&SegmentRequest {
-                    kind,
-                    byte_range,
-                    uri: &uri,
-                })
+                .open_fresh(
+                    &SegmentRequest {
+                        kind,
+                        byte_range,
+                        uri: &uri,
+                    },
+                    turn,
+                )
                 .ok()?;
             counter.fetch_add(1, Ordering::Relaxed);
             Some(source)
@@ -759,6 +778,7 @@ fn open_hls(
             None,
             http_client.as_ref(),
             None,
+            None,
         )?;
         let bytes = read_all_source(&mut src)?;
         playlist_len += bytes.len() as u64;
@@ -821,6 +841,7 @@ pub fn engine(s: &Settings, c: &Common) -> Result<Object, String> {
             &srv.url(),
             s,
             counters.clone(),
+            None,
             None,
             None,
             None,
@@ -1436,6 +1457,7 @@ pub fn scrub(s: &Settings, c: &Common) -> Result<Object, String> {
             None,
             None,
             Some(interrupter.clone()),
+            None,
         )?;
         BenchDemuxer::open(&c.format, src, alloc.clone(), Limits::default())?
     };

@@ -78,7 +78,9 @@ impl Connector for ProbeConnector {
         let Some(key) = Key::from_details(details) else {
             return self.dial.connect(details, chained);
         };
-        let socket = if let Some(socket) = self.idle.take(&key) {
+        let idle = self.idle.take(&key);
+        crate::turn::chosen();
+        let socket = if let Some(socket) = idle {
             socket
         } else {
             let transport = if self.proxy {

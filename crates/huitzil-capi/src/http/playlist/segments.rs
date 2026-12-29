@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use huitzil_hls::RequestKind;
+use huitzil_transport_http::ConnectionTurn;
 use std::collections::BTreeMap;
 
 struct Announcement {
@@ -49,9 +50,15 @@ impl Fetcher {
         }
     }
 
-    fn prepare(&self, req: &SegmentRequest<'_>) -> Option<Announcement> {
+    fn prepare(
+        &self,
+        req: &SegmentRequest<'_>,
+        turn: Option<ConnectionTurn>,
+    ) -> Option<Announcement> {
         let previous = self.session.failure.take();
-        let pending = self.session.start(req.uri, req.byte_range.is_some(), true);
+        let pending = self
+            .session
+            .start(req.uri, req.byte_range.is_some(), true, turn);
         self.session.failure.set(previous);
         pending.ok().map(|pending| Announcement {
             uri: req.uri.to_owned(),
@@ -60,10 +67,25 @@ impl Fetcher {
             pending,
         })
     }
-    fn fresh(&self, req: &SegmentRequest<'_>) -> Result<Stream, IoError> {
+    /// Announce a segment. An init segment that starts with it takes the returned turn, so that
+    /// the segment gets the open connection (HTTP-D105).
+    fn announce(&mut self, req: &SegmentRequest<'_>) -> Option<ConnectionTurn> {
+        if self.ahead.as_ref().is_some_and(|a| a.matches(req)) {
+            return None;
+        }
+        let (segment, init) = ConnectionTurn::pair();
+        self.ahead = None;
+        self.ahead = self.prepare(req, Some(segment));
+        self.ahead.is_some().then_some(init)
+    }
+    fn fresh(
+        &self,
+        req: &SegmentRequest<'_>,
+        turn: Option<ConnectionTurn>,
+    ) -> Result<Stream, IoError> {
         let pending = self
             .session
-            .start(req.uri, req.byte_range.is_some(), false)?;
+            .start(req.uri, req.byte_range.is_some(), false, turn)?;
         let source = self.session.wait(pending, false)?;
         Ok(Stream {
             session: self.session.clone(),
@@ -76,29 +98,27 @@ impl Fetcher {
 impl SegmentFetcher for Fetcher {
     type Source = Stream;
     fn upcoming_run(&mut self, init: Option<&SegmentRequest<'_>>, media: &SegmentRequest<'_>) {
-        if !self
+        let known = self
             .init
             .as_ref()
-            .is_some_and(|a| init.is_some_and(|i| a.matches(i)))
-        {
+            .is_some_and(|a| init.is_some_and(|i| a.matches(i)));
+        if !known {
             self.init = None;
-            self.init = init.and_then(|i| self.prepare(i));
         }
-        self.upcoming(media);
+        let turn = self.announce(media);
+        if !known {
+            self.init = init.and_then(|i| self.prepare(i, turn));
+        }
     }
     fn upcoming(&mut self, req: &SegmentRequest<'_>) {
-        if self.ahead.as_ref().is_some_and(|a| a.matches(req)) {
-            return;
-        }
-        self.ahead = None;
-        self.ahead = self.prepare(req);
+        self.announce(req);
     }
     fn open_init(
         &mut self,
         init: &SegmentRequest<'_>,
         media: &SegmentRequest<'_>,
     ) -> Result<Stream, IoError> {
-        self.upcoming(media);
+        let turn = self.announce(media);
         if let Some(a) = self.init.take()
             && a.matches(init)
             && let Ok(source) = self.session.wait(a.pending, true)
@@ -109,7 +129,7 @@ impl SegmentFetcher for Fetcher {
                 range: init.byte_range,
             });
         }
-        self.fresh(init)
+        self.fresh(init, turn)
     }
     fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Stream, IoError> {
         self.init = None;
@@ -123,7 +143,7 @@ impl SegmentFetcher for Fetcher {
                 range: req.byte_range,
             });
         }
-        self.fresh(req)
+        self.fresh(req, None)
     }
     fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
         self.session.poll()?;

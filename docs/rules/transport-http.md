@@ -115,3 +115,16 @@ Test: `final_url_after_relative_redirect`.
 Apply HTTP-D50 on the first request too. A foreign hop also disables login and origin
 headers for references supplied by that part. User-Agent follows every request. Parts have separate cancellation and counters
 before open. Test: `shared_part_follows_origin_policy`.
+
+## HTTP-D105 — Two requests, one open connection
+
+The init segment and the first media segment of fMP4 HLS start together, and usually one connection is open: the one
+that brought the playlist. The media segment should get it. It is large, so it gains from a connection that has already
+grown, and the init segment is back over a new one before the first picture is complete. Left to chance, the
+init segment often won, and the first picture came one to two round trips later (measured with 26 and 80 ms, with and without TLS).
+
+`ConnectionTurn::pair` orders the two: the second request waits until the first has taken an idle connection or is about to open one.
+It waits at most 20 ms, so a partner that never starts does no harm. Any number of idle connections
+works: the first request takes the best, the second the next. Redirects and retries don't wait again.
+Tests: `idle::tests::{a_later_first_request_gets_the_open_connection,a_turn_does_not_outlast_its_partner}`,
+`first_segment_gets_the_open_connection` in the C interface.

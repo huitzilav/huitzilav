@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Observe opening, playing and abandoned requests without waiting on sockets.
 use super::*;
-use huitzil_transport_http::{CancelHandle, HttpSource, Mode, TransportMonitor, TransportStats};
+use huitzil_transport_http::{
+    CancelHandle, ConnectionTurn, HttpSource, Mode, TransportMonitor, TransportStats,
+};
 use std::sync::mpsc::{self, RecvTimeoutError};
 
 #[derive(Default)]
@@ -99,7 +101,13 @@ impl Drop for Pending {
 }
 
 impl Session {
-    pub(super) fn start(&self, uri: &str, range: bool, ahead: bool) -> Result<Pending, IoError> {
+    pub(super) fn start(
+        &self,
+        uri: &str,
+        range: bool,
+        ahead: bool,
+        turn: Option<ConnectionTurn>,
+    ) -> Result<Pending, IoError> {
         self.poll()?;
         let mode = if range { Mode::Auto } else { Mode::Progressive };
         let mut state = self.parts.state.lock().unwrap();
@@ -111,12 +119,15 @@ impl Session {
             return Err(IoError::Interrupted);
         }
         self.poll()?;
-        let part = self
+        let mut part = self
             .reader
             .part(uri, mode, self.opening.get(), self.interrupt.clone())
             .map_err(|_| self.fail(Status::Unsupported))?;
         if !self.trusted.get() {
             part.restrict_origin();
+        }
+        if let Some(turn) = turn {
+            part.set_turn(turn);
         }
         let cancel = part.cancel_handle();
         let monitor = part.monitor();

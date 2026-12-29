@@ -140,6 +140,7 @@ pub(crate) fn get(
         if stopped() {
             return Err(ureq::Error::RedirectFailed);
         }
+        let _turn = cfg.turn.as_ref().and_then(|turn| turn.begin());
         let response = crate::idle::with_choice(background, || req.call())?;
         #[cfg(any(debug_assertions, feature = "outage"))]
         if let Some(request) = crate::outage::Request::current() {

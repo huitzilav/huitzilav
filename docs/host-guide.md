@@ -344,7 +344,9 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
 - **Look-ahead (`HLS-D09`):** `HlsDemuxer` calls `SegmentFetcher::upcoming` for at most **one** segment ahead and never
   prefetches further, avoiding server-side transcode restarts. For an uncached map, the default
   `open_init` calls `open(init)`, then `upcoming(first_media)` before the first init read. Hosts can
-  overlap those requests. **`upcoming` must return at once** (start the request on another thread): the demuxer waits for
+  overlap those requests. Over HTTP/1.1 the media segment should then get the connection that is already open: the first picture
+  comes one to two round trips sooner than with the init segment on it. With `HttpSource`, give the two requests a
+  [`ConnectionTurn::pair`](rules/transport-http.md#http-d105--two-requests-one-open-connection). **`upcoming` must return at once** (start the request on another thread): the demuxer waits for
   the call, and a blocking round trip there costs about one RTT per open and seek. Cache hits skip both calls. Keep one replaceable hint and check the actual
   media request before reuse, since a failed seek or step-back can change it. Keep map bytes stable
   for a given resolved URI and range. While opening and seeking, the adapter opens segments on demand and

@@ -62,6 +62,7 @@ impl SharedReader {
         cfg.auto_sequential = false;
         cfg.warm_open_connection = false;
         cfg.open_tail_bytes = 0;
+        cfg.turn = None;
         cfg.stream_buffer = self.cancel.capacity(cfg.stream_buffer as usize) as u32;
         if !opening {
             cfg.open_retry = None;
@@ -90,6 +91,11 @@ impl HttpPart {
         if let Some(part) = &self.cancel.part {
             part.trusted.store(false, Ordering::Release);
         }
+    }
+
+    /// Which of two parts gets the open connection (HTTP-D105).
+    pub fn set_turn(&mut self, turn: ConnectionTurn) {
+        self.cfg.turn = Some(turn);
     }
 
     /// Observe this part, including a failed open.
