@@ -90,7 +90,7 @@ impl<'a> Engine<'a> {
         }
         Ok(engine)
     }
-    fn window(&self) -> Result<HlsWindow, i32> {
+    pub fn window(&self) -> Result<HlsWindow, i32> {
         let mut w = HlsWindow {
             struct_size: size_of::<HlsWindow>() as _,
             ..Default::default()
@@ -106,10 +106,6 @@ impl<'a> Engine<'a> {
         };
         // SAFETY: live handle and initialized descriptor.
         status(unsafe { huitzil_hls_get_info(self.handle, &mut i) })?;
-        // PKS-D24. All times count from the first segment.
-        if self.window()?.dropped != 0 {
-            return Err(p::UNSUPPORTED);
-        }
         Ok(i)
     }
     pub fn count(&self) -> Result<u32, i32> {

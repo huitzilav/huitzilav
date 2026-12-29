@@ -636,3 +636,14 @@ fn sound_before_the_start_of_an_mp4_file() {
     }
     assert_eq!(cuts[..2], [(-1024, 1024), (0, 0)]);
 }
+
+#[test]
+fn file_window() {
+    let s = Session::new(MKV, 0, 0, 0);
+    s.open().unwrap();
+    // SAFETY: the session holds a reference and the output has its size.
+    assert_eq!(
+        unsafe { ((*api()).window)(s.0, &mut Window::new()) },
+        UNSUPPORTED
+    );
+}

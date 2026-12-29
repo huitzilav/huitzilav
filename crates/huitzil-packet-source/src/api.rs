@@ -13,6 +13,9 @@ pub(crate) trait Backend: Send + Sync {
     fn interrupt_read(&self, on: bool);
     fn state(&self) -> State;
     fn wait_open(&self) -> Result<Info, i32>;
+    fn window(&self) -> Result<Window, i32> {
+        Err(UNSUPPORTED)
+    }
     fn track(&self, i: u32) -> Result<Track, i32>;
     fn read(&self) -> Result<Packet, i32>;
     fn seek(&self, t: i64, tol: u64) -> Result<i64, i32>;
@@ -67,7 +70,11 @@ unsafe extern "C" fn create(
                 *c,
             )
         };
-        if uri.is_empty() || uri.to_str().is_err() || config.start_us < 0 {
+        if uri.is_empty()
+            || uri.to_str().is_err()
+            || config.start_us < 0
+            || config.flags & !(LIVE | SEPARATE_AUDIO) != 0
+        {
             return Err(ARG);
         }
         let source = Source::spawn(host, config, uri.to_owned())?;
@@ -95,6 +102,9 @@ fn output<T>(p: Ptr, out: *mut T, f: impl FnOnce(&dyn Backend) -> Result<T, i32>
 }
 unsafe extern "C" fn wait_open(p: Ptr, out: *mut Info) -> i32 {
     output(p, out, |s| s.wait_open())
+}
+unsafe extern "C" fn window(p: Ptr, out: *mut Window) -> i32 {
+    output(p, out, |s| s.window())
 }
 unsafe extern "C" fn track(p: Ptr, i: u32, out: *mut Track) -> i32 {
     output(p, out, |s| s.track(i))
@@ -157,6 +167,7 @@ static API: Api = Api {
     release,
     free_packet: memory::free_packet,
     reserved: [0; 2],
+    window,
 };
 // SAFETY: unique exported table lookup, immutable for library lifetime.
 #[unsafe(no_mangle)]

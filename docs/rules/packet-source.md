@@ -7,6 +7,7 @@ FFmpeg's types. The header is the full reference. This is the part of the contra
 ## Contract
 
 - **One export.** `huitzil_packet_source_get_api(2)` returns a table of functions. Any other version returns NULL.
+- Check the table size before calling `window`. It copies the latest HLS interval without I/O. Files return `HUITZIL_PKS_E_UNSUPPORTED`.
 
 ## HLS
 
@@ -82,6 +83,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D22 | If the index of an MKV has yet to arrive (`landing_ready`), return from opening without it, with `landed_us` and `list_position_us` unknown. A thread looks up the landing and announces the film there, then ends. The first read does the same if it comes first, waits for the thread otherwise, and tries again after an interrupt. A skip replaces the landing. After the last release the thread can hold the source until its read has ended. | tests/late_index.rs |
 | PKS-D23 | After a landing in an MKV, deliver what began earlier in the selected subtitle track and is still on the screen there (MKV-D54). It comes after the first picture with its real time, which is before the landing. | a_subtitle_that_began_before_the_landing |
 | PKS-D24 | Times count from the first segment, so stop as unsupported once a list has dropped it (HLS-D38). An open list without a type that starts at a higher sequence number may be a conversion from the middle: play it from its first segment. | live_rejected_on_slide, untyped_list_starts_at_its_first_segment |
+| PKS-D25 | Append window to version 2. Publish under the queue lock. Check flags and descriptor sizes. | window_lifetime, file_window, c_host |
 
 ## HLS queue details
 

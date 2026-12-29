@@ -6,7 +6,7 @@
 
 #if UINTPTR_MAX == UINT64_MAX
 _Static_assert(sizeof(huitzil_pks_request)==56 && sizeof(huitzil_pks_net)==80 && sizeof(huitzil_pks_config)==48, "inputs");
-_Static_assert(sizeof(huitzil_pks_info)==64 && sizeof(huitzil_pks_state)==56 && sizeof(huitzil_pks_api)==112, "table");
+_Static_assert(sizeof(huitzil_pks_info)==64 && sizeof(huitzil_pks_state)==56 && sizeof(huitzil_pks_api)==120 && sizeof(huitzil_pks_window)==48, "table");
 _Static_assert(sizeof(huitzil_pks_track)==192 && sizeof(huitzil_pks_packet)==104, "output");
 #endif
 
@@ -54,9 +54,14 @@ int main(void) {
     huitzil_pks_source *s = NULL;
     assert(a->create("index.m3u8", &net, &config, &s)==HUITZIL_PKS_E_ARG && !s && !h.released);
     config.struct_size = sizeof(config);
+    config.flags = 4;
+    assert(a->create("index.m3u8", &net, &config, &s)==HUITZIL_PKS_E_ARG && !s && !h.released);
+    config.flags = 0;
     assert(a->create("index.m3u8", &net, &config, &s)==HUITZIL_PKS_OK);
     huitzil_pks_info info = {.struct_size=sizeof(info)};
     assert(a->wait_open(s, &info)==HUITZIL_PKS_OK && info.track_count==2 && info.container==HUITZIL_PKS_HLS && info.zero_us==INT64_MIN);
+    huitzil_pks_window w = {.struct_size=sizeof(w)};
+    assert(a->window(s, &w)==HUITZIL_PKS_OK && w.flags==HUITZIL_PKS_ENDED);
     huitzil_pks_track t = {.struct_size=sizeof(t)};
     assert(a->track(s, 0, &t)==HUITZIL_PKS_OK && t.codec==HUITZIL_PKS_H264 && t.extradata_size);
     huitzil_pks_packet p = {.struct_size=sizeof(p), .size=123};

@@ -18,6 +18,7 @@ pub struct Shared {
 #[derive(Default)]
 pub struct Inner {
     pub open: Option<Result<Info, i32>>,
+    pub window: Window,
     pub tracks: Vec<Media>,
     pub queue: Queue,
     pub phase: u32,
@@ -134,6 +135,11 @@ impl Backend for Shared {
             }
             g = self.wait(g)
         }
+    }
+    fn window(&self) -> Result<Window, i32> {
+        let g = self.lock();
+        g.ready()?;
+        Ok(g.window)
     }
     fn track(&self, index: u32) -> Result<Track, i32> {
         let g = self.lock();

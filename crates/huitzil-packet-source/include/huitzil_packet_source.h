@@ -14,7 +14,7 @@ enum {
     HUITZIL_PKS_OK=0, HUITZIL_PKS_END=1, HUITZIL_PKS_END_EMPTY=2, HUITZIL_PKS_E_ARG=-1,
     HUITZIL_PKS_E_UNSUPPORTED=-2, HUITZIL_PKS_E_DATA=-3, HUITZIL_PKS_E_NETWORK=-4, HUITZIL_PKS_E_LIST_STALLED=-5,
     HUITZIL_PKS_E_NOT_LISTED=-6, HUITZIL_PKS_E_CANCELLED=-7, HUITZIL_PKS_E_NOMEM=-8, HUITZIL_PKS_E_INTERNAL=-9,
-    HUITZIL_PKS_E_INTERRUPTED=-10
+    HUITZIL_PKS_E_INTERRUPTED=-10, HUITZIL_PKS_E_BEHIND_WINDOW=-11, HUITZIL_PKS_E_NOT_CONTINUATION=-12
 };
 enum { HUITZIL_PKS_LIST=1, HUITZIL_PKS_INIT, HUITZIL_PKS_MEDIA };                       /* request kinds */
 enum { HUITZIL_PKS_WORKING=1, HUITZIL_PKS_WAITING_FOR_LIST, HUITZIL_PKS_QUEUE_FULL, HUITZIL_PKS_FINISHED };
@@ -42,7 +42,8 @@ enum { HUITZIL_PKS_WORKING=1, HUITZIL_PKS_WAITING_FOR_LIST, HUITZIL_PKS_QUEUE_FU
  * close must still work. Cancellation leaves the interrupt set.
  */
 typedef struct huitzil_pks_request { uint32_t struct_size, kind; const char *uri; uint64_t offset, len, sequence;
-    uint64_t reserved[2];
+    uint32_t list, reserved32; /* 0 master or picture, 1 sound */
+    uint64_t reserved[1];
 } huitzil_pks_request;
 
 typedef struct huitzil_pks_net {                /* supplied by the app */
@@ -56,12 +57,20 @@ typedef struct huitzil_pks_net {                /* supplied by the app */
     uint64_t reserved[2];
 } huitzil_pks_net;
 
+enum { HUITZIL_PKS_LIVE=1, HUITZIL_PKS_SEPARATE_AUDIO=2 };
 typedef struct huitzil_pks_config {
     uint32_t struct_size, list_wait_ms;                 /* 0 = 60,000 */
     int64_t  start_us;                                  /* from the start of the list, 0 = the beginning */
     uint64_t tolerance_us, queue_bytes;                 /* queue_bytes 0 = 16 MiB, may exceed by one allocation */
-    uint64_t reserved[2];
+    uint64_t flags, reserved[1]; /* unknown flags give HUITZIL_PKS_E_ARG */
 } huitzil_pks_config;
+
+enum { HUITZIL_PKS_ENDED=1, HUITZIL_PKS_ROLLING=2 };
+typedef struct huitzil_pks_window {
+    uint32_t struct_size, flags;
+    int64_t oldest_us, newest_us, live_us; /* packet clock, estimated end, recommended join point */
+    uint64_t reserved[2];
+} huitzil_pks_window;
 
 typedef struct huitzil_pks_info {
     uint32_t struct_size, track_count, container, reserved32;
@@ -169,7 +178,7 @@ typedef struct huitzil_pks_packet {
  *
  * create copies the inputs and returns one reference. If it fails, the worker
  * never calls released. Repeated calls to wait_open return the same result.
- * Until opening succeeds, track, read and seek return HUITZIL_PKS_E_ARG.
+ * Until opening succeeds, window, track, read and seek return HUITZIL_PKS_E_ARG.
  * Seek targets use packet clock microseconds. A seek may land early within
  * the requested tolerance. HUITZIL_PKS_E_NOT_LISTED preserves playback. Other seek
  * errors persist until a successful seek.
@@ -188,7 +197,7 @@ typedef struct huitzil_pks_packet {
  * Closing
  *
  * cancel discards queued packets and wakes all waiters. From then on,
- * wait_open, track, read and seek return HUITZIL_PKS_E_CANCELLED.
+ * wait_open, window, track, read and seek return HUITZIL_PKS_E_CANCELLED.
  * The last release cancels automatically. Neither call joins the worker.
  * Keep ctx alive through released. The worker calls it exactly once after
  * closing every stream. It is the last callback.
@@ -213,6 +222,10 @@ typedef struct huitzil_pks_api {
     void (*release)(huitzil_pks_source *);
     void (*free_packet)(void *token);
     uint64_t reserved[2];
+    /* Version 2 keeps the old prefix. Check struct_size >= sizeof(huitzil_pks_api)
+     * before using window. Any thread, short lock only, no requests.
+     * All HLS streams support it. Files return HUITZIL_PKS_E_UNSUPPORTED. */
+    int32_t (*window)(huitzil_pks_source *, huitzil_pks_window *);
 } huitzil_pks_api;
 
 /* Static table, NULL unless version is 2. */

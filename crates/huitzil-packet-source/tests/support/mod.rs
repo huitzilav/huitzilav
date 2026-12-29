@@ -243,6 +243,14 @@ impl Session {
             e => Err(e),
         }
     }
+    pub fn window(&self) -> Result<Window, i32> {
+        let mut w = Window::new();
+        // SAFETY: session holds a reference and w is initialized.
+        match unsafe { (api().window)(self.p, &mut w) } {
+            OK => Ok(w),
+            e => Err(e),
+        }
+    }
     pub fn track(&self, n: u32) -> Track {
         let mut t = Track::new();
         // SAFETY: caller keeps session alive while using track pointers.

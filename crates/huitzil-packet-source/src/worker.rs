@@ -11,6 +11,21 @@ use crate::{
 use huitzil::ffi::{HUITZIL_HLS_ENDED, HlsInfo};
 use std::{ffi::CStr, time::Instant};
 
+fn snapshot(s: &Shared, engine: &Engine) -> Result<HlsInfo, i32> {
+    let i = engine.info()?;
+    let w = engine.window()?;
+    s.lock().window = Window {
+        flags: w.flags,
+        oldest_us: w.oldest_us,
+        newest_us: w.newest_us,
+        live_us: w.live_us,
+        ..Window::new()
+    };
+    if w.dropped != 0 {
+        return Err(UNSUPPORTED);
+    }
+    Ok(i)
+}
 fn ended(i: HlsInfo) -> bool {
     i.flags & HUITZIL_HLS_ENDED != 0
 }
@@ -23,7 +38,7 @@ fn open<'a>(s: &Shared, b: &'a Bridge, uri: &CStr, budget: &mut Budget) -> Resul
         let result = Engine::open(b, uri, s.config);
         b.discard();
         let info = match &result {
-            Ok(e) => e.info()?,
+            Ok(e) => snapshot(s, e)?,
             Err(_) => HlsInfo::default(),
         };
         budget.observe(b, start, info)?;
@@ -54,7 +69,7 @@ impl Playback<'_> {
             let start = Instant::now();
             let result = self.engine.seek(target, tol);
             self.b.discard();
-            let i = self.engine.info()?;
+            let i = snapshot(self.s, &self.engine)?;
             self.budget.observe(self.b, start, i)?;
             if result != Err(NOT_LISTED) {
                 return result;
@@ -148,7 +163,7 @@ impl Playback<'_> {
     fn load(&mut self) -> Result<(), i32> {
         let start = Instant::now();
         let result = self.engine.read();
-        let i = self.engine.info()?;
+        let i = snapshot(self.s, &self.engine)?;
         self.budget.observe(self.b, start, i)?;
         if matches!(result, Err(NOT_LISTED)) {
             match self.budget.pause(self.s, i) {
