@@ -137,3 +137,17 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         self.shared.borrow().playlist.retained()
     }
 }
+
+impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
+    // HLS-D39. TS-D17 starts a fresh epoch at each open. Round in ticks before
+    // converting the whole offset to microseconds to avoid drift over many wraps.
+    pub(super) fn wrap_offset(&self, idx: usize, raw: i64) -> i64 {
+        if !matches!(self.inner, InnerDemuxer::Ts(_)) {
+            return 0;
+        }
+        const PERIOD: i128 = (1_i128 << 33) * 1_000_000;
+        let delta = (i128::from(self.estimated_segment_start_us(idx)) - i128::from(raw)) * 90_000;
+        let wraps = (delta.abs() + (PERIOD - 1) / 2) / PERIOD;
+        sat_i64(delta.signum() * wraps * PERIOD / 90_000)
+    }
+}

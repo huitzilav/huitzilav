@@ -414,3 +414,4 @@ fn live_master_start_after_break() {
         compare_seek(&mut d, &mut r, t);
     }
 }
+mod wrap;

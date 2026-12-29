@@ -134,3 +134,9 @@ Window reports the current interval on the packet clock. Use a negative start of
 Refresh once before a rolling seek. Never step back before the listed start. HLS-D22 still applies beyond the end.
 Explicit refresh keeps the reader in place and returns false for an unchanged list, an early request or a completed list.
 See live_join, live_master_start_after_break and live_pause_and_seek.
+
+## HLS-D39 — TS seeks across a wrap
+
+A fresh TS-D17 reader can choose a different epoch from the running reader.
+In the pass-through run move the first time to within half a wrap of its estimate by adding whole periods of 2^33 ticks to the run.
+See live_seek_over_wrap.

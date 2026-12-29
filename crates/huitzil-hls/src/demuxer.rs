@@ -1018,7 +1018,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                 let fallback_landed_us = if let Some(other_raw_us) = first_other_raw_us {
                     self.run_offset_us = match align_playlist_us {
                         Some(pl_us) => pl_us.saturating_sub(other_raw_us),
-                        None => 0,
+                        None => self.wrap_offset(seg_idx, other_raw_us),
                     };
                     for pkt in &mut first_batch {
                         self.apply_run_offset(pkt);
@@ -1044,6 +1044,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             // Compute post-discontinuity offset from the segment's first primary-track timestamp (`HLS-D11`, `HLS-D13`).
             self.run_offset_us = match (align_playlist_us, first_primary_raw_us) {
                 (Some(pl_us), Some(raw_us)) => pl_us.saturating_sub(raw_us),
+                (None, Some(raw)) => self.wrap_offset(seg_idx, raw),
                 _ => 0,
             };
             for pkt in &mut first_batch {
@@ -1055,8 +1056,10 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                     self.record_primary_keyframe(t_us);
                 }
             }
-            let first_primary_pts_us =
-                first_primary_raw_us.map(|raw| raw.saturating_add(self.run_offset_us));
+            let first_primary_pts_us = first_batch
+                .iter()
+                .filter(|p| p.track_id == self.primary_track_id)
+                .find_map(|p| self.packet_time_us(p));
             if let Some(first_us) = first_primary_pts_us {
                 self.record_observed_seg_start(seg_idx, first_us, true);
             }
