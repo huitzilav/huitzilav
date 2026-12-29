@@ -51,7 +51,7 @@ use storage::{Buffer, Pool};
 use types::*;
 type Ptr = *mut c_void;
 #[repr(i32)]
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 enum Status {
     Ok = 0,
     End = 1,
@@ -399,6 +399,7 @@ extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
         ) && cfg!(feature = "hls"))
             || (matches!(name, b"subtitles" | b"captions") && cfg!(feature = "subtitles"))
             || (matches!(name, b"http" | b"http2") && cfg!(feature = "http"))
+            || (name == b"http_hls" && cfg!(all(feature = "http", feature = "hls")))
             || (name == b"http3" && cfg!(feature = "http3"))
             || (name == b"audio" && cfg!(feature = "audio"))
         {

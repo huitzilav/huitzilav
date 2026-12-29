@@ -16,6 +16,7 @@ LAYOUT(huitzil_http_info,144,download_us,88,96);
 
 #if !EXPECT_HTTP
 int main(void) {
+    assert(!huitzil_has_capability("http_hls"));
     assert(!huitzil_has_capability("http") && !huitzil_has_capability("http2") && !huitzil_has_capability("http3"));
     assert(huitzil_client_open(NULL,NULL)==HUITZIL_E_UNSUPPORTED);
     uint64_t needed=1;
@@ -132,7 +133,8 @@ static void saved(huitzil_client *c) {
 }
 
 int main(int argc,char **argv) {
-    assert(argc==2 && huitzil_has_capability("http") && huitzil_has_capability("http2"));
+    assert(huitzil_has_capability("http_hls")==EXPECT_HLS);
+    assert(argc==2+EXPECT_HLS && huitzil_has_capability("http") && huitzil_has_capability("http2"));
     assert(huitzil_has_capability("http3")==EXPECT_HTTP3);
     huitzil_client *c=client();
     saved(c);
@@ -183,6 +185,20 @@ int main(int argc,char **argv) {
     assert(huitzil_http_close(NULL)==HUITZIL_E_ARG);
     assert(huitzil_http_close(h)==0 && huitzil_http_wait(h,0)==HUITZIL_E_ABORTED);
     assert(huitzil_http_destroy(h)==0 && huitzil_http_destroy(NULL)==0);
+#if EXPECT_HLS
+    h=start(c,argv[2]);
+    assert(huitzil_http_wait(h,15000)==0);
+    assert(huitzil_open_http(h,NULL,NULL,&film)==0);
+    huitzil_hls_info list={.struct_size=sizeof list};
+    assert(huitzil_hls_get_info(film,&list)==0 && list.segment_count==1);
+    count=0;
+    while ((status=huitzil_read_packet(film,&p))==0) {
+        count++;
+        assert(huitzil_packet_free(film,&p)==0);
+    }
+    assert(status==HUITZIL_END && count>0);
+    assert(huitzil_destroy(film)==0 && huitzil_http_destroy(h)==0);
+#endif
     assert(huitzil_client_destroy(c)==0);
 }
 #endif

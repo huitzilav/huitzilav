@@ -358,13 +358,35 @@ fn c_http() {
     compile(&["tests/http_smoke.c"], &archive(), &exe);
     let mut cmd = Command::new(&exe);
     #[cfg(feature = "http")]
-    let server = server::Server::new(None, |r, out| server::range(r, server::MKV, out));
+    let server = server::Server::new(None, |r, out| {
+        let data: &[u8] = if r.starts_with("get /file/list.m3u8 ") {
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.ts\n#EXT-X-ENDLIST\n"
+        } else if r.starts_with("get /file/seg.ts ") {
+            include_bytes!("../../huitzil-hls/tests/fixtures/ts_vod/seg0.ts")
+        } else {
+            server::MKV
+        };
+        server::range(r, data, out)
+    });
     #[cfg(feature = "http")]
     cmd.arg(&server.url);
+    #[cfg(all(feature = "http", feature = "hls"))]
+    cmd.arg(format!("{}/list.m3u8", server.url));
     assert!(cmd.status().unwrap().success());
     #[cfg(feature = "http")]
     {
         compile(&["examples/network.c"], &archive(), &exe);
+        #[cfg(feature = "hls")]
+        {
+            let output = Command::new(&exe)
+                .arg(format!("{}/list.m3u8", server.url))
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(text.contains("requests 2 "));
+            eprint!("{text}");
+        }
         let output = Command::new(&exe)
             .args(["-H", "X-Session: renewed", &server.url, "0.5"])
             .output()

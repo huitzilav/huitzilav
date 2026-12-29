@@ -350,6 +350,8 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
 
 ### C callbacks for HLS
 
+For built-in fetching, use [`huitzil_open_http`](capi.md#files-from-the-network) with capability `http_hls`.
+
 Here the host transport copies request fields, starts a range request and
 keeps the final playlist address alive until close. Its reads are sequential.
 `transport_start` returns once the request is sent. The optional `upcoming` callback (not shown) can prepare one

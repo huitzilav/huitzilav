@@ -21,7 +21,10 @@ impl From<HlsError> for Status {
     }
 }
 
-struct Host {
+mod parts;
+pub(crate) use parts::{Owner, Parts};
+
+pub(crate) struct Host {
     io: HlsIo,
     flag: Arc<AtomicBool>,
     stats: Rc<Cell<Counters>>,
@@ -245,8 +248,8 @@ impl SegmentFetcher for Fetcher {
 }
 
 pub(super) struct Playback {
-    host: Rc<Host>,
-    pub demux: HlsDemuxer<Fetcher, Pool>,
+    host: Owner,
+    pub demux: HlsDemuxer<Parts, Pool>,
 }
 impl Playback {
     pub fn aborted(&self) -> bool {
@@ -300,39 +303,56 @@ pub(super) extern "C" fn huitzil_open_hls(
             reload_uri: None,
             limits,
         };
-        let mut options = huitzil_hls::OpenOptions::default();
-        options.imports = loaded.imports;
-        // CAPI-D19. Older hosts may still use the last word as padding.
-        if context.config.flags & 4 != 0 && context.config.struct_size >= 56 {
-            options.seek_tolerance_us = context.config.seek_tolerance_us;
-        }
-        // CAPI-D14, D18: older config prefixes may omit the hint word.
-        if context.config.flags & 2 != 0 && context.config.struct_size >= 48 {
-            options.start_time_us = Some(context.config.start_time_us);
-        }
-        let demux = host.result(HlsDemuxer::open_with(
-            fetcher,
-            context.pool,
-            limits,
-            loaded.playlist,
-            options,
-        ))?;
-        let tracks = demux.tracks().iter().map(Metadata::new).collect();
-        let info = Format {
-            struct_size: size_of::<Format>() as _,
-            format: HLS,
-            seekable: 1,
-            track_count: demux.tracks().len() as _,
-            ..Default::default()
-        };
-        context.finish(
+        finish(
+            context,
+            Owner::Host(host),
+            Parts::Host(Box::new(fetcher)),
+            loaded,
             out,
-            Engine::Hls(Box::new(Playback { host, demux })),
-            tracks,
-            info,
-        );
-        Ok(Status::Ok)
+        )
     })
+}
+
+pub(crate) fn finish(
+    context: OpenContext,
+    host: Owner,
+    fetcher: Parts,
+    loaded: huitzil_hls::LoadedPlaylist,
+    out: *mut *mut Handle,
+) -> Result<Status, Status> {
+    let limits = Limits::default();
+    let mut options = huitzil_hls::OpenOptions::default();
+    options.imports = loaded.imports;
+    // CAPI-D19. Older hosts may still use the last word as padding.
+    if context.config.flags & 4 != 0 && context.config.struct_size >= 56 {
+        options.seek_tolerance_us = context.config.seek_tolerance_us;
+    }
+    // CAPI-D14, D18: older config prefixes may omit the hint word.
+    if context.config.flags & 2 != 0 && context.config.struct_size >= 48 {
+        options.start_time_us = Some(context.config.start_time_us);
+    }
+    let demux = host.result(HlsDemuxer::open_with(
+        fetcher,
+        context.pool,
+        limits,
+        loaded.playlist,
+        options,
+    ))?;
+    let tracks = demux.tracks().iter().map(Metadata::new).collect();
+    let info = Format {
+        struct_size: size_of::<Format>() as _,
+        format: HLS,
+        seekable: 1,
+        track_count: demux.tracks().len() as _,
+        ..Default::default()
+    };
+    context.finish(
+        out,
+        Engine::Hls(Box::new(Playback { host, demux })),
+        tracks,
+        info,
+    );
+    Ok(Status::Ok)
 }
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn huitzil_hls_get_info(h: *mut Handle, out: *mut HlsInfo) -> i32 {

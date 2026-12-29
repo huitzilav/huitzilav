@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 mod config;
+#[cfg(feature = "hls")]
+pub(crate) mod playlist;
 pub(super) mod saved;
 
 // A callback holds a read guard until it returns. Only destroy takes the write
@@ -28,6 +30,9 @@ pub struct Http {
 struct Opening {
     state: Mutex<u32>,
     changed: Condvar,
+    failure: std::sync::OnceLock<Status>,
+    #[cfg(feature = "hls")]
+    playlist: playlist::Download,
 }
 
 fn live<'a, T>(p: *mut T) -> Result<&'a T, Status> {
@@ -73,14 +78,25 @@ pub(super) extern "C" fn huitzil_client_destroy(client: *mut Client) -> i32 {
 }
 
 impl Opening {
-    fn run(&self, reader: Arc<SharedReader>) {
-        let result = catch_unwind(AssertUnwindSafe(|| reader.open()));
+    fn run(&self, reader: Arc<SharedReader>, #[cfg(feature = "hls")] address: (String, u32)) {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(feature = "hls")]
+            {
+                self.playlist.load(reader, &address.0, address.1)
+            }
+            #[cfg(not(feature = "hls"))]
+            {
+                reader.open().map(|_| ()).map_err(|_| Status::Io)
+            }
+        }))
+        .unwrap_or(Err(Status::Internal));
         let mut state = self.state.lock().unwrap();
         if *state == HUITZIL_HTTP_CONNECTING {
-            *state = if matches!(result, Ok(Ok(_))) {
-                HUITZIL_HTTP_READY
-            } else {
+            *state = if let Err(error) = result {
+                let _ = self.failure.set(error);
                 HUITZIL_HTTP_FAILED
+            } else {
+                HUITZIL_HTTP_READY
             };
             self.changed.notify_all();
         }
@@ -101,7 +117,7 @@ impl Opening {
             HUITZIL_HTTP_READY => Ok(()),
             HUITZIL_HTTP_CONNECTING => Err(Status::NotReady),
             HUITZIL_HTTP_CLOSED => Err(Status::Aborted),
-            _ => Err(Status::Io),
+            _ => Err(*self.failure.get().unwrap_or(&Status::Io)),
         }
     }
 }
@@ -116,7 +132,12 @@ pub(super) extern "C" fn huitzil_http_start(
         check(out)?;
         let req = input(req)?;
         let reader = Arc::new(live(client)?.reader(req)?);
+        #[cfg(feature = "hls")]
+        let address = (config::text(req.url)?.to_owned(), req.format);
         let opening = Arc::new(Opening {
+            failure: Default::default(),
+            #[cfg(feature = "hls")]
+            playlist: Default::default(),
             state: Mutex::new(HUITZIL_HTTP_CONNECTING),
             changed: Condvar::new(),
         });
@@ -140,7 +161,13 @@ pub(super) extern "C" fn huitzil_http_start(
         }
         if std::thread::Builder::new()
             .name("hz-c-open".into())
-            .spawn(move || opening.run(reader))
+            .spawn(move || {
+                opening.run(
+                    reader,
+                    #[cfg(feature = "hls")]
+                    address,
+                )
+            })
             .is_err()
         {
             // SAFETY: No thread started and the host hasn't received this pointer.
@@ -177,7 +204,10 @@ pub(super) extern "C" fn huitzil_http_set_headers(
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn huitzil_http_set_buffer(h: *mut Http, bytes: u64) -> i32 {
     guard(|| {
-        live(h)?.reader.set_stream_buffer(config::buffer(bytes));
+        let file = live(h)?;
+        file.reader.set_stream_buffer(config::buffer(bytes));
+        #[cfg(feature = "hls")]
+        file.opening.playlist.resize(config::buffer(bytes));
         Ok(Status::Ok)
     })
 }
@@ -188,6 +218,8 @@ pub(super) extern "C" fn huitzil_http_close(h: *mut Http) -> i32 {
         let h = live(h)?;
         *h.opening.state.lock().unwrap() = HUITZIL_HTTP_CLOSED;
         h.opening.changed.notify_all();
+        #[cfg(feature = "hls")]
+        h.opening.playlist.close();
         h.reader.close();
         Ok(Status::Ok)
     })
@@ -201,6 +233,8 @@ pub(super) extern "C" fn huitzil_http_destroy(h: *mut Http) -> i32 {
             // opening thread still has a reference. Once ready the last view
             // drops the reader and closes it, in either order of destruction.
             if *file.opening.state.lock().unwrap() == HUITZIL_HTTP_CONNECTING {
+                #[cfg(feature = "hls")]
+                file.opening.playlist.close();
                 file.reader.close();
             }
             *file.enabled.write().unwrap() = false;
@@ -224,6 +258,13 @@ pub(super) extern "C" fn huitzil_open_http(
         let file = live(h)?;
         let mut context = OpenContext::new(a, c)?;
         file.opening.wait(None)?;
+        #[cfg(feature = "hls")]
+        if file.opening.playlist.active() {
+            return file
+                .opening
+                .playlist
+                .open(file.reader.clone(), context, out);
+        }
         let interrupt = Interrupter::new();
         let view = file.reader.view(0).with_interrupter(interrupt.clone());
         context.network = Some(interrupt);
@@ -264,26 +305,27 @@ pub(super) extern "C" fn huitzil_http_get_info(h: *mut Http, out: *mut HttpInfo)
         let state = *file.opening.state.lock().unwrap();
         let s = file.reader.stats();
         let (error, http_status) = reason(file.reader.last_error());
-        write(
-            out,
-            HttpInfo {
-                struct_size: size_of::<HttpInfo>() as _,
-                state,
-                error,
-                http_status,
-                size: file.reader.view(0).size().unwrap_or(u64::MAX),
-                bytes_received: s.bytes_received,
-                buffered_bytes: s.buffered_bytes,
-                requests: s.requests,
-                reconnects: s.reconnects,
-                retries: s.retries,
-                waits: s.waited_reads,
-                wait_us: s.read_wait_time.as_micros() as _,
-                longest_wait_us: s.longest_read_wait.as_micros() as _,
-                download_us: s.download_time.as_micros() as _,
-                ..Default::default()
-            },
-        );
+        #[allow(unused_mut)]
+        let mut info = HttpInfo {
+            struct_size: size_of::<HttpInfo>() as _,
+            state,
+            error,
+            http_status,
+            size: file.reader.view(0).size().unwrap_or(u64::MAX),
+            bytes_received: s.bytes_received,
+            buffered_bytes: s.buffered_bytes,
+            requests: s.requests,
+            reconnects: s.reconnects,
+            retries: s.retries,
+            waits: s.waited_reads,
+            wait_us: s.read_wait_time.as_micros() as _,
+            longest_wait_us: s.longest_read_wait.as_micros() as _,
+            download_us: s.download_time.as_micros() as _,
+            ..Default::default()
+        };
+        #[cfg(feature = "hls")]
+        file.opening.playlist.info(&mut info, s);
+        write(out, info);
         Ok(Status::Ok)
     })
 }
@@ -297,6 +339,10 @@ pub(super) extern "C" fn huitzil_http_read_at(h: Ptr, offset: u64, buf: *mut u8,
             return Err(Status::Arg);
         }
         file.opening.wait(None)?;
+        #[cfg(feature = "hls")]
+        if file.opening.playlist.active() {
+            return Err(Status::Unsupported);
+        }
         // SAFETY: The caller grants exclusive use of len writable bytes. C
         // may supply uninitialized memory, so initialize before borrowing.
         let dst = unsafe {
@@ -318,7 +364,13 @@ pub(super) extern "C" fn huitzil_http_read_at(h: Ptr, offset: u64, buf: *mut u8,
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn huitzil_http_resident(h: Ptr, offset: u64, len: u64) -> i32 {
     catch_unwind(|| {
-        live(h.cast::<Http>()).is_ok_and(|file| file.reader.resident(offset, len)) as i32
+        live(h.cast::<Http>()).is_ok_and(|file| {
+            #[cfg(feature = "hls")]
+            if file.opening.playlist.active() {
+                return false;
+            }
+            file.reader.resident(offset, len)
+        }) as i32
     })
     .unwrap_or(0)
 }
@@ -328,6 +380,10 @@ pub(super) extern "C" fn huitzil_http_hint(h: Ptr, hint: *const Hint) {
         let Ok(file) = live(h.cast::<Http>()) else {
             return;
         };
+        #[cfg(feature = "hls")]
+        if file.opening.playlist.active() {
+            return;
+        }
         let Ok(Hint {
             kind,
             offset,

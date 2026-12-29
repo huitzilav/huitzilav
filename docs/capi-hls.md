@@ -1,5 +1,8 @@
 # HLS in the C interface
 
+For HTTP and HTTPS without your own network code, use [`huitzil_open_http`](capi.md#files-from-the-network)
+with capability `http_hls`. The callback interface below lets an app supply its own transport.
+
 This page is part of [the C interface](capi.md), ABI 1.16. The library parses the playlist, picks segments, demuxes and seeks. The host does all the
 fetching, so its login headers, connection pool and cancelling stay in one place.
 

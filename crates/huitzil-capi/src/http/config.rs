@@ -6,7 +6,7 @@ use huitzil_transport_http::{
 };
 use std::ffi::CString;
 
-fn text<'a>(p: *const c_char) -> Result<&'a str, Status> {
+pub(super) fn text<'a>(p: *const c_char) -> Result<&'a str, Status> {
     check(p)?;
     // SAFETY: The host keeps the NUL-terminated string readable during this call.
     unsafe { CStr::from_ptr(p) }

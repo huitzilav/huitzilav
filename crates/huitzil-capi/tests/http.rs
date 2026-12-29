@@ -65,6 +65,9 @@ fn packet() -> Packet {
 
 #[path = "http/playback.rs"]
 mod playback;
+#[cfg(feature = "hls")]
+#[path = "http/playlist.rs"]
+mod playlist;
 
 fn failure(url: &str, error: u32, status: u32) {
     let h = download(
@@ -134,7 +137,13 @@ fn forward_only_and_playlist() {
                 out,
             )
         });
-        let h = download(&server.url, HttpRequest::default());
+        let h = download(
+            &server.url,
+            HttpRequest {
+                format: HUITZIL_FORMAT_MKV,
+                ..Default::default()
+            },
+        );
         assert_eq!(
             huitzil_open_http(h, null(), null(), &mut null_mut()),
             HUITZIL_E_UNSUPPORTED

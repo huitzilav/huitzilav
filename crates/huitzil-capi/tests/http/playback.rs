@@ -22,7 +22,11 @@ extern "C" fn hint(p: Ptr, h: *const Hint) {
     unsafe { huitzil_http_hint(p, h) }
 }
 
-fn compare(handles: &[*mut Handle]) {
+pub(super) fn compare(handles: &[*mut Handle]) {
+    compare_retry(handles, |n| panic!("read returned {n}"));
+}
+
+pub(super) fn compare_retry(handles: &[*mut Handle], mut retry: impl FnMut(i32)) {
     let mut count = 0;
     // SAFETY: Each film has one owner. Copy packet bytes before freeing.
     unsafe {
@@ -30,11 +34,37 @@ fn compare(handles: &[*mut Handle]) {
             let mut packets = Vec::new();
             for &f in handles {
                 let mut p = packet();
-                match huitzil_read_packet(f, &mut p) {
+                let status = loop {
+                    let n = huitzil_read_packet(f, &mut p);
+                    if n >= 0 {
+                        break n;
+                    }
+                    retry(n);
+                };
+                match status {
                     HUITZIL_END => packets.push(None),
                     HUITZIL_OK => {
                         let data = std::slice::from_raw_parts(p.data.cast::<u8>(), p.size as usize)
                             .to_vec();
+                        let mut sides = Vec::new();
+                        for i in 0..p.side_data_count as usize {
+                            let side = *p.side_data.add(i);
+                            let bytes = if side.size == 0 {
+                                Vec::new()
+                            } else {
+                                std::slice::from_raw_parts(side.data, side.size as usize).to_vec()
+                            };
+                            sides.push((
+                                side.kind,
+                                side.id,
+                                side.profile,
+                                side.level,
+                                side.flags,
+                                side.compatibility,
+                                side.mapping_type,
+                                bytes,
+                            ));
+                        }
                         packets.push(Some((
                             p.track,
                             p.pts,
@@ -45,6 +75,7 @@ fn compare(handles: &[*mut Handle]) {
                             p.trim_start,
                             p.trim_end,
                             data,
+                            sides,
                         )));
                         assert_eq!(huitzil_packet_free(f, &mut p), 0);
                     }

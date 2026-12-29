@@ -473,6 +473,10 @@ int32_t huitzil_client_restore(huitzil_client *, const uint8_t *, uint64_t len);
 int32_t huitzil_client_network_changed(huitzil_client *);   /* Wi-Fi to cable, or back from standby */
 int32_t huitzil_client_destroy(huitzil_client *);
 
+/* With "http_hls", set request format HLS for a playlist. AUTO recognizes
+ * .m3u8 paths and the #EXTM3U prefix. Ready includes the media playlist.
+ * For playlists use huitzil_open_http with config format AUTO or HLS.
+ * Each film may use up to twice the buffer for concurrent segment reads. */
 int32_t huitzil_http_start(huitzil_client *, const huitzil_http_request *, huitzil_http **);
 /* Waits until the file is open: HUITZIL_OK, HUITZIL_E_NOT_READY after timeout_ms, or why it failed. Not needed before huitzil_open_http. */
 int32_t huitzil_http_wait(huitzil_http *, uint32_t timeout_ms);
@@ -492,7 +496,7 @@ void huitzil_http_hint(void *, const huitzil_hint *);
 /* Major in high 16 bits. Capabilities are NUL-terminated format names
  * (mkv, mp4, ts, flac, ogg, wav, avi, rawaudio, srt, webvtt, ass, sup, hls) or
  * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance",
- * "hls_set_seek_tolerance", "audio", "subtitles", "captions", "http", "http2", "http3" or "earlier_subtitles". */
+ * "hls_set_seek_tolerance", "audio", "subtitles", "captions", "http", "http2", "http3", "http_hls" or "earlier_subtitles". */
 uint32_t huitzil_abi_version(void);
 int32_t huitzil_has_capability(const char *name);
 /* kind 0 = header, 1 = packet. needed includes each NUL. Short buffers are unchanged. */

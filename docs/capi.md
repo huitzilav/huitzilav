@@ -237,13 +237,35 @@ It takes an address, optionally followed by the time in seconds. Put any `-H "Na
 2. Set `struct_size` and `url` in a zeroed `huitzil_http_request`. Call `huitzil_http_start(client, &request, &file)` for each
    address. It copies the UTF-8 strings and starts opening on another thread. It accepts HTTP and HTTPS. Set `proxy` if needed.
    The reader sends no User-Agent of its own. Set it and other headers in `headers` and `header_count`. They belong to the
-   original server and do not follow a redirect to another origin.
+   original server. Only User-Agent follows a redirect to another origin.
 3. Call `huitzil_open_http(file, allocator, config, &film)`. It waits for the download to open, then works like `huitzil_open`.
    Read, seek, free packets and destroy the film as usual. Open the same download again for another cursor. A server that
-   ignores ranges gives forward-only input. Streams without a length and HLS playlists aren't supported here.
-   For HLS use [host callbacks](capi-hls.md).
+   ignores ranges gives forward-only input. A single file needs a length. An HLS playlist can arrive without one.
 4. Call `huitzil_http_destroy(file)` and eventually `huitzil_client_destroy(client)`. Both accept NULL. An open film keeps the
    download alive and a download keeps the connections it needs. This also works if the app destroys the client first.
+
+**HLS over HTTP.** Check `huitzil_has_capability("http_hls")`, available with both `http` and `hls`.
+Set the request's `format` to `HUITZIL_FORMAT_HLS` for a known playlist. With AUTO a path ending in `.m3u8`
+(any case, ignoring the query) also starts with a plain GET. Both require `#EXTM3U` at the start.
+For other AUTO addresses the reader checks the beginning of small files and tries a plain GET if the
+length is missing. Recognizing a playlist this way costs another round trip. An explicit file format skips detection.
+
+Ready means the media playlist is loaded, including selection of a single variant from a master.
+Each `huitzil_open_http` starts its own film from this list. Pass AUTO or HLS in the film config.
+The [HLS start hint, seek tolerance and list information](capi-hls.md) work as for callback playback.
+A growing list can return `HUITZIL_E_NOT_READY`. Try again later. The reader limits reloads to once per
+target duration, or half that after an unchanged list. Sliding windows, encryption, multiple qualities
+and separate audio playlists remain unsupported. Use `huitzil_seek` on the film. It cannot use `huitzil_resume`.
+
+Playlist and segment requests use HTTP/1.1 even when the client allows newer versions. They reuse the client's
+connections. Relative addresses use the final location after redirects. User-Agent follows every request.
+Other app headers and login stay with the original origin, including a same-host HTTPS upgrade under
+[HTTP-D50](rules/transport-http.md). Once a foreign server chooses an address, its redirects and playlist
+references cannot restore these headers or login, even on a return to the original server or a later reload.
+One login covers simultaneous refusals. The next request uses any replacement headers.
+Each film can load two segments at once, so budget up to twice the configured read-ahead per film.
+Download counters include the playlists and all films. Size stays `UINT64_MAX`. There is no single file
+to read, so `huitzil_http_read_at` returns `HUITZIL_E_UNSUPPORTED`, resident returns zero and hint does nothing.
 
 To remember HTTP/3 servers, call `huitzil_client_save(client, NULL, 0, &needed)` after a film and when the app goes into
 the background. On `HUITZIL_E_LIMIT`, allocate `needed` bytes and try again. A short buffer stays untouched. Keep the
@@ -280,7 +302,9 @@ Call `huitzil_http_close(file)` from any thread to stop opening and all reads. I
 callbacks. Use `huitzil_interrupt(film)` to stop just one film's read. Call `huitzil_clear_interrupt(film)` to continue.
 
 **Waiting and errors.** An optional `huitzil_http_wait(file, timeout_ms)` returns `HUITZIL_OK` when ready,
-`HUITZIL_E_NOT_READY` on timeout, `HUITZIL_E_IO` on failure and `HUITZIL_E_ABORTED` on close.
+`HUITZIL_E_NOT_READY` on timeout, `HUITZIL_E_IO` on network failure and `HUITZIL_E_ABORTED` on close.
+For playlists it also reports format, support, allocation and size errors directly. Only transport failures set
+the network error and HTTP status fields.
 `huitzil_http_get_info(file, &info)` never waits for a read. It reports connecting, ready, failed to open or closed.
 Size is `UINT64_MAX` until known. Check `error` and `http_status` for the opening failure or last failed read.
 A successful read clears them. Closing and interrupting leave them alone. The counters cover all cursors and include
