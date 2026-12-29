@@ -465,8 +465,8 @@ typedef struct huitzil_http_info {
 
 int32_t huitzil_client_open(const huitzil_client_config *, huitzil_client **);
 /* Save the HTTP/3 servers for the next app start. Store these names as private app data.
- * Pass NULL and zero to ask for the size. Always supply needed. A short buffer
- * gives HUITZIL_E_LIMIT and leaves out untouched. */
+ * Pass NULL and zero to ask for the size. Always supply needed. A buffer that is too
+ * short gives HUITZIL_E_LIMIT, and nothing is written to it. */
 int32_t huitzil_client_save(huitzil_client *, uint8_t *out, uint64_t cap, uint64_t *needed);
 /* Damaged bytes or a different version give HUITZIL_E_DATA and change nothing. */
 int32_t huitzil_client_restore(huitzil_client *, const uint8_t *, uint64_t len);
