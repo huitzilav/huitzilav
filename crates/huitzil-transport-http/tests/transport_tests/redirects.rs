@@ -283,3 +283,17 @@ fn own_redirect_filters_headers() {
     original.check(2, true);
     foreign.check(2, false);
 }
+
+#[test]
+fn final_url_after_relative_redirect() {
+    let (behavior, script) = server();
+    script.route("/media", 302, "folder/list?query");
+    let server = TestServer::start(behavior);
+    for mode in [Mode::Auto, Mode::Progressive] {
+        let source = HttpSource::open(config(&server), mode).unwrap();
+        assert_eq!(
+            source.final_url(),
+            server.url().replace("/media", "/folder/list?query")
+        );
+    }
+}

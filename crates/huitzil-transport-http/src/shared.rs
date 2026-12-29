@@ -156,6 +156,7 @@ impl SharedReader {
                     )
                     .map_err(|_| HttpErrorKind::InvalidInput)?;
                     let source = HttpSource {
+                        final_url: cfg.url.clone(),
                         size: Some(size),
                         seekable: false,
                         backend: Backend::Progressive { stream },

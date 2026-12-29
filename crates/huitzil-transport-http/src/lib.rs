@@ -722,6 +722,7 @@ enum Backend {
 
 /// Reference HTTP [`ByteSource`].
 pub struct HttpSource {
+    final_url: String,
     size: Option<u64>,
     seekable: bool,
     backend: Backend,
@@ -731,6 +732,12 @@ pub struct HttpSource {
 }
 
 impl HttpSource {
+    /// Address of the opening response after redirects (HTTP-D103). May contain secrets.
+    #[must_use]
+    pub fn final_url(&self) -> &str {
+        &self.final_url
+    }
+
     /// Opens an HTTP source according to `cfg` and `mode` using a private [`HttpClient`]
     /// (HTTP-D01, HTTP-D02, HTTP-D03).
     pub fn open(cfg: HttpConfig, mode: Mode) -> Result<Self, IoError> {
@@ -817,6 +824,7 @@ impl HttpSource {
                     false,
                 )
                 .map_err(|e| e.into_io_and_record(&stats))?;
+                let final_url = ureq::ResponseExt::get_uri(&resp).to_string();
                 let size = resp
                     .headers()
                     .get("content-length")
@@ -831,6 +839,7 @@ impl HttpSource {
                     Arc::clone(&interrupter),
                 )?;
                 Ok(Self {
+                    final_url,
                     size,
                     seekable: false,
                     backend: Backend::Progressive { stream },
@@ -884,6 +893,7 @@ impl HttpSource {
                     false,
                 )
                 .map_err(|e| e.into_io_and_record(&stats))?;
+                let final_url = ureq::ResponseExt::get_uri(&resp).to_string();
                 let tail = tail.map(|(guard, tail)| {
                     drop(guard);
                     tail
@@ -969,6 +979,7 @@ impl HttpSource {
                         cache.attach_tail(tail, validator.clone(), total, probe_size);
                     }
                     Ok(Self {
+                        final_url,
                         size,
                         seekable: true,
                         backend: Backend::Ranged {
@@ -1001,6 +1012,7 @@ impl HttpSource {
                         Arc::clone(&interrupter),
                     )?;
                     Ok(Self {
+                        final_url,
                         size,
                         seekable: false,
                         backend: Backend::Progressive { stream },
