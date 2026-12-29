@@ -14,7 +14,7 @@ FFmpeg's types. The header is the full reference. This is the part of the contra
 - **One worker thread per stream** runs the engine and keeps packets ready in a queue. `create` returns at once. `wait_open` waits for the result.
 - **The host supplies the network** as callbacks: `open`, `read`, `final_uri`, `close`, `interrupt` and `released`. The worker calls all of
   them except `interrupt`, which comes from the thread that seeks or cancels and must return at once.
-- **Network retries and login stay in the host.** Once a stream is open, a failed request stops loading until the next seek. `net_error` holds the host's code.
+- **Network retries and login stay in the host.** A failed playback request stops loading until the next seek. `net_error` holds the host's code.
 - **Queued packets come first.** `state` shows a final status at once, while `read` still delivers what is in the queue.
 - **Accepted:** one H.264 or HEVC track with at most one AAC, AC-3 or E-AC-3 track. Subtitles and other kinds are left out. Everything else is refused
   while opening with `HUITZIL_PKS_E_UNSUPPORTED`, so that the host can play the stream another way.
@@ -29,6 +29,10 @@ a place waits for it on a growing list, up to the same limit, and then takes the
 **Live lists.** Set `HUITZIL_PKS_LIVE` to follow a moving window. At zero join a rolling list at EXT-X-START or three target durations before the end.
 A positive start and the returned list position count from the first segment listed at open. Seek on the packet clock.
 After `HUITZIL_PKS_E_BEHIND_WINDOW` seek to the oldest or live time from `window`. Reopen on `HUITZIL_PKS_E_NOT_CONTINUATION`.
+
+While the queue is full or playback is behind, the worker refreshes an unfinished list one target duration after the last list request
+(bounded to 250 ms through five seconds). A failed refresh leaves the queue, status and network error alone unless the channel restarted.
+A seek, cancellation or last release interrupts the request.
 
 **Times.** Packet times are passed on unchanged. `landed_us` is where delivery starts on that clock, and `list_position_us` is the same moment counted from
 the start of the list. On a stream opened in the middle, the second one relies on the listed durations and is an estimate.
@@ -90,6 +94,8 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D25 | Append window to version 2. Publish under the queue lock. Check flags and descriptor sizes. | window_lifetime, file_window, c_host |
 | PKS-D26 | With LIVE count dropped segments toward growth and use the moving end for seeks. | sliding_film, join_and_seek |
 | PKS-D27 | With LIVE report a restart or changed tracks after the queue. Otherwise report unsupported. | restart_and_track_change |
+| PKS-D28 | With LIVE refresh only while full or behind. Ignore failures except restarts. | paused_refresh, paused_restart, refresh_race_200 |
+| PKS-D29 | Deliver queued packets before reporting a lost segment. Keep the window current for recovery by seek. | behind_and_recover |
 
 ## HLS queue details
 

@@ -216,6 +216,23 @@ impl Playback<'_> {
         self.s.changed.notify_all();
         Ok(())
     }
+    // PKS-D28. A refresh preserves the queue, even on failure. The engine
+    // reports a restart only once, so publish that result before reading again.
+    fn refresh(&mut self) -> Result<(), i32> {
+        let start = Instant::now();
+        let result = self.engine.refresh();
+        self.b.error.set(0);
+        let i = snapshot(self.s, &self.engine)?;
+        self.budget.observe(self.b, start, i)?;
+        if result == Err(NOT_CONTINUATION) {
+            let mut g = self.s.lock();
+            if !g.cancelled {
+                g.finish(NOT_CONTINUATION);
+                self.s.changed.notify_all();
+            }
+        }
+        Ok(())
+    }
     fn play(&mut self) -> Result<(), i32> {
         loop {
             let mut g = self.s.lock();
@@ -248,7 +265,28 @@ impl Playback<'_> {
                         break;
                     }
                 }
-                g = self.s.wait(g)
+                if self.s.config.flags & LIVE == 0
+                    || g.window.flags & ENDED != 0
+                    || !(g.phase == FULL || g.status == BEHIND_WINDOW)
+                {
+                    g = self.s.wait(g);
+                    continue;
+                }
+                let delay = self
+                    .budget
+                    .interval
+                    .saturating_sub(self.b.last_list.get().elapsed());
+                if delay.is_zero() {
+                    drop(g);
+                    self.refresh()?;
+                    break;
+                }
+                g = self
+                    .s
+                    .changed
+                    .wait_timeout(g, delay)
+                    .unwrap_or_else(|p| p.into_inner())
+                    .0;
             }
         }
     }

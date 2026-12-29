@@ -21,13 +21,16 @@ pub const TIMING: Timing = Timing {
 pub struct Budget {
     spent: Duration,
     count: u64,
+    pub interval: Duration,
 }
 impl Budget {
     pub fn observe(&mut self, b: &Bridge, start: Instant, info: HlsInfo) -> Result<(), i32> {
         if b.panic.get() {
             return Err(INTERNAL);
         }
-        let slow = b.list.replace(false) && start.elapsed() > TIMING.slow;
+        self.interval =
+            Duration::from_micros(info.target_duration_us).clamp(TIMING.minimum, TIMING.maximum);
+        let slow = b.last_list.get() >= start && start.elapsed() > TIMING.slow;
         if slow || info.segment_count > self.count {
             self.spent = Duration::ZERO
         }

@@ -28,6 +28,7 @@ pub struct Script {
     pub closed: usize,
     pub requests: Vec<String>,
     pub reloads: usize,
+    pub asked: Vec<std::time::Instant>,
     pub outage: usize,
     pub wrong: bool,
     pub short: usize,
@@ -120,6 +121,7 @@ extern "C" fn open(p: Ptr, r: *const Request, out: *mut Ptr) -> i32 {
     let key = name.rsplit('/').next().unwrap();
     let bytes = if r.kind == 1 {
         g.reloads += 1;
+        g.asked.push(std::time::Instant::now());
         if g.reloads == g.outage {
             // Simulate elapsed request time, independent of thread scheduling.
             g =
@@ -167,6 +169,9 @@ extern "C" fn read(p: Ptr, s: Ptr, dst: *mut u8, len: u64) -> i64 {
     let c = context(p);
     // SAFETY: one worker owns the open stream.
     let s = unsafe { &mut *s.cast::<Stream>() };
+    if s.k == 1 && c.lock().reloads > 1 && c.event("reload", 1, 0) {
+        return -1;
+    }
     if c.event("read", s.k, s.seq) {
         return -1;
     }
@@ -332,6 +337,15 @@ pub fn sample(p: Packet) -> Sample {
 }
 
 impl Context {
+    pub fn no_reload(&self, n: usize) {
+        let (g, _) = self
+            .1
+            .wait_timeout_while(self.lock(), crate::waiting::TIMING.maximum * 3, |s| {
+                s.reloads == n
+            })
+            .unwrap();
+        assert_eq!(g.reloads, n);
+    }
     pub fn resume(&self) {
         self.lock().blocked = false;
         self.1.notify_all()

@@ -7,6 +7,7 @@ use std::{
     ffi::{CStr, CString},
     ptr,
     sync::atomic::{AtomicBool, Ordering::SeqCst},
+    time::Instant,
 };
 
 pub struct Host {
@@ -53,7 +54,7 @@ pub struct Bridge<'a> {
     host: &'a Host,
     init: Cell<Option<Ptr>>,
     prepared: Cell<Option<Prepared>>,
-    pub list: Cell<bool>,
+    pub last_list: Cell<Instant>,
     pub error: Cell<i64>,
     pub panic: Cell<bool>,
 }
@@ -63,7 +64,7 @@ impl<'a> Bridge<'a> {
             host,
             init: Cell::default(),
             prepared: Cell::default(),
-            list: Cell::default(),
+            last_list: Cell::new(Instant::now()),
             error: Cell::default(),
             panic: Cell::default(),
         }
@@ -110,7 +111,7 @@ impl<'a> Bridge<'a> {
     }
     fn acquire(&self, r: &HlsRequest) -> Result<Ptr, i32> {
         if r.kind == HUITZIL_HLS_PLAYLIST {
-            self.list.set(true)
+            self.last_list.set(Instant::now())
         }
         if r.kind == HUITZIL_HLS_MEDIA
             && let Some(p) = self.prepared.take()

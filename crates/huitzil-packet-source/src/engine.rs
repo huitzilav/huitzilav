@@ -149,6 +149,10 @@ impl<'a> Engine<'a> {
             ))
         }
     }
+    pub fn refresh(&mut self) -> Result<(), i32> {
+        // SAFETY: only the worker enters the live handle, with callbacks still borrowed.
+        status(self.live, unsafe { huitzil_hls_refresh(self.handle) })
+    }
     pub fn read(&mut self) -> Result<Payload, i32> {
         let mut packet = Packet {
             struct_size: size_of::<Packet>() as _,

@@ -193,11 +193,15 @@ typedef struct huitzil_pks_packet {
  * land at the first playable place. Reopen on HUITZIL_PKS_E_NOT_CONTINUATION
  * (restart or track change). Without LIVE these errors give E_UNSUPPORTED.
  *
+ * While the queue is full or playback is behind, LIVE refreshes an unfinished
+ * list once per target duration (250 ms to 5 s). Failed refreshes leave the
+ * queue and status alone, except for a restart.
+ *
  * Errors
  *
  * open and read on the network return -1 on interruption or a lower value
  * on failure. A request that returns -1 without an interrupt also fails.
- * Network failure stops loading until a seek. net_error holds the host code.
+ * Outside idle refreshes, network failure stops loading until a seek. net_error holds the host code.
  *
  * state.status is zero while loading. It shows the final status immediately.
  * read delivers queued packets before returning that status. HUITZIL_PKS_E_DATA may

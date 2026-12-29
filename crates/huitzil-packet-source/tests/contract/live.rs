@@ -147,3 +147,162 @@ fn restart_and_track_change() {
         final_queue(&s, code);
     }
 }
+
+fn paused() -> Config {
+    Config {
+        queue_bytes: 1,
+        ..live()
+    }
+}
+fn until_window(s: &Session, done: impl Fn(&Window) -> bool) -> Window {
+    let start = std::time::Instant::now();
+    loop {
+        let w = s.window().unwrap();
+        if done(&w) {
+            return w;
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(4));
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn paused_refresh() {
+    let mut script = Script::film("fmp4");
+    script.slide(5, false);
+    script.block = Some(("reload", 1, 0));
+    let before = std::time::Instant::now();
+    let s = Session::new(script, paused());
+    let i = s.info().unwrap();
+    s.ctx.wait(|g| g.blocked);
+    let bytes = s.state().queued_bytes;
+    assert!(bytes > 0);
+    s.ctx.lock().fail = Some((1, 0, -55));
+    s.ctx.resume();
+    s.ctx.wait(|g| g.reloads >= 4);
+    assert_eq!(s.state().net_error, 0);
+    assert_eq!(s.state().status, OK);
+    assert_eq!(s.state().queued_bytes, bytes);
+    let base = i.landed_us - i.list_position_us;
+    assert_eq!(s.window().unwrap().oldest_us, base);
+    {
+        let mut g = s.ctx.lock();
+        g.fail = None;
+        g.lists.clear();
+        g.slide(7, true);
+    }
+    let w = until_window(&s, |w| w.flags == ENDED);
+    assert_eq!(w.oldest_us, base + 2_000_000);
+    let n = s.ctx.lock().reloads;
+    s.ctx.no_reload(n);
+    for (index, t) in s.ctx.lock().asked.iter().enumerate() {
+        assert!(t.duration_since(before) >= crate::waiting::TIMING.maximum * index as u32);
+    }
+    let mut script = Script::film("fmp4");
+    script
+        .lists
+        .push_back(snapshot(&script.files["index.m3u8"], 0, 7, true));
+    let reference = Session::new(
+        script,
+        Config {
+            start_us: 2_000_000,
+            ..Config::new()
+        },
+    );
+    reference.info().unwrap();
+    let (got, end) = s.drain();
+    assert_eq!(end, END);
+    assert!(got == reference.drain().0);
+    let mut script = Script::vod("fmp4");
+    let list = script.growing(3);
+    script.lists.push_back(list);
+    let s = Session::new(
+        script,
+        Config {
+            queue_bytes: 1,
+            ..Config::new()
+        },
+    );
+    s.info().unwrap();
+    s.ctx.no_reload(1);
+}
+
+#[test]
+fn behind_and_recover() {
+    for go_live in [false, true] {
+        let mut script = Script::film("fmp4");
+        script.slide(5, false);
+        script.slide(18, false);
+        let s = Session::new(script, live());
+        let i = s.info().unwrap();
+        let base = i.landed_us - i.list_position_us;
+        final_queue(&s, BEHIND_WINDOW);
+        {
+            let mut g = s.ctx.lock();
+            g.lists.clear();
+            g.slide(20, false);
+        }
+        let w = until_window(&s, |w| w.oldest_us == base + 15_000_000);
+        assert_eq!(s.state().status, BEHIND_WINDOW);
+        if !go_live {
+            let mut g = s.ctx.lock();
+            g.lists.clear();
+            g.slide(35, false);
+        }
+        let target = if go_live { w.live_us } else { w.oldest_us };
+        let landed = s.seek(target, 0).unwrap();
+        assert_eq!(landed, base + if go_live { 17_000_000 } else { 30_000_000 });
+        assert!(!sample(s.read().unwrap()).5.is_empty());
+    }
+}
+
+#[test]
+fn paused_restart() {
+    let mut script = Script::film("fmp4");
+    script.slide(10, false);
+    script.slide(5, false);
+    let s = Session::new(script, paused());
+    s.info().unwrap();
+    final_queue(&s, NOT_CONTINUATION);
+}
+
+#[test]
+fn refresh_race_200() {
+    for n in 0..200 {
+        let mut script = Script::film("fmp4");
+        script.slide(5, false);
+        script.block = Some(("reload", 1, 0));
+        let s = Session::new(script, paused());
+        s.info().unwrap();
+        s.ctx.wait(|g| g.blocked);
+        let w = s.window().unwrap();
+        if n == 0 {
+            continue;
+        } // Last release alone must unblock the callback.
+        std::thread::scope(|scope| {
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(3));
+            let wait = gate.clone();
+            let session = &s;
+            let seek = scope.spawn(move || {
+                wait.wait();
+                session.seek(w.oldest_us, 0)
+            });
+            let wait = gate.clone();
+            let lookup = scope.spawn(move || {
+                wait.wait();
+                session.window().err()
+            });
+            gate.wait();
+            if n % 2 == 0 {
+                s.cancel();
+            }
+            let answer = seek.join().unwrap();
+            if n % 2 != 0 {
+                assert_eq!(answer, Ok(w.oldest_us));
+            } else {
+                assert!(answer.is_ok() || answer == Err(CANCELLED));
+            }
+            assert!(matches!(lookup.join().unwrap(), None | Some(CANCELLED)));
+        });
+    }
+}
