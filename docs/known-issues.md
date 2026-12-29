@@ -49,8 +49,9 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 - **The fast reader needs more processor time than FFmpeg's network code:** 0.53 against 0.26 s for opening an MKV and watching a minute of it, 0.95 against 0.40 s over HTTPS
   ([benchmarks](benchmarks.md#ffmpeg)). Part of it is the film that it loads ahead. This has been cut twice on Linux ([HTTP-D65 and HTTP-D90](line-speed.md#results)). On the Xbox the second change
   saved nothing, but playing a film needs only about 0.02 cores there. At full speed over HTTP/1.1 it needs two
-  to three times as much as FFmpeg.
-- **The first skip in a long MP4** can take 0.7 to 1.9 s on a line with 130 ms round trip. Seen in 3 of 6 runs.
+  to three times as much as FFmpeg. On a phone, a film with 1080p and 7.4 Mbit/s over HTTPS takes 3 % of one of its small cores (Cortex-A55, 1.8 GHz) once the buffer is full, FFmpeg 1 %.
+- **A skip in the first second or two of a long MP4** took 0.4 to 0.9 s on a line with 130 ms round trip and 100 Mbit/s (two-hour film, 12 runs), because the index is still loading. Four seconds after the
+  start it was 0.14 s over HTTP/2 (one of eight runs 0.34 s) and 0.2 to 0.6 s over HTTP/1.1.
 - **A long wait now and then.** While a film loads at full speed, a request can get lost on the line and is only repeated after some time. On a real line 130 ms away a few skips in a hundred took
   1 to 2.5 s because of it. Asking again on a second connection helped in one test and not in the next, so it isn't built in.
 - **Opening a long MP4** reads the index in steps, each of which waits for the one before. With many tracks, that takes several round trips.
