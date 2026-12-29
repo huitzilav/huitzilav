@@ -53,3 +53,4 @@ fn interrupted_preparation() {
     assert!(s.ctx.lock().fail_open.is_none())
 }
 mod live;
+mod sound;

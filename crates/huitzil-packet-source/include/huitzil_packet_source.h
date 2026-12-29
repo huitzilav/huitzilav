@@ -27,6 +27,11 @@ enum { HUITZIL_PKS_WORKING=1, HUITZIL_PKS_WAITING_FOR_LIST, HUITZIL_PKS_QUEUE_FU
  * open borrows the request and its UTF-8 URI for this call only.
  * The range uses bytes. Offset 0 and length UINT64_MAX select the whole resource.
  * Only media requests have a sequence number.
+ * HUITZIL_PKS_SEPARATE_AUDIO allows sound in another playlist. Otherwise
+ * such masters are refused. Both lists may have open requests at once.
+ * Allow one init and one media segment per list, or one media segment
+ * and one prepared segment per list. Opening and seeking can start the
+ * sound segment before the picture arrives.
  *
  * Set the stream and return 0 once the request is sent. For lists, wait for
  * redirects first. final_uri returns NULL or a UTF-8 string valid until close.

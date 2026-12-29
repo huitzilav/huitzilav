@@ -34,6 +34,7 @@ fn ended(i: HlsInfo) -> bool {
 fn open<'a>(s: &Shared, b: &'a Bridge, uri: &CStr, budget: &mut Budget) -> Result<Engine<'a>, i32> {
     loop {
         let start = Instant::now();
+        b.positioning();
         let result = Engine::open(b, uri, s.config);
         b.discard();
         let info = match &result {
@@ -66,6 +67,7 @@ impl Playback<'_> {
                 clamped = true
             }
             let start = Instant::now();
+            self.b.positioning();
             let result = self.engine.seek(target, tol);
             self.b.discard();
             let i = snapshot(self.s, &self.engine)?;

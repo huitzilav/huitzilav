@@ -18,22 +18,35 @@ extern "C" fn open(ctx: Raw, r: *const HlsRequest, out: *mut HlsStream) -> i32 {
             .rsplit('/')
             .next()
             .unwrap();
-        (*out).opaque = ptr::from_ref(&files[key]).cast_mut().cast()
+        let bytes = &files[key];
+        let start = (*r).offset as usize;
+        let end = if (*r).len == u64::MAX {
+            bytes.len()
+        } else {
+            start + (*r).len as usize
+        };
+        (*out).opaque = Box::into_raw(Box::new(&bytes[start..end])).cast()
     }
     0
 }
 extern "C" fn read(_: Raw, s: Raw, off: u64, dst: *mut u8, len: u64) -> i64 {
     // SAFETY: fixture outlives handle, destination has len bytes.
     unsafe {
-        let bytes = &*s.cast::<Vec<u8>>();
+        let bytes = *s.cast::<&[u8]>();
         let bytes = bytes.get(off as usize..).unwrap_or_default();
         let n = bytes.len().min(len as usize);
         ptr::copy_nonoverlapping(bytes.as_ptr(), dst, n);
         n as _
     }
 }
-extern "C" fn close(_: Raw, _: Raw) {}
+extern "C" fn close(_: Raw, s: Raw) {
+    // SAFETY: each open boxes one borrowed fixture range until close.
+    unsafe { drop(Box::from_raw(s.cast::<&[u8]>())) }
+}
 fn compare(script: Script, config: p::Config) {
+    compare_seeks(script, config, &[]);
+}
+pub(super) fn compare_seeks(script: Script, config: p::Config, seeks: &[i64]) {
     let session = Session::new(
         Script {
             files: script.files.clone(),
@@ -45,6 +58,11 @@ fn compare(script: Script, config: p::Config) {
     let info = session.info().unwrap();
     let io = HlsIo {
         struct_size: size_of::<HlsIo>() as _,
+        flags: if config.flags & p::SEPARATE_AUDIO != 0 {
+            HUITZIL_HLS_SEPARATE_AUDIO
+        } else {
+            0
+        },
         opaque: ptr::from_ref(&script).cast_mut().cast(),
         open: Some(open),
         read_at: Some(read),
@@ -75,7 +93,11 @@ fn compare(script: Script, config: p::Config) {
         };
         assert_eq!(huitzil_hls_get_info(h, &mut i), 0);
         assert_eq!(info.list_position_us, info.landed_us - i.start_us);
-        assert_eq!(info.duration_us, i.listed_us);
+        let rolling = config.flags & p::LIVE != 0;
+        assert_eq!(
+            info.duration_us,
+            if rolling { i64::MIN } else { i.listed_us }
+        );
         if config.start_us > 0 {
             let mut l = 0;
             assert_eq!(huitzil_seek(h, i.start_us + config.start_us, 0, &mut l), 0);
@@ -137,6 +159,33 @@ fn compare(script: Script, config: p::Config) {
             }
             tracks.push(a)
         }
+        let mut landing = info.landed_us;
+        for seek in std::iter::once(None).chain(seeks.iter().copied().map(Some)) {
+            if let Some(offset) = seek {
+                let target = i.start_us + offset;
+                assert_eq!(huitzil_seek(h, target, 0, &mut landing), 0);
+                assert_eq!(session.seek(target, 0), Ok(landing));
+            }
+            compare_packets(h, &session, &tracks, landing, seek.is_none(), rolling);
+        }
+        assert_eq!(huitzil_destroy(h), 0)
+    }
+}
+unsafe fn compare_packets(
+    h: *mut Handle,
+    session: &Session,
+    tracks: &[p::Track],
+    landing: i64,
+    opening: bool,
+    rolling: bool,
+) {
+    let end = if rolling {
+        HUITZIL_E_NOT_READY
+    } else {
+        HUITZIL_END
+    };
+    // SAFETY: caller owns the handle, each successful packet lives until its matching free.
+    unsafe {
         let mut starts = [None; 2];
         loop {
             let mut packet = Packet {
@@ -144,20 +193,20 @@ fn compare(script: Script, config: p::Config) {
                 ..Default::default()
             };
             let code = huitzil_read_packet(h, &mut packet);
-            if code == HUITZIL_END {
+            if code == end {
                 break;
             }
             assert_eq!(code, 0);
             let n = packet.track as usize;
             let t = tracks[n];
             let us = |x: i64| x * t.tb_num as i64 * 1_000_000 / t.tb_den as i64;
-            if !(t.kind == 2 && us(packet.pts + packet.duration) <= info.landed_us) {
+            if !(t.kind == 2 && us(packet.pts + packet.duration) <= landing) {
                 if starts[n].is_none() {
-                    if t.start != i64::MIN {
+                    if opening && t.start != i64::MIN {
                         assert_eq!(t.start, packet.pts);
                     }
                     if t.kind == 1 {
-                        assert_eq!(us(packet.pts), info.landed_us)
+                        assert_eq!(us(packet.pts), landing)
                     }
                     starts[n] = Some(packet.pts);
                 }
@@ -179,8 +228,10 @@ fn compare(script: Script, config: p::Config) {
             }
             assert_eq!(huitzil_packet_free(h, &mut packet), 0)
         }
-        assert_eq!(session.read().err(), Some(p::END));
-        assert_eq!(huitzil_destroy(h), 0)
+        assert_eq!(
+            session.read().err(),
+            Some(if rolling { p::STALLED } else { p::END })
+        );
     }
 }
 #[test]
@@ -223,7 +274,8 @@ extern "C" fn abort(_: Raw) -> i32 {
 extern "C" fn cut(ctx: Raw, s: Raw, off: u64, dst: *mut u8, len: u64) -> i64 {
     // SAFETY: context is the immutable fixture map passed to open.
     let segment = unsafe { &(&*ctx.cast::<Script>()).files["seg1.m4s"] };
-    if ptr::eq(ptr::from_ref(segment).cast(), s)
+    // SAFETY: open stores the borrowed range until close.
+    if std::ptr::eq(segment.as_slice(), unsafe { *s.cast::<&[u8]>() })
         && off >= segment.len() as u64 / 2
         && ARM.replace(false)
     {

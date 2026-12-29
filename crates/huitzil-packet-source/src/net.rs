@@ -50,10 +50,20 @@ struct Prepared {
     len: u64,
     result: Result<Ptr, i32>,
 }
-pub struct Bridge<'a> {
-    host: &'a Host,
+impl Prepared {
+    fn matches(&self, r: &HlsRequest, uri: &CStr) -> bool {
+        self.offset == r.offset && self.len == r.len && self.uri.as_c_str() == uri
+    }
+}
+#[derive(Default)]
+struct List {
     init: Cell<Option<Ptr>>,
     prepared: Cell<Option<Prepared>>,
+}
+pub struct Bridge<'a> {
+    host: &'a Host,
+    lists: [List; 2],
+    anticipate_sound: Cell<bool>,
     pub last_list: Cell<Instant>,
     pub error: Cell<i64>,
     pub panic: Cell<bool>,
@@ -62,16 +72,21 @@ impl<'a> Bridge<'a> {
     pub fn new(host: &'a Host) -> Self {
         Self {
             host,
-            init: Cell::default(),
-            prepared: Cell::default(),
+            lists: Default::default(),
+            anticipate_sound: Cell::default(),
             last_list: Cell::new(Instant::now()),
             error: Cell::default(),
             panic: Cell::default(),
         }
     }
-    pub fn io(&self) -> HlsIo {
+    pub fn io(&self, separate: bool) -> HlsIo {
         HlsIo {
             struct_size: size_of::<HlsIo>() as _,
+            flags: if separate {
+                HUITZIL_HLS_SEPARATE_AUDIO
+            } else {
+                0
+            },
             opaque: ptr::from_ref(self).cast_mut().cast(),
             open: Some(open),
             read_at: Some(read),
@@ -84,6 +99,7 @@ impl<'a> Bridge<'a> {
     fn start(&self, r: &HlsRequest) -> Result<Ptr, i32> {
         let request = Request {
             kind: r.kind,
+            list: r.list,
             uri: r.uri,
             offset: r.offset,
             len: r.len,
@@ -101,10 +117,28 @@ impl<'a> Bridge<'a> {
         // SAFETY: each successful open is either adopted or discarded exactly once.
         unsafe { n.close.unwrap()(n.ctx, stream) }
     }
+    fn clear_init(&self, s: Ptr) {
+        for list in &self.lists {
+            if list.init.get() == Some(s) {
+                list.init.set(None);
+            }
+        }
+    }
+    // HLS-D45. Only the first sound hint predicts the landing. Later
+    // hints may just announce the segment following the current one.
+    pub fn positioning(&self) {
+        self.anticipate_sound.set(true);
+    }
     pub fn discard(&self) {
+        self.anticipate_sound.set(false);
+        for list in &self.lists {
+            self.discard_list(list);
+        }
+    }
+    fn discard_list(&self, list: &List) {
         if let Some(Prepared {
             result: Ok(stream), ..
-        }) = self.prepared.take()
+        }) = list.prepared.take()
         {
             self.finish(stream)
         }
@@ -114,13 +148,10 @@ impl<'a> Bridge<'a> {
             self.last_list.set(Instant::now())
         }
         if r.kind == HUITZIL_HLS_MEDIA
-            && let Some(p) = self.prepared.take()
+            && let Some(p) = self.lists[r.list as usize].prepared.take()
         {
             // SAFETY: engine request contains a terminated string until return.
-            if p.offset == r.offset
-                && p.len == r.len
-                && p.uri.as_c_str() == unsafe { CStr::from_ptr(r.uri) }
-            {
+            if p.matches(r, unsafe { CStr::from_ptr(r.uri) }) {
                 return p.result;
             }
             if let Ok(s) = p.result {
@@ -162,7 +193,7 @@ extern "C" fn open(ctx: Ptr, r: *const HlsRequest, out: *mut HlsStream) -> i32 {
                 out.opaque = s;
                 out.size = u64::MAX;
                 if r.kind == HUITZIL_HLS_INIT {
-                    b.init.set(Some(s))
+                    b.lists[r.list as usize].init.set(Some(s))
                 }
                 if r.kind == HUITZIL_HLS_PLAYLIST {
                     let n = b.host.net;
@@ -176,9 +207,7 @@ extern "C" fn open(ctx: Ptr, r: *const HlsRequest, out: *mut HlsStream) -> i32 {
 }
 extern "C" fn read(ctx: Ptr, s: Ptr, _: u64, dst: *mut u8, len: u64) -> i64 {
     callback(ctx, -1, |b| {
-        if b.init.get() == Some(s) {
-            b.init.set(None)
-        }
+        b.clear_init(s);
         let n = b.host.net;
         // SAFETY: engine supplies a live forward stream and len writable bytes.
         let count = unsafe { n.read.unwrap()(n.ctx, s, dst, len) };
@@ -190,26 +219,35 @@ extern "C" fn read(ctx: Ptr, s: Ptr, _: u64, dst: *mut u8, len: u64) -> i64 {
 }
 extern "C" fn close(ctx: Ptr, s: Ptr) {
     callback(ctx, (), |b| {
-        if b.init.get() == Some(s) {
-            b.init.set(None)
-        }
+        b.clear_init(s);
         b.finish(s)
     })
 }
 extern "C" fn upcoming(ctx: Ptr, r: *const HlsRequest) {
     callback(ctx, (), |b| {
-        if b.init.get().is_none() {
+        // SAFETY: engine request and terminated URI live through the hint.
+        let (r, uri) = unsafe { (&*r, CStr::from_ptr((*r).uri)) };
+        let list = &b.lists[r.list as usize];
+        let landing = r.list == 1 && b.anticipate_sound.replace(false);
+        if !landing && list.init.get().is_none() {
             return;
         }
-        b.discard();
-        // SAFETY: request and terminated URI valid throughout hint.
-        let (r, uri) = unsafe { (&*r, CStr::from_ptr((*r).uri).to_owned()) };
+        // Opening the sound init can announce the same range again.
+        if let Some(p) = list.prepared.take() {
+            if p.matches(r, uri) {
+                list.prepared.set(Some(p));
+                return;
+            }
+            if let Ok(s) = p.result {
+                b.finish(s)
+            }
+        }
         let result = b.start(r);
         if result == Err(-1) {
             return;
         }
-        b.prepared.set(Some(Prepared {
-            uri,
+        list.prepared.set(Some(Prepared {
+            uri: uri.to_owned(),
             offset: r.offset,
             len: r.len,
             result,

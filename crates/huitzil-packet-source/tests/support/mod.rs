@@ -27,6 +27,7 @@ pub struct Script {
     pub opened: usize,
     pub closed: usize,
     pub requests: Vec<String>,
+    pub media: Vec<(u32, u64)>,
     pub reloads: usize,
     pub asked: Vec<std::time::Instant>,
     pub outage: usize,
@@ -75,7 +76,11 @@ impl Context {
             .1
             .wait_timeout_while(self.lock(), Duration::from_secs(4), |s| !f(s))
             .unwrap();
-        assert!(f(&g), "event timeout, requests {:?}", g.requests)
+        if !f(&g) {
+            let requests = g.requests.clone();
+            drop(g);
+            panic!("event timeout, requests {requests:?}");
+        }
     }
     fn event(&self, op: &str, k: u32, seq: u64) -> bool {
         let mut g = self.lock();
@@ -119,6 +124,12 @@ extern "C" fn open(p: Ptr, r: *const Request, out: *mut Ptr) -> i32 {
     g.worker = Some(std::thread::current().id());
     g.requests.push(name.clone());
     let key = name.rsplit('/').next().unwrap();
+    if r.list != u32::from(key.contains("-audio")) {
+        g.wrong = true;
+    }
+    if r.kind == 3 {
+        g.media.push((r.list, r.sequence));
+    }
     let bytes = if r.kind == 1 {
         g.reloads += 1;
         g.asked.push(std::time::Instant::now());
@@ -133,7 +144,7 @@ extern "C" fn open(p: Ptr, r: *const Request, out: *mut Ptr) -> i32 {
         if g.lists.len() > 1 {
             g.lists.pop_front().unwrap()
         } else {
-            g.lists.front().unwrap_or(&g.files["index.m3u8"]).clone()
+            g.lists.front().unwrap_or(&g.files[key]).clone()
         }
     } else {
         if !name.starts_with("redirect/") {
@@ -194,7 +205,17 @@ extern "C" fn read(p: Ptr, s: Ptr, dst: *mut u8, len: u64) -> i64 {
 }
 extern "C" fn final_uri(p: Ptr, _: Ptr) -> *const c_char {
     context(p).event("uri", 1, 0);
-    c"redirect/index.m3u8".as_ptr()
+    if context(p)
+        .lock()
+        .requests
+        .last()
+        .unwrap()
+        .starts_with("redirect/")
+    {
+        ptr::null()
+    } else {
+        c"redirect/index.m3u8".as_ptr()
+    }
 }
 extern "C" fn close(p: Ptr, s: Ptr) {
     // SAFETY: consumes the stream created by open exactly once.

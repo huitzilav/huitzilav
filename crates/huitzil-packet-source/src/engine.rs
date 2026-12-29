@@ -81,7 +81,7 @@ impl<'a> Engine<'a> {
         status(live, unsafe {
             huitzil_open_hls(
                 uri.as_ptr(),
-                &b.io(),
+                &b.io(c.flags & p::SEPARATE_AUDIO != 0),
                 &memory::allocator(),
                 &config,
                 &mut handle,

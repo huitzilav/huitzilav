@@ -34,6 +34,10 @@ While the queue is full or playback is behind, the worker refreshes an unfinishe
 (bounded to 250 ms through five seconds). A failed refresh leaves the queue, status and network error alone unless the channel restarted.
 A seek, cancellation or last release interrupts the request.
 
+**Separate sound.** Set `HUITZIL_PKS_SEPARATE_AUDIO` to follow the selected sound playlist. Requests name list zero for the master or picture and one for sound.
+Allow one init and one media segment or two media segments per list, on both lists at once. The worker can request sound before reading the picture during
+opening and seeking. The window covers the time common to both lists. Both must end for `HUITZIL_PKS_ENDED`.
+
 **Times.** Packet times are passed on unchanged. `landed_us` is where delivery starts on that clock, and `list_position_us` is the same moment counted from
 the start of the list. On a stream opened in the middle, the second one relies on the listed durations and is an estimate.
 
@@ -96,6 +100,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D27 | With LIVE report a restart or changed tracks after the queue. Otherwise report unsupported. | restart_and_track_change |
 | PKS-D28 | With LIVE refresh only while full or behind. Ignore failures except restarts. | paused_refresh, paused_restart, refresh_race_200 |
 | PKS-D29 | Deliver queued packets before reporting a lost segment. Keep the window current for recovery by seek. | behind_and_recover |
+| PKS-D30 | Opt in to separate sound. Match prepared ranges per list. Overlap sound and picture on open and seek. | sound_parity, overlapping_sound |
 
 ## HLS queue details
 

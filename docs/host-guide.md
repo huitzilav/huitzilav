@@ -312,6 +312,7 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
   After BehindWindow, seek to `window().oldest_us` or `window().live_us`. Reopen on Restarted.
   A rolling list uses a nonnegative hint, then EXT-X-START, then a delay of three target durations.
   See [Live lists](capi-hls.md#live-lists) for C. For the packet source set `HUITZIL_PKS_LIVE` and call `window` for the latest interval.
+  Set `HUITZIL_PKS_SEPARATE_AUDIO` for sound in its own playlist. Allow simultaneous requests for both lists.
 - For growing lists, retry an empty open or a stalled read after `Error::NotReady`. A seek near the listed
   end can land on a keyframe already found. At or beyond the estimated end, seek reloads once before
   choosing a segment. A failed reload or still-unlisted target leaves playback in place (HLS-D21–D23).
