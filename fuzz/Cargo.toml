@@ -59,6 +59,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hls_live"
+path = "fuzz_targets/hls_live.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_parse"
 path = "fuzz_targets/http_parse.rs"
 test = false

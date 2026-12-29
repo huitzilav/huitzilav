@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 container=$repo/crates/huitzil-container/tests/fixtures
 hls=$repo/crates/huitzil-hls/tests/fixtures
 
-for t in audio audio_alac audio_mp3 audio_opus audio_vorbis mp4 ts mkv capi client_saved file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup subtitle_images subtitle_text captions; do
+for t in audio audio_alac audio_mp3 audio_opus audio_vorbis mp4 ts mkv capi client_saved file_source hls_playlist hls_demux hls_live http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup subtitle_images subtitle_text captions; do
     mkdir -p "$FUZZ_DIR/$t/seeds" "$FUZZ_DIR/$t/corpus" "$FUZZ_DIR/$t/artifacts"
 done
 
@@ -216,6 +216,9 @@ for f in visual bframes odml; do
 done
 
 # HLS demuxer seeds: playlist and segments, separated by FF "SEG" FF.
+# TS and fMP4 live lists. Advance, pause, interrupt, seek, receive old or damaged lists.
+printf '\x00\xc0\x03\xfe\xc1\x03\xfe\x04\x05\xfe' > "$FUZZ_DIR/hls_live/seeds/pause"
+printf '\x01\xc8\x03\xca\x03\x22\x03\x0c\xfe\xd0\x03' > "$FUZZ_DIR/hls_live/seeds/break"
 sep=$FUZZ_DIR/hls_demux/sep.tmp
 printf '\xffSEG\xff' > "$sep"
 seeds hls_demux ts_vod "$hls/ts_vod/index.m3u8" "$sep" "$hls/ts_vod/seg0.ts" "$sep" \
