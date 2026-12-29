@@ -243,7 +243,12 @@ fn interrupt_announcement() {
 #[test]
 fn destroy_announcement() {
     #[cfg(target_os = "linux")]
-    let threads = || std::fs::read_dir("/proc/self/task").unwrap().count();
+    let threads = || {
+        // Listing /proc/self/task can stop early while a thread ends.
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find_map(|l| l.strip_prefix("Threads:"));
+        line.unwrap().trim().parse::<usize>().unwrap()
+    };
     #[cfg(target_os = "linux")]
     let initial = threads();
     for _ in 0..10 {
@@ -271,9 +276,13 @@ fn destroy_announcement() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("NEXTEST").is_some() {
         let t = Instant::now();
-        while threads() > initial && t.elapsed() < Duration::from_secs(1) {
+        while threads() > initial {
+            assert!(
+                t.elapsed() < TIMEOUT,
+                "{} threads, {initial} before",
+                threads()
+            );
             thread::yield_now();
         }
-        assert!(threads() <= initial);
     }
 }
