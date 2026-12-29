@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 container=$repo/crates/huitzil-container/tests/fixtures
 hls=$repo/crates/huitzil-hls/tests/fixtures
 
-for t in audio audio_alac audio_mp3 audio_opus audio_vorbis mp4 ts mkv capi file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup subtitle_images subtitle_text captions; do
+for t in audio audio_alac audio_mp3 audio_opus audio_vorbis mp4 ts mkv capi client_saved file_source hls_playlist hls_demux http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup subtitle_images subtitle_text captions; do
     mkdir -p "$FUZZ_DIR/$t/seeds" "$FUZZ_DIR/$t/corpus" "$FUZZ_DIR/$t/artifacts"
 done
 
@@ -269,6 +269,9 @@ printf '\x01\x03\x00\xffHTTP/1.1 206 OK\r\nContent-Range: bytes 1-3/4\r\nTransfe
 printf '\0\0\0\0HTTP/1.1 200\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\n' > "$answer/duplicate"
 
 printf '\x07\x20\x01\xff\x03\x01\x81\xff\x10\x01\x20\x00\x02\x40\x03\x01\x05\x60\x00\x08' > "$FUZZ_DIR/http_pieces/seeds/mixed"
+
+printf '\x48\x5a\x33\x53\x01\x00\x0c\x6a\xde\x7a\x99\xcb\x56\x2a' > "$FUZZ_DIR/client_saved/seeds/empty"
+printf '\x48\x5a\x33\x53\x01\x01\x01\x61\xbb\x01\xfb\x20\x00\x20\x4a\xa9\xd1\x01\x00\x00\x01\x4b\x00\x00\x00\x00\x00\x00\x00\x01\xe8\x03\x00\x00\x00\x00\x00\x00\x01\x01\x00\x38\xd3\x60\xba\x01\x00\x00\x8f\xc0\x82\xf1\xbb\xd2\x9f\x59' > "$FUZZ_DIR/client_saved/seeds/one"
 
 offer=$FUZZ_DIR/http_alt_svc/seeds
 printf 'h3=":443"; ma=86400; persist=1, h3-29=":443"' > "$offer/usual"

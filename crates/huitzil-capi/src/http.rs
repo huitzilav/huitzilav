@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 mod config;
+pub(super) mod saved;
 
 // A callback holds a read guard until it returns. Only destroy takes the write
 // lock. In particular login can replace the headers while destroy waits.
@@ -355,4 +356,45 @@ pub(super) extern "C" fn huitzil_http_hint(h: Ptr, hint: *const Hint) {
             _ => return,
         });
     });
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_client_save(
+    client: *mut Client,
+    out: *mut u8,
+    cap: u64,
+    needed: *mut u64,
+) -> i32 {
+    guard(|| {
+        check(needed)?;
+        write(needed, 0);
+        let client = live(client)?;
+        if (cap != 0 && out.is_null()) || !fits_slice(out.addr(), cap) {
+            return Err(Status::Arg);
+        }
+        let block = saved::encode(&client.client.http3_servers())?;
+        write(needed, block.len() as u64);
+        if cap < block.len() as u64 {
+            return Err(Status::Limit);
+        }
+        // SAFETY: The caller lends cap writable bytes, disjoint from the private block.
+        unsafe { ptr::copy_nonoverlapping(block.as_ptr(), out, block.len()) }
+        Ok(Status::Ok)
+    })
+}
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_client_restore(
+    client: *mut Client,
+    data: *const u8,
+    len: u64,
+) -> i32 {
+    guard(|| {
+        let client = live(client)?;
+        let servers = saved::decode(bytes(data, len)?)?;
+        #[cfg(feature = "http3")]
+        client.client.restore_http3_servers(servers);
+        #[cfg(not(feature = "http3"))]
+        let _ = (client, servers);
+        Ok(Status::Ok)
+    })
 }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! C demuxer interface. The caller contract is in include/huitzil.h.
+#[cfg(all(feature = "fuzzing", feature = "http"))]
+pub use http::saved::exercise_client_saved;
 #[cfg(feature = "fuzzing")]
 mod fuzz;
 #[cfg(feature = "fuzzing")]

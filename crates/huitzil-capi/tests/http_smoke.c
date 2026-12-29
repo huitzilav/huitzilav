@@ -3,6 +3,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stddef.h>
+#include <string.h>
 
 #if UINTPTR_MAX == UINT64_MAX
 #define LAYOUT(T,S,F,O,R) _Static_assert(sizeof(T)==S && offsetof(T,struct_size)==0 && offsetof(T,F)==O && offsetof(T,reserved)==R, #T)
@@ -17,6 +18,9 @@ LAYOUT(huitzil_http_info,144,download_us,88,96);
 int main(void) {
     assert(!huitzil_has_capability("http") && !huitzil_has_capability("http2") && !huitzil_has_capability("http3"));
     assert(huitzil_client_open(NULL,NULL)==HUITZIL_E_UNSUPPORTED);
+    uint64_t needed=1;
+    assert(huitzil_client_save(NULL,NULL,0,&needed)==HUITZIL_E_UNSUPPORTED && !needed);
+    assert(huitzil_client_restore(NULL,NULL,0)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_client_network_changed(NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_client_destroy(NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_http_start(NULL,NULL,NULL)==HUITZIL_E_UNSUPPORTED);
@@ -93,10 +97,45 @@ static huitzil_http *start(huitzil_client *c, const char *url) {
     return h;
 }
 
+static void saved(huitzil_client *c) {
+    uint64_t needed=1, size;
+    uint8_t block[64], copy[64];
+    assert(huitzil_client_save(NULL,NULL,0,&needed)==HUITZIL_E_ARG && !needed);
+    assert(huitzil_client_save(c,NULL,0,NULL)==HUITZIL_E_ARG);
+    assert(huitzil_client_save(c,NULL,1,&needed)==HUITZIL_E_ARG && !needed);
+    assert(huitzil_client_save(c,block,UINT64_MAX,&needed)==HUITZIL_E_ARG && !needed);
+    assert(huitzil_client_restore(NULL,NULL,0)==HUITZIL_E_ARG);
+    assert(huitzil_client_restore(c,NULL,1)==HUITZIL_E_ARG);
+    assert(huitzil_client_restore(c,block,UINT64_MAX)==HUITZIL_E_ARG);
+    assert(huitzil_client_restore(c,NULL,0)==HUITZIL_E_DATA);
+    assert(huitzil_client_save(c,NULL,0,&size)==HUITZIL_E_LIMIT && size==14);
+    memset(block,0x55,sizeof block);
+    memcpy(copy,block,sizeof block);
+    assert(huitzil_client_save(c,block,size-1,&needed)==HUITZIL_E_LIMIT && needed==size);
+    assert(!memcmp(block,copy,sizeof block));
+    /* CAPI-D41 version 1. One server, offered until 2100. The reader caps that date. */
+    static const uint8_t one[]={
+        72,90,51,83,1,1,1,97,187,1,251,32,0,216,195,44,
+        187,3,0,0,1,75,0,0,0,0,0,0,0,0,0,0,
+        107,53,226,11,0,106,78,162
+    };
+    assert(!huitzil_client_restore(c,one,sizeof one));
+    assert(!huitzil_client_save(c,block,sizeof block,&size));
+    assert(size==(EXPECT_HTTP3 ? sizeof one : 14));
+    assert(!huitzil_client_restore(c,block,size));
+    assert(!huitzil_client_save(c,copy,sizeof copy,&needed) && needed==size);
+    assert(!memcmp(block,copy,size));
+    copy[size-1]^=1;
+    assert(huitzil_client_restore(c,copy,size)==HUITZIL_E_DATA);
+    assert(!huitzil_client_save(c,copy,sizeof copy,&needed) && needed==size);
+    assert(!memcmp(block,copy,size));
+}
+
 int main(int argc,char **argv) {
     assert(argc==2 && huitzil_has_capability("http") && huitzil_has_capability("http2"));
     assert(huitzil_has_capability("http3")==EXPECT_HTTP3);
     huitzil_client *c=client();
+    saved(c);
     huitzil_http *h=start(c,argv[1]);
     huitzil_http_info i={.struct_size=4};
     assert(huitzil_http_wait(NULL,0)==HUITZIL_E_ARG);

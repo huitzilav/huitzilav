@@ -96,6 +96,8 @@ declarations! {
 
 declarations! {
     http::huitzil_client_open(cfg: *const ClientConfig, out: *mut *mut Client) -> i32;
+    http::huitzil_client_save(client: *mut Client, out: *mut u8, cap: u64, needed: *mut u64) -> i32;
+    http::huitzil_client_restore(client: *mut Client, data: *const u8, len: u64) -> i32;
     http::huitzil_client_network_changed(client: *mut Client) -> i32;
     http::huitzil_client_destroy(client: *mut Client) -> i32;
     http::huitzil_http_start(client: *mut Client, req: *const HttpRequest, out: *mut *mut Http) -> i32;

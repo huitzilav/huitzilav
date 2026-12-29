@@ -45,3 +45,13 @@ and the rules of other parts. Tests below are relative to the huitzil-capi crate
 | CAPI-D38 | HTTP-D55, HTTP-D67 | Only send headers to the original origin. Login may replace them directly or later. Ask for a certificate decision only after the roots reject the server. Destroy waits for running callbacks and prevents any more. | tests/http.rs (renew_headers, redirect_drops_headers, destroy_waits_for_login, no_login_after_destroy, certificates) |
 | CAPI-D39 | CAPI-D06, HTTP-D95 | Interrupt the film's own view. Order interrupt and clear with one lock around both the flag and the reader operation, so that a new request cannot be lost between them. A resumed film can switch back to host I/O. | tests/http.rs (interrupt_read), tests/http/playback.rs (films_and_callbacks) |
 | CAPI-D40 | HTTP-D102 | Report the state of opening, the last failure and any HTTP status separately. Read the counters without waiting for a read. Closing and interrupting do not count as failures. | tests/http.rs (opening_errors, interrupt_read, cancel_open), tests/http_smoke.c |
+| CAPI-D41 | [Files from the network](../capi.md#files-from-the-network), HTTP-D84 | Save the confirmed servers in order. Check the whole block before restoring any entry. Leave expiry and performance limits to the reader. A short output buffer stays untouched. | src/http/saved/tests.rs, tests/http_smoke.c (saved), fuzz `client_saved` |
+
+### Saved servers (CAPI-D41)
+
+All numbers are unsigned and little-endian. The four bytes `HZ3S` are followed by version 1 and a count from 0 to 64,
+one byte each. Each entry starts with a one-byte length and that many host bytes (1 to 255 printable ASCII bytes,
+no spaces). Next come the original and HTTP/3 ports (16 bits each), expiry (64 bits), persist flag, handshake duration
+(64 bits), optional TCP speed (64 bits, bytes per second), slower film count (one byte) and optional rest expiry (64 bits).
+Times are whole milliseconds, absolute times since 1970 UTC. Flags are one byte, zero or one. Each optional field starts
+with such a flag and only a one is followed by the value. The last eight bytes are FNV-1a 64 over all preceding bytes.

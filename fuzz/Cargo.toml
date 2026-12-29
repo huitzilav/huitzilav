@@ -228,3 +228,10 @@ path = "fuzz_targets/captions.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "client_saved"
+path = "fuzz_targets/client_saved.rs"
+test = false
+doc = false
+bench = false

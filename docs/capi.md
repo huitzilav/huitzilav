@@ -67,15 +67,15 @@ The calls for HLS are in [capi-hls.md](capi-hls.md). `huitzil_ass_font_names` is
 | `HUITZIL_E_IO` | A callback or a network request failed |
 | `HUITZIL_E_UNSUPPORTED` | Not handled, for example an unknown format or encrypted HLS |
 | `HUITZIL_E_NOMEM` | The allocator returned NULL or the opening thread could not start |
-| `HUITZIL_E_LIMIT` | A size above one of the `Limits`, a buffer too short in `huitzil_ass_font_names`, or a full queue in `huitzil_subtitles_push` |
+| `HUITZIL_E_LIMIT` | A size above one of the `Limits`, a short buffer in `huitzil_ass_font_names` or `huitzil_client_save`, or a full queue in `huitzil_subtitles_push` |
 | `HUITZIL_E_ABORTED` | An interrupt, an abort callback or a closed download stopped the call |
 | `HUITZIL_E_NOT_CONTINUATION` | `huitzil_resume` got a stream that doesn't match, or the tracks changed within an HLS stream |
 | `HUITZIL_E_NOT_READY` | A growing HLS playlist needs more segments or the wait for a download timed out. Retry later |
 | `HUITZIL_E_NO_MEDIA` | An ended HLS list had only runs without a map and without a byte |
 | `HUITZIL_E_INTERNAL` | A caught panic. The handle is now poisoned, and every later call except interrupt and destroy returns this code |
 
-On errors outputs stay unchanged, with four exceptions. `huitzil_read_packet` clears the side data pointer and count, `huitzil_audio_decode` clears
-the samples, `huitzil_subtitles_draw` clears the image pointer and count, and `huitzil_ass_font_names` still reports the size it needs.
+On errors outputs stay unchanged, with five exceptions. `huitzil_read_packet` clears the side data pointer and count, `huitzil_audio_decode` clears
+the samples, `huitzil_subtitles_draw` clears the image pointer and count, and `huitzil_ass_font_names` and `huitzil_client_save` still report the size they need.
 
 ## I/O descriptor
 
@@ -244,6 +244,12 @@ It takes an address, optionally followed by the time in seconds. Put any `-H "Na
    For HLS use [host callbacks](capi-hls.md).
 4. Call `huitzil_http_destroy(file)` and eventually `huitzil_client_destroy(client)`. Both accept NULL. An open film keeps the
    download alive and a download keeps the connections it needs. This also works if the app destroys the client first.
+
+To remember HTTP/3 servers, call `huitzil_client_save(client, NULL, 0, &needed)` after a film and when the app goes into
+the background. On `HUITZIL_E_LIMIT`, allocate `needed` bytes and try again. A short buffer stays untouched. Keep the
+result private because it contains server names. Call `huitzil_client_restore(client, data, len)` just after
+`huitzil_client_open`. On `HUITZIL_E_DATA` the client is unchanged. Delete the damaged or outdated block and carry on.
+With HTTP but without HTTP/3, save writes an empty list and restore only checks the bytes.
 
 For a film that starts in the middle, set `HUITZIL_HTTP_RESUMES` in the request flags and give the expected `format` if known.
 For MP4 the reader then asks for more of the start. Other formats load as usual. This only changes what loads

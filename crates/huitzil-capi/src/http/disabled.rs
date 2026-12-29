@@ -66,3 +66,22 @@ pub(super) extern "C" fn huitzil_http_resident(_: Ptr, _: u64, _: u64) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn huitzil_http_hint(_: Ptr, _: *const Hint) {}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_client_save(
+    _: *mut Client,
+    _: *mut u8,
+    _: u64,
+    needed: *mut u64,
+) -> i32 {
+    guard(|| {
+        if check(needed).is_ok() {
+            write(needed, 0)
+        }
+        Err(Status::Unsupported)
+    })
+}
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_client_restore(_: *mut Client, _: *const u8, _: u64) -> i32 {
+    Status::Unsupported as i32
+}
