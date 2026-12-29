@@ -13,7 +13,11 @@ pub(super) struct Listed {
     entries: VecDeque<Entry>,
     observed: BTreeMap<usize, i64>,
     seconds: f64,
+    kept: usize,
     first: usize,
+    initially_live: bool,
+    stale: u8,
+    first_run: usize,
     pub(super) passthrough: usize,
     pub(super) uri: String,
     pub(super) media_sequence: u64,
@@ -29,6 +33,10 @@ impl Listed {
             observed: BTreeMap::new(),
             seconds: 0.,
             first: 0,
+            kept: 0,
+            initially_live: p.playlist_type.is_none() && p.media_sequence > 0,
+            stale: 0,
+            first_run: 0,
             passthrough: 0,
             uri: p.uri,
             media_sequence: p.media_sequence,
@@ -52,7 +60,7 @@ impl Listed {
     }
 
     fn push(&mut self, segment: MediaSegment) {
-        let run = self.entries.back().map_or(0, |prev| {
+        let run = self.entries.back().map_or(self.first_run, |prev| {
             prev.run
                 + usize::from(segment.discontinuity || !same_map(&prev.segment.map, &segment.map))
         });
@@ -65,33 +73,109 @@ impl Listed {
         });
     }
 
-    pub(super) fn append(&mut self, mut p: MediaPlaylist) -> Result<(), IoError> {
-        let old_end = self.end();
-        self.reserve(p.segments.len() - old_end)
-            .map_err(|_| IoError::Other("allocation failed extending playlist".into()))?;
-        if self.uri != p.uri {
-            for (entry, new) in self.entries.iter_mut().zip(&mut p.segments) {
-                entry.segment.uri = std::mem::take(&mut new.uri);
-                entry.segment.map = new.map.take();
-            }
-            self.uri = p.uri;
+    pub(super) fn rolling(&self) -> bool {
+        !self.end_list && (self.initially_live || self.first > 0)
+    }
+
+    // HLS-D36. Only a consecutive series of older snapshots means a restart.
+    pub(super) fn merge(&mut self, p: MediaPlaylist, cursor: usize) -> Result<bool, Error> {
+        if p.segments
+            .iter()
+            .any(|s| s.key.as_ref().is_some_and(|k| k.is_encrypted()))
+        {
+            self.stale = 0;
+            return Err(Error::Unsupported("encrypted HLS stream"));
         }
+        let first = p
+            .media_sequence
+            .checked_sub(self.media_sequence)
+            .map(usize::try_from)
+            .transpose()
+            .map_err(|_| Error::Restarted)?;
+        let end = first
+            .unwrap_or(0)
+            .checked_add(p.segments.len())
+            .ok_or(Error::Restarted)?;
+        let Some(first) = first.filter(|&i| i >= self.first && end >= self.end()) else {
+            self.stale = self.stale.saturating_add(1);
+            return if self.stale >= 3 {
+                Err(Error::Restarted)
+            } else {
+                Ok(false)
+            };
+        };
+        self.stale = 0;
+        let old_end = self.end();
+        self.reserve(end - old_end.max(first))?;
+        let changed = end != old_end || first != self.first || p.end_list;
+        if first > old_end {
+            self.skip_missing(first, &p);
+        }
+        self.first = first;
+        self.uri = p.uri;
         self.target_duration = p.target_duration;
         self.end_list = p.end_list;
-        for seg in p.segments.into_iter().skip(old_end) {
-            self.push(seg);
+        let keep = cursor
+            .min(first)
+            .max(first.saturating_sub(p.segments.len()));
+        for (i, new) in (first..end).zip(p.segments) {
+            if i < old_end {
+                // Update the overlap before comparing the first addition's map (HLS-D35).
+                let old = &mut self.entries[i - self.kept].segment;
+                old.uri = new.uri;
+                old.byte_range = new.byte_range;
+                old.map = new.map;
+            } else {
+                self.push(new);
+            }
         }
-        Ok(())
+        self.forget_before(keep);
+        debug_assert!(self.entries.len() <= (end - first).saturating_mul(2));
+        Ok(changed)
+    }
+
+    fn skip_missing(&mut self, first: usize, p: &MediaPlaylist) {
+        if let (Some(last), Some(next)) = (self.entries.back(), p.segments.first()) {
+            self.first_run = last.run
+                + usize::from(
+                    last.segment.discontinuity_sequence != next.discontinuity_sequence
+                        || !same_map(&last.segment.map, &next.map),
+                );
+        }
+        self.seconds += (first - self.end()) as f64 * p.target_duration as f64;
+        let anchor = self
+            .observed
+            .last_key_value()
+            .map(|(&i, &us)| us.saturating_add(self.end_us().saturating_sub(self.time(i))));
+        self.entries.clear();
+        self.observed.clear();
+        if let Some(us) = anchor {
+            self.observed.insert(first, us);
+        }
+        self.kept = first;
+    }
+
+    fn forget_before(&mut self, keep: usize) {
+        if keep <= self.kept {
+            return;
+        }
+        if self.observed.range(..keep).next_back().is_some() {
+            let anchor = self.estimate(keep, 0, false);
+            self.observed = self.observed.split_off(&keep);
+            self.observed.insert(keep, anchor);
+        }
+        self.entries.drain(..keep - self.kept);
+        self.kept = keep;
     }
 
     pub(super) fn first(&self) -> usize {
         self.first
     }
     pub(super) fn end(&self) -> usize {
-        self.first + self.entries.len()
+        self.kept + self.entries.len()
     }
     fn entry(&self, i: usize) -> Option<&Entry> {
-        self.entries.get(i.checked_sub(self.first)?)
+        self.entries.get(i.checked_sub(self.kept)?)
     }
     pub(super) fn get(&self, i: usize) -> Option<&MediaSegment> {
         Some(&self.entry(i)?.segment)

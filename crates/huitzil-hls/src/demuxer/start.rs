@@ -24,7 +24,7 @@ pub(super) enum Phase {
 
 impl<F: SegmentFetcher> SharedChain<F> {
     pub(super) fn hint_boundary(&mut self) -> Result<usize, IoError> {
-        self.pending_event = Some(ChainEvent::NotReady);
+        self.pending_event = Some(Error::NotReady);
         Err(IoError::Other(SENTINEL_NOT_READY.into()))
     }
 

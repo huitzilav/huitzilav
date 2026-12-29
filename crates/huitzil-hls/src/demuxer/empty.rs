@@ -33,7 +33,13 @@ pub(super) fn detect_run<F: SegmentFetcher>(
     seeking: bool,
 ) -> Result<RunFormat, Error> {
     let mut st = shared.borrow_mut();
-    if st.playlist.get(start).unwrap().map.is_some() {
+    if st
+        .playlist
+        .get(start)
+        .ok_or(Error::BehindWindow)?
+        .map
+        .is_some()
+    {
         st.reset_for_run(start);
         return Ok(RunFormat::Fmp4);
     }

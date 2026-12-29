@@ -14,12 +14,16 @@ pub enum Error {
     Alloc(AllocError),
     /// Playlist syntax or structural error.
     InvalidPlaylist(&'static str),
-    /// Feature is explicitly out of scope (e.g. encryption, live sliding window, packed audio).
+    /// Feature is explicitly out of scope (e.g. encryption, packed audio).
     Unsupported(&'static str),
     /// No new segments are available yet in an EVENT playlist (`HLS-D14`).
     ///
     /// This is non-fatal and not EOF: the host may call `read_packet` again later.
     NotReady,
+    /// Playback fell behind the available segments. Seek inside the current window.
+    BehindWindow,
+    /// The sequence went backwards. Open the list again.
+    Restarted,
     /// HLS-D31. No bytes in any unmapped run of an ended playlist.
     NoMedia,
     /// A post-discontinuity run has different tracks than the initial run (`HLS-D12`).
@@ -45,6 +49,8 @@ impl fmt::Display for Error {
             Self::InvalidPlaylist(msg) => write!(f, "invalid HLS playlist: {msg}"),
             Self::Unsupported(msg) => write!(f, "unsupported: {msg}"),
             Self::NotReady => write!(f, "no new HLS segments available yet"),
+            Self::BehindWindow => write!(f, "playback fell behind the HLS window"),
+            Self::Restarted => write!(f, "HLS stream restarted, open the list again"),
             Self::NoMedia => write!(f, "no media in ended playlist"),
             Self::TrackMismatch => write!(f, "HLS discontinuity track layout mismatch"),
             Self::Container {

@@ -15,7 +15,8 @@ impl From<HlsError> for Status {
             HlsError::Unsupported(_) => Self::Unsupported,
             HlsError::NotReady => Self::NotReady,
             HlsError::NoMedia => Self::NoMedia, // CAPI-D22
-            HlsError::TrackMismatch => Self::Mismatch,
+            HlsError::BehindWindow => Self::BehindWindow,
+            HlsError::Restarted | HlsError::TrackMismatch => Self::Mismatch,
             HlsError::LimitExceeded { .. } => Self::Limit,
         }
     }

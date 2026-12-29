@@ -609,7 +609,7 @@ fn event_playlist_grows_across_reloads() {
     assert!(saw_not_ready, "expected Error::NotReady before reload");
     assert_eq!(pkts.len(), 350);
 
-    // Live sliding window (media_sequence advances) must return Unsupported("live window").
+    // An EVENT that drops one segment without adding another is still growing.
     let live_pl = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:2.0,\nseg1.ts\n";
     let Playlist::Media(init2) = parse(pl0.as_bytes(), &uri).unwrap() else {
         panic!("expected media");
@@ -623,19 +623,14 @@ fn event_playlist_grows_across_reloads() {
         init2,
     )
     .unwrap();
-    let mut saw_live_err = false;
     loop {
         match d2.read_packet() {
             Ok(Some(_)) => {}
-            Ok(None) => break,
-            Err(Error::Unsupported(msg)) if msg.contains("live") => {
-                saw_live_err = true;
-                break;
-            }
-            Err(e) => panic!("unexpected error: {e}"),
+            Err(Error::NotReady) => break,
+            _ => panic!("expected NotReady"),
         }
     }
-    assert!(saw_live_err, "expected live window Unsupported error");
+    assert_eq!(d2.segment_count(), 1);
 }
 
 #[test]

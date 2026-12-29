@@ -36,7 +36,10 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     /// Sum of listed EXTINF durations, in microseconds.
     #[must_use]
     pub fn listed_duration_us(&self) -> i64 {
-        self.shared.borrow().playlist.end_us()
+        let st = self.shared.borrow();
+        st.playlist
+            .end_us()
+            .saturating_sub(st.playlist.time(st.playlist.first()))
     }
 
     /// Whether the latest playlist contains EXT-X-ENDLIST.
@@ -58,6 +61,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     /// Number of listed media segments, including gaps.
     #[must_use]
     pub fn segment_count(&self) -> usize {
-        self.shared.borrow().playlist.end()
+        let st = self.shared.borrow();
+        st.playlist.end() - st.playlist.first()
     }
 }

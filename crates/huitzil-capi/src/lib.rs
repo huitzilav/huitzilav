@@ -69,6 +69,8 @@ enum Status {
     NotReady = -10,
     #[cfg(feature = "hls")]
     NoMedia = -11,
+    #[cfg(feature = "hls")]
+    BehindWindow = -12,
 }
 impl From<IoError> for Status {
     fn from(e: IoError) -> Self {

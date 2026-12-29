@@ -24,7 +24,9 @@ mod fragment;
 mod growing;
 mod init;
 mod listed;
+mod reload;
 use listed::Listed;
+use reload::Diagnostics;
 mod opening;
 mod start;
 use init::InitCache;
@@ -34,7 +36,6 @@ pub use start::OpenOptions;
 mod seek_parity;
 
 const SENTINEL_NOT_READY: &str = "__huitzil_hls_not_ready__";
-const SENTINEL_LIVE_WINDOW: &str = "__huitzil_hls_live_window__";
 const MAX_BASE_OFFSET_PROBE_PACKETS: usize = 4096;
 /// Default backward window for overlap detection when `EXT-X-TARGETDURATION` is absent (`HLS-D19`).
 const DEFAULT_OVERLAP_WINDOW_US: i64 = 30_000_000;
@@ -60,12 +61,6 @@ enum RunFormat {
     Empty,
     Ts,
     Fmp4,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChainEvent {
-    NotReady,
-    LiveWindow,
 }
 
 /// Shared allocator wrapper so `HlsDemuxer<F, A>` does not require `A: Clone`.
@@ -95,7 +90,7 @@ struct SharedChain<F: SegmentFetcher> {
     run: usize,
     imports: Option<BTreeMap<String, String>>,
     limits: Limits,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Diagnostics,
 
     // Active run state.
     run_map: Option<Arc<SegmentMap>>,
@@ -122,7 +117,7 @@ struct SharedChain<F: SegmentFetcher> {
     peek_pos: usize,
 
     /// Non-I/O event signaled across `ByteSource::read_at`.
-    pending_event: Option<ChainEvent>,
+    pending_event: Option<Error>,
     /// Sequence number of the segment currently being read (for `HLS-D05` error context).
     current_sequence: Option<u64>,
 }
@@ -174,53 +169,6 @@ impl<F: SegmentFetcher> SharedChain<F> {
         self.fetcher.upcoming(&req);
     }
 
-    /// Reload an EVENT playlist when we reach the end of listed segments (`HLS-D14`).
-    fn try_reload_event(&mut self) -> Result<bool, IoError> {
-        let maybe_bytes = self.fetcher.reload_playlist()?;
-        let Some(bytes) = maybe_bytes else {
-            self.pending_event = Some(ChainEvent::NotReady);
-            return Err(IoError::Other(SENTINEL_NOT_READY.to_string()));
-        };
-
-        let parsed = parse_with_options(
-            &bytes,
-            self.fetcher.reload_uri().unwrap_or(&self.playlist.uri),
-            self.imports.as_ref(),
-            &self.limits,
-        )
-        .map_err(|e| IoError::Other(e.to_string()))?;
-
-        let Playlist::Media(new_pl) = parsed.playlist else {
-            return Err(IoError::Other(
-                "reloaded playlist is not a media playlist".to_string(),
-            ));
-        };
-        self.diagnostics.extend(parsed.diagnostics);
-
-        // HLS-D14: EVENT playlists only append; dropping earlier segments is a live window.
-        if new_pl.media_sequence > self.playlist.media_sequence
-            || new_pl.segments.len() < self.playlist.end()
-        {
-            self.pending_event = Some(ChainEvent::LiveWindow);
-            return Err(IoError::Other(SENTINEL_LIVE_WINDOW.to_string()));
-        }
-
-        let had_len = self.playlist.end();
-        self.playlist.append(new_pl)?;
-        if self.playlist.end() > had_len {
-            if self.seg_idx == had_len {
-                self.run_ended = self.playlist.run(had_len) != Some(self.run);
-            }
-            return Ok(true);
-        }
-        if self.playlist.end_list {
-            Ok(false)
-        } else {
-            self.pending_event = Some(ChainEvent::NotReady);
-            Err(IoError::Other(SENTINEL_NOT_READY.to_string()))
-        }
-    }
-
     fn read_next_chunk(&mut self, buf: &mut [u8]) -> Result<usize, IoError> {
         if buf.is_empty() {
             return Ok(0);
@@ -237,9 +185,15 @@ impl<F: SegmentFetcher> SharedChain<F> {
         }
 
         loop {
+            if self.seg_source.is_none()
+                && self.seg_idx < self.playlist.end()
+                && self.playlist.get(self.seg_idx).is_none()
+            {
+                return Err(self.signal(Error::BehindWindow));
+            }
             // 1. Init segment (EXT-X-MAP) if pending.
             if self.init_pending {
-                let n = self.read_init(buf)?;
+                let n = self.read_init(buf).map_err(|e| self.segment_error(e))?;
                 if n != 0 {
                     self.init_pos = self.init_pos.saturating_add(n as u64);
                     self.virtual_pos = self.virtual_pos.saturating_add(n as u64);
@@ -304,7 +258,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
 
             // 4. Open current media segment if not yet open (`HLS-D17` retry-safe).
             if self.seg_source.is_none() {
-                let seg = &self.playlist.get(self.seg_idx).unwrap();
+                let seg = self.playlist.get(self.seg_idx).unwrap();
                 self.current_sequence = Some(seg.sequence);
                 let req = SegmentRequest {
                     uri: &seg.uri,
@@ -313,9 +267,10 @@ impl<F: SegmentFetcher> SharedChain<F> {
                         sequence: seg.sequence,
                     },
                 };
-                let mut src = self.fetcher.open(&req)?;
+                let mut src = self.fetcher.open(&req).map_err(|e| self.segment_error(e))?;
                 if self.seg_pos > 0 && !src.seekable() {
-                    skip_forward_bytes(&mut src, self.seg_pos)?;
+                    skip_forward_bytes(&mut src, self.seg_pos)
+                        .map_err(|e| self.segment_error(e))?;
                 }
                 self.seg_source = Some(src);
                 self.active_seg_idx = self.seg_idx;
@@ -353,7 +308,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
                     Err(e) => {
                         // HLS-D17: drop broken source, keep seg_pos so retry reopens and resumes.
                         self.seg_source = None;
-                        return Err(e);
+                        return Err(self.segment_error(e));
                     }
                 }
             }
@@ -470,17 +425,11 @@ impl<F: SegmentFetcher, A: Allocator> InnerDemuxer<F, A> {
 
 fn map_io_err<F: SegmentFetcher>(e: IoError, shared: &Rc<RefCell<SharedChain<F>>>) -> Error {
     if let Some(ev) = shared.borrow_mut().pending_event.take() {
-        return match ev {
-            ChainEvent::NotReady => Error::NotReady,
-            ChainEvent::LiveWindow => Error::Unsupported("live window"),
-        };
+        return ev;
     }
     if let IoError::Other(ref msg) = e {
         if msg == SENTINEL_NOT_READY {
             return Error::NotReady;
-        }
-        if msg == SENTINEL_LIVE_WINDOW {
-            return Error::Unsupported("live window");
         }
     }
     Error::Io(e)
@@ -550,6 +499,7 @@ pub struct HlsDemuxer<F: SegmentFetcher, A: Allocator> {
     opening_run: Option<OpeningRun<F, A>>,
     seek_tolerance_us: i64,
     hinted_landing: Option<Landing>,
+    behind: bool,
     /// Offset in µs between playlist time 0 and segment 0's first primary-track timestamp.
     base_offset_us: i64,
     /// Offset in µs added to the current run's packet timestamps (0 for run 0).
@@ -576,7 +526,7 @@ pub struct HlsDemuxer<F: SegmentFetcher, A: Allocator> {
     /// Segment sequence for which an `HLS-D19` overlap-drop diagnostic was last emitted.
     last_overlap_diag_seq: Option<u64>,
     /// Pending diagnostics collected from playlist, chain, and inner demuxers.
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Diagnostics,
 }
 
 #[derive(Clone, Copy)]
@@ -653,7 +603,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             playlist,
             imports,
             limits,
-            diagnostics: initial_diags,
+            diagnostics: Diagnostics::from(initial_diags),
             run_map: None,
             init_pending: false,
             init_source: None,
@@ -771,6 +721,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             opening_run: None,
             seek_tolerance_us,
             hinted_landing: None,
+            behind: false,
             base_offset_us: 0,
             run_offset_us: 0,
 
@@ -784,7 +735,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             seek_floor_passed: Vec::new(),
             track_overlap: BTreeMap::new(),
             last_overlap_diag_seq: None,
-            diagnostics: Vec::new(),
+            diagnostics: Diagnostics::default(),
         };
         if !for_seek {
             d.establish_base_offset(first_idx)?;
@@ -800,14 +751,24 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
 
     /// Drain all diagnostics collected so far.
     pub fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
-        let mut out = std::mem::take(&mut self.diagnostics);
+        let mut out = std::mem::take(&mut self.diagnostics.0);
         out.extend(self.inner.take_diagnostics());
-        out.extend(std::mem::take(&mut self.shared.borrow_mut().diagnostics));
+        out.extend(std::mem::take(&mut self.shared.borrow_mut().diagnostics.0));
+        out.truncate(1024);
         out
     }
 
     /// Read the next demuxed packet, or `Ok(None)` at end of stream.
     pub fn read_packet(&mut self) -> Result<Option<Packet>, Error> {
+        if self.behind {
+            return Err(Error::BehindWindow);
+        }
+        let result = self.read_next_packet();
+        self.behind = matches!(result, Err(Error::BehindWindow));
+        result
+    }
+
+    fn read_next_packet(&mut self) -> Result<Option<Packet>, Error> {
         self.hinted_landing = None;
         loop {
             let mut pkt = if let Some(pkt) = self.buffered_packets.pop_front() {
@@ -848,6 +809,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                         // Advance to next non-gap segment.
                         let start_idx = match find_next_non_gap(&self.shared, next_idx) {
                             Ok(idx) => idx,
+                            Err(Error::BehindWindow) => return Err(Error::BehindWindow),
                             Err(_) => return Ok(None),
                         };
 
@@ -920,6 +882,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             self.shared.borrow_mut().landing = false;
         }
         let result = self.seek_inner(target_us);
+        if result.is_ok() {
+            self.behind = false;
+        }
         self.finish_landing(result.is_ok());
         result
     }
@@ -949,7 +914,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     }
 
     fn seek_inner(&mut self, target_us: i64) -> Result<SeekOutcome, Error> {
-        let seg_count = self.shared.borrow().playlist.end();
+        let seg_count = self.segment_count();
         if seg_count == 0 {
             return Err(Error::InvalidPlaylist("cannot seek in empty playlist"));
         }
@@ -1536,6 +1501,9 @@ fn find_next_non_gap<F: SegmentFetcher>(
     let mut st = shared.borrow_mut();
     let mut i = start;
     while i < st.playlist.end() {
+        if st.playlist.get(i).is_none() {
+            return Err(Error::BehindWindow);
+        }
         if st.playlist.get(i).unwrap().gap {
             let seq = st.playlist.get(i).unwrap().sequence;
             st.diagnostics.push(Diagnostic {
@@ -1578,7 +1546,7 @@ fn open_run<F: SegmentFetcher, A: Allocator>(
             let d = if growing_seek {
                 TsDemuxer::open_growing(source, allocator.clone(), limits, |_| {
                     let mut st = shared.borrow_mut();
-                    if st.pending_event == Some(ChainEvent::NotReady) {
+                    if matches!(st.pending_event, Some(Error::NotReady)) {
                         st.pending_event = None;
                         true
                     } else {
