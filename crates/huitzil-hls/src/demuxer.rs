@@ -23,6 +23,8 @@ mod empty;
 mod fragment;
 mod growing;
 mod init;
+mod listed;
+use listed::Listed;
 mod opening;
 mod start;
 use init::InitCache;
@@ -89,7 +91,8 @@ struct SharedChain<F: SegmentFetcher> {
     #[cfg(test)]
     legacy_seek: bool,
     fetcher: F,
-    playlist: MediaPlaylist,
+    playlist: Listed,
+    run: usize,
     imports: Option<BTreeMap<String, String>>,
     limits: Limits,
     diagnostics: Vec<Diagnostic>,
@@ -122,19 +125,12 @@ struct SharedChain<F: SegmentFetcher> {
     pending_event: Option<ChainEvent>,
     /// Sequence number of the segment currently being read (for `HLS-D05` error context).
     current_sequence: Option<u64>,
-    /// Prefix sums of `EXTINF` durations in µs (`len == playlist.segments.len() + 1`).
-    extinf_prefix_us: Vec<i64>,
-    /// Running sum of `EXTINF` durations in seconds for extending `extinf_prefix_us` on EVENT reload.
-    extinf_acc_secs: f64,
 }
 
 impl<F: SegmentFetcher> SharedChain<F> {
     fn reset_for_run(&mut self, start_idx: usize) {
-        let run_map = self
-            .playlist
-            .segments
-            .get(start_idx)
-            .and_then(|s| s.map.clone());
+        self.run = self.playlist.run(start_idx).unwrap();
+        let run_map = self.playlist.get(start_idx).and_then(|s| s.map.clone());
         if let Some(map) = &run_map {
             self.init_cache.begin(map);
             #[cfg(test)]
@@ -156,16 +152,16 @@ impl<F: SegmentFetcher> SharedChain<F> {
         self.peek_buf.clear();
         self.peek_pos = 0;
         self.pending_event = None;
-        self.current_sequence = self.playlist.segments.get(start_idx).map(|s| s.sequence);
+        self.current_sequence = self.playlist.get(start_idx).map(|s| s.sequence);
     }
 
     /// Announce the next media segment in the same run (`HLS-D09`).
     fn notify_upcoming(&mut self, current_idx: usize) {
         let next_idx = current_idx.saturating_add(1);
-        let Some(next_seg) = self.playlist.segments.get(next_idx) else {
+        let Some(next_seg) = self.playlist.get(next_idx) else {
             return;
         };
-        if next_seg.gap || next_seg.discontinuity || !same_map(&next_seg.map, &self.run_map) {
+        if next_seg.gap || self.playlist.run(next_idx) != Some(self.run) {
             return;
         }
         let req = SegmentRequest {
@@ -194,7 +190,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
         )
         .map_err(|e| IoError::Other(e.to_string()))?;
 
-        let Playlist::Media(mut new_pl) = parsed.playlist else {
+        let Playlist::Media(new_pl) = parsed.playlist else {
             return Err(IoError::Other(
                 "reloaded playlist is not a media playlist".to_string(),
             ));
@@ -203,56 +199,20 @@ impl<F: SegmentFetcher> SharedChain<F> {
 
         // HLS-D14: EVENT playlists only append; dropping earlier segments is a live window.
         if new_pl.media_sequence > self.playlist.media_sequence
-            || new_pl.segments.len() < self.playlist.segments.len()
+            || new_pl.segments.len() < self.playlist.end()
         {
             self.pending_event = Some(ChainEvent::LiveWindow);
             return Err(IoError::Other(SENTINEL_LIVE_WINDOW.to_string()));
         }
 
-        let had_len = self.playlist.segments.len();
-        // HLS-D35: the same map may resolve to a different address after a
-        // redirect. Rebase the existing run by position so it does not split
-        // at the first appended segment. A new MAP tag still starts a run.
-        if self.playlist.uri != new_pl.uri {
-            let index = self.seg_idx.min(had_len.saturating_sub(1));
-            if let Some(old) = self.playlist.segments.get(index)
-                && same_map(&self.run_map, &old.map)
-            {
-                self.run_map = new_pl.segments[index].map.clone();
-            }
-            for (old, new) in self.playlist.segments.iter_mut().zip(&mut new_pl.segments) {
-                old.uri = std::mem::take(&mut new.uri);
-                old.map = new.map.take();
-            }
-            self.playlist.uri = new_pl.uri;
-        }
-        self.playlist.target_duration = new_pl.target_duration;
-        if new_pl.segments.len() > had_len {
-            let added = new_pl.segments.len() - had_len;
-            self.playlist
-                .segments
-                .try_reserve(added)
-                .map_err(|_| IoError::Other("allocation failed extending playlist".to_string()))?;
-            self.extinf_prefix_us.try_reserve(added).map_err(|_| {
-                IoError::Other("allocation failed extending EXTINF prefix sums".to_string())
-            })?;
-            self.playlist.end_list = new_pl.end_list;
-            for seg in new_pl.segments.into_iter().skip(had_len) {
-                self.extinf_acc_secs += seg.duration_secs;
-                self.extinf_prefix_us
-                    .push((self.extinf_acc_secs * 1_000_000.0).round() as i64);
-                self.playlist.segments.push(seg);
-            }
-            // HLS-D22: a seek can extend the list while the reader is parked
-            // at its old end. Respect the same run boundary on the next read.
+        let had_len = self.playlist.end();
+        self.playlist.append(new_pl)?;
+        if self.playlist.end() > had_len {
             if self.seg_idx == had_len {
-                let next = &self.playlist.segments[had_len];
-                self.run_ended = next.discontinuity || !same_map(&next.map, &self.run_map);
+                self.run_ended = self.playlist.run(had_len) != Some(self.run);
             }
             return Ok(true);
         }
-
-        self.playlist.end_list = new_pl.end_list;
         if self.playlist.end_list {
             Ok(false)
         } else {
@@ -297,13 +257,13 @@ impl<F: SegmentFetcher> SharedChain<F> {
             // HLS-D28: do not borrow a timestamp from the following segment.
             if let start::Phase::Probe(k) = self.hint_phase
                 && self.seg_idx > k
-                && self.seg_idx < self.playlist.segments.len()
+                && self.seg_idx < self.playlist.end()
             {
                 return self.hint_boundary();
             }
 
             // 2. Skip any GAP segments (`HLS-D16`).
-            while let Some(seg) = self.playlist.segments.get(self.seg_idx) {
+            while let Some(seg) = self.playlist.get(self.seg_idx) {
                 if seg.gap {
                     self.diagnostics.push(Diagnostic {
                         rule: "HLS-D16",
@@ -312,8 +272,10 @@ impl<F: SegmentFetcher> SharedChain<F> {
                     });
                     self.seg_idx += 1;
                     // Check if the next segment starts a new run.
-                    if let Some(next_seg) = self.playlist.segments.get(self.seg_idx)
-                        && (next_seg.discontinuity || !same_map(&next_seg.map, &self.run_map))
+                    if self
+                        .playlist
+                        .run(self.seg_idx)
+                        .is_some_and(|run| run != self.run)
                     {
                         self.run_ended = true;
                         return Ok(0);
@@ -324,7 +286,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
             }
 
             // 3. Check if we reached the end of listed segments.
-            if self.seg_idx >= self.playlist.segments.len() {
+            if self.seg_idx >= self.playlist.end() {
                 if self.playlist.end_list {
                     self.run_ended = true;
                     return Ok(0);
@@ -342,7 +304,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
 
             // 4. Open current media segment if not yet open (`HLS-D17` retry-safe).
             if self.seg_source.is_none() {
-                let seg = &self.playlist.segments[self.seg_idx];
+                let seg = &self.playlist.get(self.seg_idx).unwrap();
                 self.current_sequence = Some(seg.sequence);
                 let req = SegmentRequest {
                     uri: &seg.uri,
@@ -379,8 +341,10 @@ impl<F: SegmentFetcher> SharedChain<F> {
                         self.seg_idx += 1;
 
                         // Stop this run if the next segment starts a discontinuity or new EXT-X-MAP (`HLS-D11`).
-                        if let Some(next_seg) = self.playlist.segments.get(self.seg_idx)
-                            && (next_seg.discontinuity || !same_map(&next_seg.map, &self.run_map))
+                        if self
+                            .playlist
+                            .run(self.seg_idx)
+                            .is_some_and(|run| run != self.run)
                         {
                             self.run_ended = true;
                             return Ok(0);
@@ -590,8 +554,6 @@ pub struct HlsDemuxer<F: SegmentFetcher, A: Allocator> {
     base_offset_us: i64,
     /// Offset in µs added to the current run's packet timestamps (0 for run 0).
     run_offset_us: i64,
-    /// Observed first primary-track timestamp (output timeline, µs) per segment index (`HLS-D13`).
-    observed_seg_starts: BTreeMap<usize, i64>,
     /// Largest emitted primary-track PTS (or DTS if PTS absent) on output timeline (µs) (`HLS-D11`).
     max_primary_time_us: Option<i64>,
     /// Duration (µs) of the packet that set `max_primary_time_us`, when known (`HLS-D11`).
@@ -683,20 +645,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         let initial_diags = playlist.diagnostics.clone();
         let start_offset = playlist.start;
 
-        let prefix_len = playlist.segments.len().saturating_add(1);
-        let mut extinf_prefix_us = Vec::new();
-        extinf_prefix_us.try_reserve(prefix_len).map_err(|_| {
-            Error::Alloc(AllocError::OutOfMemory {
-                requested: prefix_len.saturating_mul(std::mem::size_of::<i64>()),
-            })
-        })?;
-        extinf_prefix_us.push(0);
-        let mut extinf_acc_secs = 0.0f64;
-        for seg in &playlist.segments {
-            extinf_acc_secs += seg.duration_secs;
-            extinf_prefix_us.push((extinf_acc_secs * 1_000_000.0).round() as i64);
-        }
-
+        let playlist = Listed::new(playlist)?;
         let shared = Rc::new(RefCell::new(SharedChain {
             #[cfg(test)]
             legacy_seek: false,
@@ -723,8 +672,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             peek_pos: 0,
             pending_event: None,
             current_sequence: None,
-            extinf_prefix_us,
-            extinf_acc_secs,
+            run: 0,
         }));
 
         let first_idx = find_next_non_gap(&shared, 0)?;
@@ -825,7 +773,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             hinted_landing: None,
             base_offset_us: 0,
             run_offset_us: 0,
-            observed_seg_starts: BTreeMap::new(),
+
             max_primary_time_us: None,
             max_primary_duration_us: None,
             last_primary_dts_us: None,
@@ -880,7 +828,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
 
                         let has_more = {
                             let st = self.shared.borrow();
-                            next_idx < st.playlist.segments.len()
+                            next_idx < st.playlist.end()
                         };
 
                         if !has_more {
@@ -1001,7 +949,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     }
 
     fn seek_inner(&mut self, target_us: i64) -> Result<SeekOutcome, Error> {
-        let seg_count = self.shared.borrow().playlist.segments.len();
+        let seg_count = self.shared.borrow().playlist.end();
         if seg_count == 0 {
             return Err(Error::InvalidPlaylist("cannot seek in empty playlist"));
         }
@@ -1397,56 +1345,16 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         self.map_run_tracks(seg_idx, &new_inner)?;
         self.inner = new_inner;
 
-        let run_start = self.run_start_for(seg_idx);
-        if run_start == 0 {
-            Ok(None)
-        } else if let Some(&obs_us) = self.observed_seg_starts.get(&seg_idx) {
-            // HLS-D13: prefer observed segment start timestamp over EXTINF sum.
-            Ok(Some(obs_us))
-        } else if let Some((&prev_idx, &prev_us)) = self
-            .observed_seg_starts
-            .range(run_start..seg_idx)
-            .next_back()
-        {
-            Ok(Some(prev_us.saturating_add(
-                self.playlist_duration_us_between(prev_idx, seg_idx),
-            )))
-        } else {
-            // Fall back to summed EXTINF when no observed start is available in this run.
-            let seg_pl_us = self
-                .base_offset_us
-                .saturating_add(self.playlist_time_us_before(seg_idx));
-            Ok(Some(seg_pl_us))
-        }
-    }
-
-    fn run_start_for(&self, seg_idx: usize) -> usize {
-        self.shared.borrow().run_start_for(seg_idx)
-    }
-
-    fn playlist_duration_us_between(&self, from_idx: usize, to_idx: usize) -> i64 {
-        if to_idx <= from_idx {
-            return 0;
-        }
         let st = self.shared.borrow();
-        let last = st.extinf_prefix_us.len().saturating_sub(1);
-        let a = from_idx.min(last);
-        let b = to_idx.min(last);
-        st.extinf_prefix_us[b].saturating_sub(st.extinf_prefix_us[a])
+        Ok((st.playlist.run(seg_idx) != Some(st.playlist.passthrough))
+            .then(|| st.playlist.estimate(seg_idx, self.base_offset_us, true)))
     }
 
-    fn record_observed_seg_start(&mut self, seg_idx: usize, start_us: i64, overwrite: bool) {
-        if let std::collections::btree_map::Entry::Occupied(mut e) =
-            self.observed_seg_starts.entry(seg_idx)
-        {
-            if overwrite {
-                e.insert(start_us);
-            }
-            return;
-        }
-        if self.observed_seg_starts.len() < self.limits.max_hls_segments {
-            self.observed_seg_starts.insert(seg_idx, start_us);
-        }
+    fn record_observed_seg_start(&mut self, idx: usize, us: i64, overwrite: bool) {
+        self.shared
+            .borrow_mut()
+            .playlist
+            .observe(idx, us, overwrite);
     }
 
     fn record_primary_keyframe(&mut self, t_us: i64) {
@@ -1463,20 +1371,10 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     }
 
     fn estimated_segment_start_us(&self, idx: usize) -> i64 {
-        let st = self.shared.borrow();
-        self.estimated_segment_start_us_with(&st.extinf_prefix_us, idx)
-    }
-
-    fn estimated_segment_start_us_with(&self, prefix_us: &[i64], idx: usize) -> i64 {
-        if let Some(&obs) = self.observed_seg_starts.get(&idx) {
-            return obs;
-        }
-        let last = prefix_us.len().saturating_sub(1);
-        if let Some((&prev_idx, &prev_us)) = self.observed_seg_starts.range(..idx).next_back() {
-            let delta = prefix_us[idx.min(last)].saturating_sub(prefix_us[prev_idx.min(last)]);
-            return prev_us.saturating_add(delta);
-        }
-        self.base_offset_us.saturating_add(prefix_us[idx.min(last)])
+        self.shared
+            .borrow()
+            .playlist
+            .estimate(idx, self.base_offset_us, false)
     }
 
     fn reset_overlap_state(&mut self) {
@@ -1579,46 +1477,18 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     }
 
     fn playlist_time_us_before(&self, idx: usize) -> i64 {
-        let st = self.shared.borrow();
-        let last = st.extinf_prefix_us.len().saturating_sub(1);
-        st.extinf_prefix_us[idx.min(last)]
+        self.shared.borrow().playlist.time(idx)
     }
 
     fn segment_index_for_time(&self, target_us: i64) -> usize {
         let st = self.shared.borrow();
-        let segs = &st.playlist.segments;
-        if segs.is_empty() {
-            return 0;
-        }
-        let prefix = &st.extinf_prefix_us;
-        // Binary search for the first segment whose estimated start is > target_us.
-        let mut lo = 0usize;
-        let mut hi = segs.len();
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if self.estimated_segment_start_us_with(prefix, mid) <= target_us {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        let idx = lo.saturating_sub(1);
-        if !segs[idx].gap {
-            return idx;
-        }
-        // Prefer nearest preceding non-gap, else nearest following non-gap.
-        if let Some(prev) = (0..idx).rev().find(|&i| !segs[i].gap) {
-            return prev;
-        }
-        if let Some(next) = ((idx + 1)..segs.len()).find(|&i| !segs[i].gap) {
-            return next;
-        }
-        0
+        st.playlist
+            .select(target_us, Some(self.base_offset_us))
+            .unwrap_or(st.playlist.first())
     }
 
     fn prev_non_gap(&self, idx: usize) -> Option<usize> {
-        let st = self.shared.borrow();
-        (0..idx).rev().find(|&i| !st.playlist.segments[i].gap)
+        self.shared.borrow().playlist.previous(idx)
     }
 
     fn track_time_base(&self, track_id: u32) -> Rational {
@@ -1665,9 +1535,9 @@ fn find_next_non_gap<F: SegmentFetcher>(
 ) -> Result<usize, Error> {
     let mut st = shared.borrow_mut();
     let mut i = start;
-    while i < st.playlist.segments.len() {
-        if st.playlist.segments[i].gap {
-            let seq = st.playlist.segments[i].sequence;
+    while i < st.playlist.end() {
+        if st.playlist.get(i).unwrap().gap {
+            let seq = st.playlist.get(i).unwrap().sequence;
             st.diagnostics.push(Diagnostic {
                 rule: "HLS-D16",
                 offset: seq,

@@ -7,10 +7,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         // Estimate the boundary as the start of the next segment (HLS-D13).
         !st.playlist.end_list
             && target_us
-                >= self.estimated_segment_start_us_with(
-                    &st.extinf_prefix_us,
-                    st.playlist.segments.len(),
-                )
+                >= st
+                    .playlist
+                    .estimate(st.playlist.end(), self.base_offset_us, false)
     }
 
     /// HLS-D22: refresh once before discarding any queued packets or reader state.
@@ -37,12 +36,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     /// Sum of listed EXTINF durations, in microseconds.
     #[must_use]
     pub fn listed_duration_us(&self) -> i64 {
-        self.shared
-            .borrow()
-            .extinf_prefix_us
-            .last()
-            .copied()
-            .unwrap_or(0)
+        self.shared.borrow().playlist.end_us()
     }
 
     /// Whether the latest playlist contains EXT-X-ENDLIST.
@@ -64,6 +58,6 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     /// Number of listed media segments, including gaps.
     #[must_use]
     pub fn segment_count(&self) -> usize {
-        self.shared.borrow().playlist.segments.len()
+        self.shared.borrow().playlist.end()
     }
 }

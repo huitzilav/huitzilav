@@ -8,7 +8,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
     pub(super) fn leave_run(&mut self) -> usize {
         let partly_read = self.seg_source.is_some() || self.seg_pos > 0;
         if (partly_read || self.seg_idx == self.run_first_idx)
-            && let Some(seg) = self.playlist.segments.get(self.seg_idx)
+            && let Some(seg) = self.playlist.get(self.seg_idx)
         {
             self.diagnostics.push(Diagnostic {
                 rule: "HLS-D33",
@@ -33,7 +33,7 @@ pub(super) fn detect_run<F: SegmentFetcher>(
     seeking: bool,
 ) -> Result<RunFormat, Error> {
     let mut st = shared.borrow_mut();
-    if st.playlist.segments[start].map.is_some() {
+    if st.playlist.get(start).unwrap().map.is_some() {
         st.reset_for_run(start);
         return Ok(RunFormat::Fmp4);
     }
@@ -41,6 +41,7 @@ pub(super) fn detect_run<F: SegmentFetcher>(
         let map = st.run_map.clone();
         let init = (st.init_pending, st.init_pos);
         let first = st.run_first_idx;
+        let run = st.run;
         let cursor = (st.seg_idx, st.active_seg_idx, st.seg_pos, st.run_ended);
         let peek = (
             std::mem::take(&mut st.peek_buf),
@@ -52,6 +53,7 @@ pub(super) fn detect_run<F: SegmentFetcher>(
             st.run_map = map;
             (st.init_pending, st.init_pos) = init;
             st.run_first_idx = first;
+            st.run = run;
             (st.seg_idx, st.active_seg_idx, st.seg_pos, st.run_ended) = cursor;
             (st.peek_buf, st.peek_pos, st.virtual_pos) = peek;
             st.current_sequence = sequence;

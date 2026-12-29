@@ -31,7 +31,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     ) -> Result<(), Error> {
         if !tracks_compatible(&self.tracks, inner.tracks()) {
             let chain = self.shared.borrow();
-            let segment = chain.playlist.segments.get(seg_idx);
+            let segment = chain.playlist.get(seg_idx);
             self.diagnostics.push(Diagnostic {
                 rule: "HLS-D12",
                 offset: segment.map_or(0, |s| s.sequence),

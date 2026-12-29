@@ -28,24 +28,15 @@ impl<F: SegmentFetcher> SharedChain<F> {
         Err(IoError::Other(SENTINEL_NOT_READY.into()))
     }
 
-    pub(super) fn run_start_for(&self, idx: usize) -> usize {
-        let segments = &self.playlist.segments;
-        (1..=idx.min(segments.len().saturating_sub(1)))
-            .rev()
-            .find(|&i| {
-                segments[i].discontinuity || !same_map(&segments[i].map, &segments[i - 1].map)
-            })
-            .unwrap_or(0)
-    }
-
     fn hint_segment(&self, first: usize, hint: i64) -> Option<usize> {
-        let prefix = &self.extinf_prefix_us;
-        if hint < 0 || (hint == 0 && self.playlist.start.is_some()) || hint >= *prefix.last()? {
+        if hint < 0
+            || (hint == 0 && self.playlist.start.is_some())
+            || hint >= self.playlist.end_us()
+        {
             return None;
         }
-        let idx = prefix.partition_point(|&t| t <= hint).checked_sub(1)?;
-        let k = (0..=idx).rev().find(|&i| !self.playlist.segments[i].gap)?;
-        (k >= first && self.run_start_for(k) == 0).then_some(k)
+        let k = self.playlist.select(hint, None)?;
+        (k >= first && self.playlist.run(k) == Some(self.playlist.passthrough)).then_some(k)
     }
 }
 

@@ -64,7 +64,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
                 byte_range: map.byte_range,
                 kind: RequestKind::Init,
             };
-            let seg = &self.playlist.segments[self.seg_idx];
+            let seg = &self.playlist.get(self.seg_idx).unwrap();
             let mut src = if matches!(self.init_cache, InitCache::Loading(_)) && !seg.gap {
                 self.fetcher.open_init(
                     &init,
