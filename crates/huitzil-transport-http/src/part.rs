@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: MPL-2.0
+//! HTTP-D104. A related request shares the origin login and pool, but has
+//! its own lifetime, including while it waits for the first response.
+use super::*;
+use ureq::http::Uri;
+
+/// A prepared request. The owner can cancel and observe it before starting it.
+pub struct HttpPart {
+    client: HttpClient,
+    cfg: HttpConfig,
+    mode: Mode,
+    cancel: Arc<CancelInner>,
+    stats: Arc<StatsInner>,
+}
+
+impl SharedReader {
+    /// Prepare an HTTP(S) part. Only the original download origin receives app headers.
+    /// The caller manages cancellation of each part separately from the file.
+    pub fn part(
+        &self,
+        url: &str,
+        mode: Mode,
+        opening: bool,
+        interrupt: Interrupter,
+    ) -> Result<HttpPart, HttpErrorKind> {
+        let origin: Uri = self
+            .cfg
+            .url
+            .parse()
+            .map_err(|_| HttpErrorKind::InvalidInput)?;
+        let target: Uri = url.parse().map_err(|_| HttpErrorKind::InvalidInput)?;
+        if !matches!(target.scheme_str(), Some("http" | "https"))
+            || target.host().is_none_or(str::is_empty)
+            || target.authority().is_none_or(|a| {
+                a.as_str().contains('@') || (a.as_str() != a.host() && a.port_u16().is_none())
+            })
+        {
+            return Err(HttpErrorKind::InvalidInput);
+        }
+        let mut cfg = self.cfg.clone();
+        cfg.url = url.to_owned();
+        cfg.interrupter = Some(interrupt);
+        cfg.idle_close_ms = 0;
+        cfg.auto_sequential = false;
+        cfg.warm_open_connection = false;
+        cfg.open_tail_bytes = 0;
+        cfg.stream_buffer = self.cancel.capacity(cfg.stream_buffer as usize) as u32;
+        if !opening {
+            cfg.open_retry = None;
+        }
+        Ok(HttpPart {
+            client: self.client.clone(),
+            cfg,
+            mode,
+            cancel: Arc::new(CancelInner {
+                shared: true,
+                part: Some((self.cancel.clone(), origin)),
+                ..CancelInner::new()
+            }),
+            stats: Default::default(),
+        })
+    }
+}
+
+impl HttpPart {
+    /// Observe this part, including a failed open.
+    pub fn monitor(&self) -> TransportMonitor {
+        TransportMonitor {
+            inner: self.stats.clone(),
+        }
+    }
+
+    /// Stop this part without cancelling siblings.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        CancelHandle {
+            inner: self.cancel.clone(),
+        }
+    }
+
+    /// Open over the client's HTTP/1.1 pool.
+    pub fn open(self) -> Result<HttpSource, IoError> {
+        let agent = match self.cfg.proxy.as_deref() {
+            Some(url) => build_agent(&self.client.config, Some(url))?,
+            None => self.client.agent,
+        };
+        HttpSource::open_with_agent(agent, self.cfg, self.mode, self.stats, self.cancel)
+    }
+}
+
+impl CancelHandle {
+    /// Resize the current or pending response buffer (HTTP-D53).
+    pub fn set_stream_buffer(&self, bytes: u32) {
+        self.inner.resize(bytes);
+    }
+
+    /// Whether the last observer is the only remaining owner, including workers.
+    pub fn is_idle(&self) -> bool {
+        Arc::strong_count(&self.inner) == 1
+    }
+}

@@ -108,3 +108,10 @@ Every behaviour, recovery, or design choice in `huitzil-transport-http` is recor
 `HttpSource::final_url` returns the effective address of the opening response (RFC 3986 §5.1.3).
 It may contain private query values. Keep it out of errors and debug output.
 Test: `final_url_after_relative_redirect`.
+
+## HTTP-D104 — Related downloads
+
+`SharedReader::part` shares the HTTP/1.1 pool and the original login generation.
+All app headers including User-Agent and the right to refresh stay within HTTP-D50's
+origin boundary, even on the first request. Parts have separate cancellation and counters
+before open. Test: `shared_part_filters_every_app_header`.

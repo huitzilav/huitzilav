@@ -107,7 +107,7 @@ pub(crate) fn get(
     let original: Uri = cfg.url.parse().map_err(|_| ureq::Error::RedirectFailed)?;
     let mut target = original.clone();
     let (generation, auth) = if cancel.shared {
-        cancel.login.snapshot()
+        cancel.request_login().snapshot()
     } else {
         (
             0,
@@ -115,11 +115,12 @@ pub(crate) fn get(
         )
     };
     // Once another origin has picked the target, headers stay off, even on the way back.
-    let mut allow = trusted(&original, &target);
+    let origin = cancel.part.as_ref().map_or(&original, |(_, uri)| uri);
+    let mut allow = trusted(origin, &target);
     for redirects in 0..=MAX_REDIRECTS {
         let mut req = agent.get(target.clone());
         for (name, value) in cfg.headers.iter().chain(&auth) {
-            if allow || name.eq_ignore_ascii_case("user-agent") {
+            if allow || (cancel.part.is_none() && name.eq_ignore_ascii_case("user-agent")) {
                 req = req.header(name.as_str(), value.as_str());
             }
         }
@@ -151,7 +152,7 @@ pub(crate) fn get(
             // Return only the status to the usual final error mapping.
             return Ok((response, allow, generation));
         };
-        allow &= allow_hop(&original, &target, &next, cancel.shared);
+        allow &= allow_hop(origin, &target, &next, cancel.shared);
         target = next;
     }
     unreachable!()

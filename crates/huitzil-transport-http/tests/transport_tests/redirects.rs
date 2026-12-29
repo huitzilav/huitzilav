@@ -297,3 +297,34 @@ fn final_url_after_relative_redirect() {
         );
     }
 }
+
+#[test]
+fn shared_part_filters_every_app_header() {
+    let (b, foreign) = server();
+    let target = TestServer::start(b);
+    let (a, original) = server();
+    original.route("/media", 302, &target.url());
+    let source = TestServer::start(a);
+    let reader = huitzil_transport_http::SharedReader::new(
+        &HttpClient::new(&Default::default()).unwrap(),
+        config(&source),
+    );
+    for url in [source.url(), target.url()] {
+        let part = reader
+            .part(
+                &url,
+                Mode::Progressive,
+                true,
+                huitzil_transport_http::Interrupter::new(),
+            )
+            .unwrap();
+        let stats = part.monitor();
+        let _source = part.open().unwrap();
+        assert_eq!(stats.stats().requests, 1);
+    }
+    let hops = original.hops.lock().unwrap();
+    assert!(hops[0].config && hops[0].agent && hops[0].cookie);
+    let hops = foreign.hops.lock().unwrap();
+    assert_eq!(hops.len(), 2);
+    assert!(hops.iter().all(|h| !h.config && !h.agent && !h.cookie));
+}

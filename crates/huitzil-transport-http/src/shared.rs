@@ -40,8 +40,8 @@ enum State {
 
 /// Share via Arc. Construct before starting the blocking open so another thread can close.
 pub struct SharedReader {
-    client: HttpClient,
-    cfg: HttpConfig,
+    pub(crate) client: HttpClient,
+    pub(crate) cfg: HttpConfig,
     state: Mutex<State>,
     ready: Condvar,
     restart: Mutex<Pending<Restart>>,

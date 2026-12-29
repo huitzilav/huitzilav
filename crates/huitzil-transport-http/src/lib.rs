@@ -31,11 +31,13 @@ mod login;
 mod outage;
 mod own;
 mod parking;
+mod part;
 mod probe;
 mod redirect;
 mod retry;
 mod sequential;
 mod shared;
+pub use part::HttpPart;
 mod stream;
 #[cfg(feature = "tls")]
 mod tls_record;

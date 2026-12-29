@@ -248,6 +248,7 @@ impl InterruptInner {
 /// Shared cancellation state.
 pub(crate) struct CancelInner {
     pub shared: bool,
+    pub part: Option<(Arc<CancelInner>, ureq::http::Uri)>,
     pub view: Mutex<Option<crate::shared::ViewRead>>,
     #[cfg(any(debug_assertions, feature = "outage"))]
     pub outage: Arc<AtomicU64>,
@@ -262,6 +263,11 @@ pub(crate) struct CancelInner {
 }
 
 impl CancelInner {
+    pub fn request_login(&self) -> &crate::login::Login {
+        self.part
+            .as_ref()
+            .map_or(&self.login, |(parent, _)| &parent.login)
+    }
     // Only foreground waits check this. Workers keep filling the same buffers.
     pub fn view_interrupted(&self) -> bool {
         self.shared
@@ -286,6 +292,7 @@ impl CancelInner {
     pub(crate) fn new() -> Self {
         Self {
             shared: false,
+            part: None,
             view: Default::default(),
             #[cfg(any(debug_assertions, feature = "outage"))]
             outage: Default::default(),
@@ -867,7 +874,7 @@ pub(crate) fn get_with_retry(
                     if trusted
                         && !auth_retried
                         && (if cancel.shared {
-                            cancel.login.refresh(generation, stopped)
+                            cancel.request_login().refresh(generation, stopped)
                         } else {
                             cfg.auth.as_ref().is_some_and(|auth| {
                                 auth_coord.refresh_if_needed(auth.as_ref(), auth_gen)
