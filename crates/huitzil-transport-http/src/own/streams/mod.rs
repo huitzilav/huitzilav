@@ -123,7 +123,7 @@ pub(super) fn open(file: Arc<File>, mut profile: Profile) -> Result<Open, HttpEr
     driver.links[1] = second;
     let mut window = RetryWindow::default();
     let mut login = false;
-    profile.at_end = file.cfg.index_at_end;
+    profile.at_end = file.cfg.plays_from == PlaysFrom::MiddleIndexAtEnd;
     let (first, tail) = profile.opening();
     let mut early = file.cfg.warm_open_connection.then_some(tail);
     let mut end_first = false;

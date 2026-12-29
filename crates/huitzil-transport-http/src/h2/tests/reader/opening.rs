@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The three connections of an opening, on servers that do not want all of them.
 use super::*;
+use crate::PlaysFrom;
 use huitzil_core::{HintPriority::Now, TransportHint::WillRead};
 use std::sync::atomic::AtomicU64;
 
@@ -260,18 +261,31 @@ fn the_end_comes_before_the_start_on_another_connection() {
     assert_eq!(ends.len(), 1, "{requests:?}");
 }
 
-/// What is asked for first at a server that was used before.
+/// What is asked for first at a server that was used before. An MP4 that goes on in the middle needs
+/// more of its start (HTTP-D101).
 #[test]
 fn a_prompt_server_is_asked_for_little_at_first() {
-    for (slow, start, end) in [(false, 1, 1), (true, 16, 4)] {
+    use PlaysFrom::{Middle, MiddleIndexAtEnd, Start};
+    for (slow, from, start, end) in [
+        (false, Start, 1, 1),
+        (false, MiddleIndexAtEnd, 1, 1),
+        (false, Middle, 16, 4),
+        (true, Start, 16, 4),
+    ] {
         let s = Server::new(Mode::Opening(Case::EndFirst));
         let key = (true, s.addr.ip().to_string(), s.addr.port());
         s.client.history.known(key, slow);
-        play(&s);
+        let r = s.reader_with(|cfg| cfg.plays_from = from);
+        assert_eq!(r.open(), Ok(SIZE));
+        check(&r, 0, 1000);
+        check(&r, SIZE - 1000, 1000);
         let requests = requests(&s);
         let asked = |a, b| requests.iter().any(|r| (r.1, r.2) == (a, b));
-        assert!(asked(0, start * 65536), "{slow} {requests:?}");
-        assert!(asked(SIZE - end * 65536, SIZE), "{slow} {requests:?}");
+        assert!(asked(0, start * 65536), "{slow} {from:?} {requests:?}");
+        assert!(
+            asked(SIZE - end * 65536, SIZE),
+            "{slow} {from:?} {requests:?}"
+        );
     }
 }
 /// The next film finds connections that are fast already.
@@ -299,7 +313,7 @@ fn little_of_the_start_with_the_index_at_the_end() {
             s.client.history.known(key, false);
         }
         let before = requests(&s).len();
-        let r = s.reader_with(|cfg| cfg.index_at_end = true);
+        let r = s.reader_with(|cfg| cfg.plays_from = PlaysFrom::MiddleIndexAtEnd);
         assert_eq!(r.open(), Ok(SIZE));
         check(&r, SIZE - 1000, 1000);
         check(&r, 0, 1000);

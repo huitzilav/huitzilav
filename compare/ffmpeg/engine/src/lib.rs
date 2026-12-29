@@ -13,7 +13,7 @@ use std::time::Duration;
 use huitzil_container::any::{AnyDemuxer, OpenOptions};
 use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, TrackKind, TransportHint};
 use huitzil_transport_http::{
-    HttpClient, HttpClientConfig, HttpConfig, ReaderView, SharedReader, TlsRoots,
+    HttpClient, HttpClientConfig, HttpConfig, PlaysFrom, ReaderView, SharedReader, TlsRoots,
 };
 
 type AnyError = Box<dyn Error>;
@@ -110,7 +110,11 @@ fn open_http(url: &str, start_us: i64) -> Result<(Source, HttpClient), AnyError>
     let mut config = HttpConfig::new(url);
     config.own_connections = true;
     config.http2 = true;
-    config.index_at_end = start_us > 0 && url.ends_with(".mkv");
+    config.plays_from = match url.rsplit('.').next() {
+        Some("mkv") if start_us > 0 => PlaysFrom::MiddleIndexAtEnd,
+        Some("mp4") if start_us > 0 => PlaysFrom::Middle,
+        _ => PlaysFrom::Start,
+    };
     let reader = Arc::new(SharedReader::new(&client, config));
     reader.open().map_err(|e| format!("{e:?}"))?;
     Ok((Source::Http(reader.view(0)), client))

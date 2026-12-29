@@ -119,8 +119,8 @@ On a connection that is already fast, the rest of an index of 2 or 3 MB comes in
 connection. So the demuxer also announces the rest as a whole if it is at most 4 MiB (MP4-D52), and the reader asks for it at once if the line brings it in three round trips (HTTP-D99).
 The parts still go out on their own, so nothing waits for the large answer.
 
-Resumes at about one hour in a film of two hours with a 2.8 MB index in front, HTTP/1.1, a server that keeps its speed after a pause. Measured on 2026-12-28, medians of six to eight, time
-to the first picture in ms:
+Resumes at about one hour in a film of two hours with a 2.8 MB index in front, HTTP/1.1. This server keeps its speed after a pause. Measured on 2026-12-28, medians of six to eight, time to
+the first picture in ms:
 
 | Line | Connection used 1.5 s before | | New connection | |
 |---|---|---|---|---|
@@ -130,7 +130,10 @@ to the first picture in ms:
 | 26 ms, 100 Mbit/s | 249 | 262 | 265 | 271 |
 | 60 ms, 25 Mbit/s | 728 | 745 | 860 | 823 |
 
-- The first two lines gained 50 to 175 ms in every round at other places, and 45 and 60 ms from the start of the film. The other differences are smaller than the spread.
+- The first two lines gained 50 to 197 ms in every round at other places, and 45 and 60 ms from the start of the film. The other differences are smaller than the spread.
+- A server on Linux with its usual settings starts slowly again after a pause. There the gain after another film is smaller: 626 to 585 ms on the first line (18 openings each) and 900 to
+  742 ms on the second (16 each).
+- **On new connections it brings nothing that shows,** over HTTP/1.1 and HTTP/2 alike. What helps there is a larger first request, see [an MP4 from the middle](line-speed.md#an-mp4-from-the-middle).
 - Always reading up to 5 MB whole would have been wrong: 164 ms slower on the near line and 300 to 370 ms slower on new connections.
 - With a 4 MB index it gains 109 ms at 130 ms and 300 Mbit/s and nothing at 90 ms and 200 Mbit/s. A trial with 9 MB gained nothing on the faster of the two, hence the limit. Over HTTP/2 a trial made no difference.
 - **Open the demuxer as soon as the reader is open, with the start time.** When it opened 250 ms later, the picture came 180 ms later on the first line and 110 ms later on the second.

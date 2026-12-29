@@ -190,9 +190,15 @@ connections, up to eight while one is too slow for the film (HTTP-D69), and budg
 files use remembered opening sizes and avoid pipelining on incompatible servers. A configured
 proxy uses the normal reader. A server that ignores ranges uses progressive buffering. With
 `warm_open_connection` off, only one request goes out until the server has answered it.
-Set `cfg.index_at_end = true` when a film goes on in the middle and its index is at the end of the file, as usual
-in Matroska. It then starts up to twice as fast right after another film ([measurements](line-speed.md#the-index-at-the-end)).
-Leave it off when the film plays from its start, and for MP4.
+Set `cfg.plays_from` when a film goes on somewhere in the middle, because the reader can't know that when it opens the file:
+
+| `PlaysFrom` | When | What it brings |
+|---|---|---|
+| `Start` | The film plays from its start, any other file such as MPEG-TS, or you don't know (default) | |
+| `Middle` | An MP4 that is resumed | 40 to 200 ms on a distant line (less over HTTP/1.1 with a small index), if a film from this server played before and its connections are gone ([measurements](line-speed.md#an-mp4-from-the-middle)) |
+| `MiddleIndexAtEnd` | A Matroska file that is resumed | Up to half the time right after another film ([measurements](line-speed.md#the-index-at-the-end)) |
+
+The wrong one only costs time, up to 0.3 s on a distant line.
 The option has no effect on `HttpSource` or the C interface.
 
 Set `cfg.http2 = true` alongside `cfg.own_connections` to offer HTTP/2 over direct HTTPS

@@ -509,6 +509,12 @@ fn the_beginning_follows_a_known_speed() {
             ..prompt
         };
         assert_eq!(kept.opening(), slow.opening());
+        // The index at the start says where a resumed MP4 goes on, and it can be large.
+        let middle = Profile {
+            middle: true,
+            ..prompt
+        };
+        assert_eq!(middle.opening(), slow.opening());
         let alone = Profile {
             guided: false,
             ..prompt
@@ -585,10 +591,16 @@ fn the_next_opening_knows_whether_there_are_announcements() {
 /// What the first connections ask a server for that was used before.
 #[test]
 fn a_prompt_server_is_asked_for_little_at_first() {
-    for (slow, start, end) in [(false, 65_535, 65_536), (true, 1_048_575, 262_144)] {
+    use PlaysFrom::{Middle, MiddleIndexAtEnd, Start};
+    for (slow, from, start, end) in [
+        (false, Start, 65_535, 65_536),
+        (false, MiddleIndexAtEnd, 65_535, 65_536),
+        (false, Middle, 1_048_575, 262_144),
+        (true, Start, 1_048_575, 262_144),
+    ] {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mut cfg = HttpConfig::new(format!("http://{}/", listener.local_addr().unwrap()));
-        (cfg.own_connections, cfg.warm_open_connection) = (true, true);
+        (cfg.own_connections, cfg.plays_from) = (true, from);
         let client = HttpClient::new(&Default::default()).unwrap();
         client.history.known(file(&listener, "http").key(), slow);
         let (rx, server) = zeros(listener, 128 << 20);
@@ -600,7 +612,7 @@ fn a_prompt_server_is_asked_for_little_at_first() {
         assert_eq!(r.read_at(last, &mut [0]), Ok(1));
         let ranges: Vec<_> = rx.try_iter().map(|(_, range)| range).collect();
         for wanted in [format!("0-{start}"), format!("-{end}")] {
-            assert!(ranges.contains(&wanted), "{slow} {ranges:?}");
+            assert!(ranges.contains(&wanted), "{slow} {from:?} {ranges:?}");
         }
         r.close();
         drop((r, client));
@@ -611,10 +623,14 @@ fn a_prompt_server_is_asked_for_little_at_first() {
 /// HTTP-D100. A connection that brought much still does so when the next film opens.
 #[test]
 fn the_fastest_kept_connection_brings_what_is_needed_first() {
-    for (index_at_end, kept) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+    use PlaysFrom::{Middle, MiddleIndexAtEnd};
+    for (from, kept) in [Middle, MiddleIndexAtEnd]
+        .into_iter()
+        .flat_map(|f| [(f, 1), (f, 2)])
+    {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mut cfg = HttpConfig::new(format!("http://{}/", listener.local_addr().unwrap()));
-        (cfg.own_connections, cfg.index_at_end) = (true, index_at_end);
+        (cfg.own_connections, cfg.plays_from) = (true, from);
         let client = HttpClient::new(&Default::default()).unwrap();
         for received in [1 << 20, 100].into_iter().take(kept) {
             let mut c = Arc::into_inner(dial(&listener)).unwrap();
@@ -632,7 +648,7 @@ fn the_fastest_kept_connection_brings_what_is_needed_first() {
         }
         let ranges: Vec<_> = rx.try_iter().collect();
         let on = |range: &str| ranges.iter().find(|r| r.1 == range).unwrap().0;
-        if index_at_end {
+        if from == MiddleIndexAtEnd {
             assert_eq!(on("-262144"), 0, "{kept} {ranges:?}");
             assert_ne!(on("0-65535"), 0, "{kept} {ranges:?}");
         } else {

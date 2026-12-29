@@ -42,7 +42,9 @@ struct Profile {
     kept: bool,
     /// The demuxer of the last film said where it goes on (HTTP-D68).
     guided: bool,
-    /// The film goes on in the middle and has its index at the end (HTTP-D100).
+    /// An MP4 plays from the middle (HTTP-D101).
+    middle: bool,
+    /// The film plays from the middle and has its index at the end (HTTP-D100).
     at_end: bool,
     #[cfg(test)]
     fixed: Fixed,
@@ -61,7 +63,8 @@ impl Profile {
     /// How much the first requests ask for at the start and at the end of the file. A film that is
     /// resumed goes on at another place, and on a new connection that has to wait behind everything
     /// asked before. So a server that is known to answer at once is asked for little there. Without a
-    /// demuxer that says where the index is, more of the end is the better guess.
+    /// demuxer that says where the index is, more of the end is the better guess. An MP4 may first need
+    /// a large index from its start (HTTP-D101).
     fn opening(self) -> (u64, u64) {
         if self.prompt() {
             return (CELL, CELL);
@@ -75,7 +78,7 @@ impl Profile {
         self.prompt() || self.at_end
     }
     fn prompt(self) -> bool {
-        self.rate > 0. && !self.slow && !self.kept && self.guided
+        self.rate > 0. && !self.slow && !self.kept && self.guided && !self.middle
     }
     /// How much may be under way before the reader knows how fast the line is.
     fn beginning(self) -> u64 {
@@ -158,7 +161,7 @@ mod extra;
 mod receive;
 mod request;
 use crate::{
-    HttpClient, HttpConfig, Validator,
+    HttpClient, HttpConfig, PlaysFrom, Validator,
     http::{CancelInner, StatsInner},
     retry::RetryWindow,
 };
@@ -308,7 +311,8 @@ pub(crate) fn open(
         cancel,
         stats,
     });
-    let profile = file.client.history.get(&file.key());
+    let mut profile = file.client.history.get(&file.key());
+    profile.middle = file.cfg.plays_from == PlaysFrom::Middle;
     #[cfg(feature = "http2")]
     if file.target.tls && file.cfg.http2 {
         // It may have HTTP/3 and still speak only HTTP/1.1 over TCP.
@@ -328,7 +332,9 @@ fn classic(file: Arc<File>, mut profile: Profile) -> Result<Open, HttpErrorKind>
     profile.kept = stored.iter().any(Option::is_some);
     // The fastest comes first. New ones are all alike, and there a large answer at the start makes one
     // faster for the film (HTTP-D100).
-    profile.at_end = profile.kept && file.cfg.index_at_end && file.cfg.warm_open_connection;
+    profile.at_end = profile.kept
+        && file.cfg.plays_from == PlaysFrom::MiddleIndexAtEnd
+        && file.cfg.warm_open_connection;
     let uses = if profile.at_end { [1, 0, 2] } else { [0, 1, 2] };
     let (_, tail) = profile.opening();
     let ready = Arc::new(AtomicUsize::new(stored.iter().flatten().count()));
@@ -509,6 +515,7 @@ impl Pipe {
                 slow: s.slow(),
                 kept: false,
                 guided: s.announced.guided,
+                middle: false,
                 at_end: false,
                 #[cfg(test)]
                 fixed: s.fixed,

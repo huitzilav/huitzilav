@@ -366,11 +366,9 @@ pub struct HttpConfig {
     /// Use HTTP/3 on servers that offer it, if UDP gets through (HTTP-D83 to D85). Needs `http2`.
     /// Off by default. Without the http3 feature this has no effect.
     pub http3: bool,
-    /// The film goes on somewhere in the middle, and its index is at the end of the file, as usual in
-    /// Matroska. With `own_connections`, the end then comes over the fastest connection and only
-    /// 64 KiB of the start are asked for (HTTP-D100). Off by default, and wrong for a film that plays
-    /// from its start or has its index there.
-    pub index_at_end: bool,
+    /// What the app knows about where the film will play from. With `own_connections`, this decides
+    /// which parts of the file come first.
+    pub plays_from: PlaysFrom,
     pub url: String,
     /// Extra origin headers (HTTP-D50). Only User-Agent follows cross-origin redirects.
     /// Never logged or included in errors or diagnostics.
@@ -438,6 +436,19 @@ pub struct HttpConfig {
     pub proxy: Option<String>,
 }
 
+/// Where a film will play from, for [`HttpConfig::plays_from`]. The wrong one costs time, nothing else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlaysFrom {
+    /// From its start, or the app doesn't know.
+    #[default]
+    Start,
+    /// From somewhere in the middle, and it is an MP4 (HTTP-D101).
+    Middle,
+    /// From somewhere in the middle, and its index is at the end of the file, as usual in Matroska
+    /// (HTTP-D100).
+    MiddleIndexAtEnd,
+}
+
 impl fmt::Debug for HttpConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // HTTP-D16: never print header values or auth credentials.
@@ -446,7 +457,7 @@ impl fmt::Debug for HttpConfig {
             .field("has_auth", &self.auth.is_some())
             .field("tls_roots", &self.tls_roots)
             .field("block_size", &self.block_size)
-            .field("index_at_end", &self.index_at_end)
+            .field("plays_from", &self.plays_from)
             .field("warm_open_connection", &self.warm_open_connection)
             .field("reuse_open_response", &self.reuse_open_response)
             .field("open_tail_bytes", &self.open_tail_bytes)
@@ -479,7 +490,7 @@ impl HttpConfig {
             own_connections: false,
             http2: false,
             http3: false,
-            index_at_end: false,
+            plays_from: PlaysFrom::Start,
             headers: Vec::new(),
             auth: None,
             tls_roots: TlsRoots::WebPki,

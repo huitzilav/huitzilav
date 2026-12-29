@@ -534,6 +534,7 @@ pub fn http_plan(data: &[u8]) {
     let profile = Profile {
         rate: f64::from(scale / 108) * 5e6,
         guided: true,
+        middle: ops.len() % 4 == 2,
         at_end: ops.len() % 2 == 1,
         ..Default::default()
     };

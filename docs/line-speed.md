@@ -174,6 +174,7 @@ back. So a film that was resumed waited for up to 1.25 MiB that nobody needed.
     rest 610 instead of 486 ms.
   - **Each request takes long**, as with some CDNs. There one long answer is better than several short ones, and the way to the origin gets fast only during a long one.
   - **Nobody knows the server yet.** With small requests the first film would start sooner from most servers, but later through a CDN: 1.25 instead of 1.03 s for its first MiB.
+  - **The app says that an MP4 plays from the middle**, see [below](#an-mp4-from-the-middle).
   - **The last film from this server came without announcements**, because the host has its own demuxer. Then nobody says where the index is, and more of the end is the better guess. The
     Xbox showed it: with small requests a film whose index begins between 64 and 256 KiB before the end started 0.1 s later. See the second table.
 
@@ -213,7 +214,7 @@ same as before.
 
 **A resumed MKV needs little of its start, but the whole index at its end before it knows where to go on** (HTTP-D100, 2026-12-28). With connections left from the last film, the fastest one was
 busy with up to 1 MiB of the start that nobody needed. The end came over the next one, which often had to gain speed first. On a line with a round trip of 130 ms the index took 400 to 650 ms
-that way. With `HttpConfig::index_at_end` the end gets the fastest connection.
+that way. With `PlaysFrom::MiddleIndexAtEnd` the end gets the fastest connection.
 
 Until the first picture when resuming a film of 6.6 GB with 78 KiB of index, in ms. Simulated lines, nginx, medians of two rounds with 3 or 4 openings each, the second at other places in the film:
 
@@ -227,6 +228,26 @@ Until the first picture when resuming a film of 6.6 GB with 78 KiB of index, in 
 - Over HTTP/1.1 a new server makes no difference (within 18 ms), because new connections are all equally slow. A server that was used before gets small requests either way.
 - It is the wrong choice for everything else. From its start the same film came 280 ms later, and an MP4 with its index at the front 300 ms later (130 ms, 100 Mbit/s,
   kept connections). So the host has to say it.
+
+### An MP4 from the middle
+
+**A resumed MP4 needs its index, which can be large, and then another place. With 64 KiB of the start it goes through that index on connections that are still slow** (HTTP-D101,
+2026-12-28). `PlaysFrom::Middle` keeps the first requests large on a server that was used before: up to 1 MiB of the start and 256 KiB of the end, as on every other server.
+
+First picture in ms with 64 KiB and with the large request, medians of 6 (two hours) and 12 openings (ten minutes) at different places. The server was used before, and its connections are
+gone. HTTP/1.1 is nginx, HTTP/2 is Caddy:
+
+| Film | Line | HTTP/1.1 | HTTP/2 |
+|---|---|---|---|
+| Two hours, index of 2.7 MB | 90 ms, 200 Mbit/s | 854 → 815 | 1032 → 855 |
+| | 130 ms, 100 Mbit/s | 1223 → 1109 | 1370 → 1250 |
+| Ten minutes, index of 0.5 MB | 90 ms, 200 Mbit/s | 890 → 851 | 1117 → 942 |
+| | 130 ms, 100 Mbit/s | 1266 → 1252 | 1521 → 1356 |
+
+- The long film gained in two earlier rounds as well. The short one over HTTP/1.1 is uncertain: its first round showed no difference.
+- **From its start the long film came 84 and 156 ms later** with the large request, so this is only for the middle. There the film itself is what is needed next, and the demuxer says early where
+  it is.
+- A resumed MKV needs little of its start. For it the small requests stay right.
 
 ## Which connection, how large a piece
 
