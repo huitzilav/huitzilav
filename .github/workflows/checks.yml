@@ -100,7 +100,7 @@ jobs:
       - run: cargo nextest run --target "$TARGET" --workspace --all-features --no-fail-fast
 
   android:
-    name: C library and example for Android (${{ matrix.target }})
+    name: C library and examples for Android (${{ matrix.target }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -123,8 +123,10 @@ jobs:
           bin=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin name=${TARGET//-/_}
           export "CC_$name=$bin/$COMPILER" "AR_$name=$bin/llvm-ar" "CARGO_TARGET_${name^^}_LINKER=$bin/$COMPILER"
           cargo rustc -p huitzil-capi --release --crate-type staticlib --target "$TARGET"
-          "$bin/$COMPILER" -O2 -Icrates/huitzil-capi/include crates/huitzil-capi/examples/subtitles.c \
-            "target/$TARGET/release/libhuitzil.a" -lm -ldl -o "$RUNNER_TEMP/subtitles"
+          for example in subtitles network; do
+            "$bin/$COMPILER" -O2 -Icrates/huitzil-capi/include "crates/huitzil-capi/examples/$example.c" \
+              "target/$TARGET/release/libhuitzil.a" -lm -ldl -o "$RUNNER_TEMP/$example"
+          done
 
   player:
     name: Linux player
