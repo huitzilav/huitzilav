@@ -422,80 +422,82 @@ extern "C" fn huitzil_open(
         if io.read_at.is_none() || io.flags > 1 {
             return Err(Status::Arg);
         }
-        let context = OpenContext::new(a, c)?;
-        let OpenContext {
-            config: c,
-            pool,
-            ref flag,
-            ref stats,
-        } = context;
-        if c.format == HLS {
-            return Err(Status::Unsupported);
-        }
-        let mut source = Source {
-            flag: flag.clone(),
-            stats: stats.clone(),
-            io,
-            prefix: Vec::new(),
-            end: 0,
-        };
-        let format = if c.format == 0 {
-            source.probe()?
-        } else {
-            c.format
-        };
-        if format == HLS {
-            return Err(Status::Unsupported);
-        }
-        let mut options = huitzil_container::any::OpenOptions::default();
-        if c.flags & 2 != 0 && c.struct_size >= 48 {
-            options.start_time_us = Some(c.start_time_us);
-        }
-        if matches!(FORMATS[format as usize], "srt" | "ass") && c.text_code_page != 0 {
-            options.text_code_page = Some(
-                c.text_code_page
-                    .try_into()
-                    .map_err(|_| Status::Unsupported)?,
-            );
-        }
-        let demux = AnyDemuxer::open_with(
-            FORMATS[format as usize],
-            source,
-            pool,
-            Limits::default(),
-            &options,
-        )?;
-        let tracks = demux.tracks().iter().map(Metadata::new).collect::<Vec<_>>();
-        let mut info = Format {
-            struct_size: size_of::<Format>() as _,
-            format,
-            track_count: tracks.len() as _,
-            seekable: seekable(format, io),
-            duration_us: i64::MIN,
-            ..Default::default()
-        };
-        info.attachment_count = demux.attachments().len() as _;
-        if let AnyDemuxer::Mkv(d) = &demux {
-            info.chapter_count = d.chapters().len() as _;
-            info.duration_us = d.duration_us().unwrap_or(i64::MIN)
-        }
-        if info.duration_us == i64::MIN {
-            info.duration_us = demux
-                .tracks()
-                .iter()
-                .filter_map(|t| {
-                    let r = t.time_base;
-                    (i128::from(t.duration?) * i128::from(r.num) * 1_000_000)
-                        .checked_div(r.den.into())?
-                        .try_into()
-                        .ok()
-                })
-                .max()
-                .unwrap_or(i64::MIN);
-        }
-        context.finish(out, Engine::File(demux, io), tracks, info);
-        Ok(Status::Ok)
+        open_file(OpenContext::new(a, c)?, io, out)
     })
+}
+fn open_file(context: OpenContext, io: Io, out: *mut *mut Handle) -> Call {
+    let OpenContext {
+        config: c,
+        pool,
+        ref flag,
+        ref stats,
+    } = context;
+    if c.format == HLS {
+        return Err(Status::Unsupported);
+    }
+    let mut source = Source {
+        flag: flag.clone(),
+        stats: stats.clone(),
+        io,
+        prefix: Vec::new(),
+        end: 0,
+    };
+    let format = if c.format == 0 {
+        source.probe()?
+    } else {
+        c.format
+    };
+    if format == HLS {
+        return Err(Status::Unsupported);
+    }
+    let mut options = huitzil_container::any::OpenOptions::default();
+    if c.flags & 2 != 0 && c.struct_size >= 48 {
+        options.start_time_us = Some(c.start_time_us);
+    }
+    if matches!(FORMATS[format as usize], "srt" | "ass") && c.text_code_page != 0 {
+        options.text_code_page = Some(
+            c.text_code_page
+                .try_into()
+                .map_err(|_| Status::Unsupported)?,
+        );
+    }
+    let demux = AnyDemuxer::open_with(
+        FORMATS[format as usize],
+        source,
+        pool,
+        Limits::default(),
+        &options,
+    )?;
+    let tracks = demux.tracks().iter().map(Metadata::new).collect::<Vec<_>>();
+    let mut info = Format {
+        struct_size: size_of::<Format>() as _,
+        format,
+        track_count: tracks.len() as _,
+        seekable: seekable(format, io),
+        duration_us: i64::MIN,
+        ..Default::default()
+    };
+    info.attachment_count = demux.attachments().len() as _;
+    if let AnyDemuxer::Mkv(d) = &demux {
+        info.chapter_count = d.chapters().len() as _;
+        info.duration_us = d.duration_us().unwrap_or(i64::MIN)
+    }
+    if info.duration_us == i64::MIN {
+        info.duration_us = demux
+            .tracks()
+            .iter()
+            .filter_map(|t| {
+                let r = t.time_base;
+                (i128::from(t.duration?) * i128::from(r.num) * 1_000_000)
+                    .checked_div(r.den.into())?
+                    .try_into()
+                    .ok()
+            })
+            .max()
+            .unwrap_or(i64::MIN);
+    }
+    context.finish(out, Engine::File(demux, io), tracks, info);
+    Ok(Status::Ok)
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_format_info(h: *mut Handle, out: *mut Format) -> i32 {

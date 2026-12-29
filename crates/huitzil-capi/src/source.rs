@@ -40,25 +40,22 @@ impl Source {
 }
 impl ByteSource for Source {
     fn size(&self) -> Option<u64> {
-        (self.io.size != u64::MAX).then_some(self.io.size)
+        self.io.size()
     }
     fn seekable(&self) -> bool {
-        self.io.flags & 1 != 0
+        self.io.seekable()
     }
-    // CAPI-D26. Older hosts leave the callback word zero.
     fn resident(&self, offset: u64, len: u64) -> bool {
-        self.io
-            .resident
-            .is_none_or(|f| f(self.io.opaque, offset, len) != 0)
+        self.io.resident(offset, len)
     }
     fn aborted(&self) -> bool {
-        self.flag.load(Ordering::Relaxed) || self.io.abort.is_some_and(|f| f(self.io.opaque) != 0)
+        self.flag.load(Ordering::Relaxed) || self.io.aborted()
     }
     fn read_at(&mut self, off: u64, b: &mut [u8]) -> Result<usize, IoError> {
         if self.flag.load(Ordering::Relaxed) {
             return Err(IoError::Interrupted);
         }
-        if self.io.abort.is_some_and(|f| f(self.io.opaque) != 0) {
+        if self.io.aborted() {
             return Err(IoError::Aborted);
         }
         if off < self.prefix.len() as u64 {
@@ -70,11 +67,10 @@ impl ByteSource for Source {
         if !self.seekable() && off < self.end {
             return Err(IoError::Other("backward read".into()));
         }
-        let f = self.io.read_at.ok_or(IoError::UnexpectedEof)?;
-        let n = f(self.io.opaque, off, b.as_mut_ptr(), b.len() as u64);
+        let result = self.io.read_at(off, b);
         let mut stats = self.stats.get();
         stats.reads = stats.reads.saturating_add(1);
-        if n > 0 && n as u64 <= b.len() as u64 {
+        if let Ok(n @ 1..) = result {
             self.end = off.checked_add(n as u64).ok_or(IoError::UnexpectedEof)?;
             stats.bytes_read = stats.bytes_read.saturating_add(n as u64);
         }
@@ -82,13 +78,38 @@ impl ByteSource for Source {
         if self.flag.load(Ordering::Relaxed) {
             return Err(IoError::Interrupted);
         }
+        result
+    }
+    fn hint(&mut self, h: TransportHint) {
+        self.io.hint(h)
+    }
+}
+
+impl Io {
+    fn size(&self) -> Option<u64> {
+        (self.size != u64::MAX).then_some(self.size)
+    }
+    fn seekable(&self) -> bool {
+        self.flags & 1 != 0
+    }
+    // CAPI-D26. Older hosts leave the callback word zero.
+    fn resident(&self, offset: u64, len: u64) -> bool {
+        self.resident
+            .is_none_or(|f| f(self.opaque, offset, len) != 0)
+    }
+    fn aborted(&self) -> bool {
+        self.abort.is_some_and(|f| f(self.opaque) != 0)
+    }
+    fn read_at(&mut self, off: u64, b: &mut [u8]) -> Result<usize, IoError> {
+        let f = self.read_at.ok_or(IoError::UnexpectedEof)?;
+        let n = f(self.opaque, off, b.as_mut_ptr(), b.len() as u64);
         if n < 0 || n as u64 > b.len() as u64 {
             return Err(IoError::Other("read callback failed".into()));
         }
         Ok(n as usize)
     }
     fn hint(&mut self, h: TransportHint) {
-        let Some(f) = self.io.hint else { return };
+        let Some(f) = self.hint else { return };
         let (kind, offset, len, priority) = match h {
             TransportHint::WillRead {
                 offset,
@@ -107,7 +128,7 @@ impl ByteSource for Source {
             TransportHint::Sequential => (4, 0, 0, 0),
         };
         f(
-            self.io.opaque,
+            self.opaque,
             &Hint {
                 struct_size: size_of::<Hint>() as _,
                 kind,
