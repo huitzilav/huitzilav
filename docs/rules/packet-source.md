@@ -26,6 +26,10 @@ return `HUITZIL_PKS_E_INTERRUPTED` until `interrupt_read(0)`, without losing a p
 `HUITZIL_PKS_E_LIST_STALLED`. A seek to a place that isn't listed returns `HUITZIL_PKS_E_NOT_LISTED` after one reload, and playback goes on. Opening at such
 a place waits for it on a growing list, up to the same limit, and then takes the end of the list. On a complete list it takes the end at once.
 
+**Live lists.** Set `HUITZIL_PKS_LIVE` to follow a moving window. At zero join a rolling list at EXT-X-START or three target durations before the end.
+A positive start and the returned list position count from the first segment listed at open. Seek on the packet clock.
+After `HUITZIL_PKS_E_BEHIND_WINDOW` seek to the oldest or live time from `window`. Reopen on `HUITZIL_PKS_E_NOT_CONTINUATION`.
+
 **Times.** Packet times are passed on unchanged. `landed_us` is where delivery starts on that clock, and `list_position_us` is the same moment counted from
 the start of the list. On a stream opened in the middle, the second one relies on the listed durations and is an estimate.
 
@@ -82,8 +86,10 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D21 | Open a file without reading at the place it starts from, if the index gives the landing (MKV-D52, MP4 sample tables) and the header or the film's first picture says all about the picture (`picture_known`). Announce about a second of film from there with `Landing`, 512 KiB to 8 MiB by the mean rate of the file, so that it loads while the app sets up its decoder (HTTP-D96). If the index is wrong, the keyframe that comes decides from where sound is delivered. Otherwise read up to the first video keyframe before returning. | opening_in_the_middle_reads_nothing_there, a_wrong_index_costs_no_sound, opening_announces_what_plays_next, opening_in_the_middle_knows_the_brightness, interrupt_each_read_after_opening_in_the_middle |
 | PKS-D22 | If the index of an MKV has yet to arrive (`landing_ready`), return from opening without it, with `landed_us` and `list_position_us` unknown. A thread looks up the landing and announces the film there, then ends. The first read does the same if it comes first, waits for the thread otherwise, and tries again after an interrupt. A skip replaces the landing. After the last release the thread can hold the source until its read has ended. | tests/late_index.rs |
 | PKS-D23 | After a landing in an MKV, deliver what began earlier in the selected subtitle track and is still on the screen there (MKV-D54). It comes after the first picture with its real time, which is before the landing. | a_subtitle_that_began_before_the_landing |
-| PKS-D24 | Times count from the first segment, so stop as unsupported once a list has dropped it (HLS-D38). An open list without a type that starts at a higher sequence number may be a conversion from the middle: play it from its first segment. | live_rejected_on_slide, untyped_list_starts_at_its_first_segment |
+| PKS-D24 | Without LIVE start at the first rolling segment and refuse drops. | live_rejected_on_slide, untyped_list_starts_at_its_first_segment |
 | PKS-D25 | Append window to version 2. Publish under the queue lock. Check flags and descriptor sizes. | window_lifetime, file_window, c_host |
+| PKS-D26 | With LIVE count dropped segments toward growth and use the moving end for seeks. | sliding_film, join_and_seek |
+| PKS-D27 | With LIVE report a restart or changed tracks after the queue. Otherwise report unsupported. | restart_and_track_change |
 
 ## HLS queue details
 

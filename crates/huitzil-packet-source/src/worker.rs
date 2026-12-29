@@ -12,7 +12,7 @@ use huitzil::ffi::{HUITZIL_HLS_ENDED, HlsInfo};
 use std::{ffi::CStr, time::Instant};
 
 fn snapshot(s: &Shared, engine: &Engine) -> Result<HlsInfo, i32> {
-    let i = engine.info()?;
+    let mut i = engine.info()?;
     let w = engine.window()?;
     s.lock().window = Window {
         flags: w.flags,
@@ -21,16 +21,15 @@ fn snapshot(s: &Shared, engine: &Engine) -> Result<HlsInfo, i32> {
         live_us: w.live_us,
         ..Window::new()
     };
-    if w.dropped != 0 {
+    if s.config.flags & LIVE == 0 && w.dropped != 0 {
         return Err(UNSUPPORTED);
     }
+    // PKS-D26. Count everything listed since opening, including evicted segments.
+    i.segment_count = i.segment_count.saturating_add(w.dropped);
     Ok(i)
 }
 fn ended(i: HlsInfo) -> bool {
     i.flags & HUITZIL_HLS_ENDED != 0
-}
-fn edge(i: HlsInfo) -> i64 {
-    i.start_us.saturating_add(i.listed_us)
 }
 fn open<'a>(s: &Shared, b: &'a Bridge, uri: &CStr, budget: &mut Budget) -> Result<Engine<'a>, i32> {
     loop {
@@ -61,9 +60,9 @@ impl Playback<'_> {
     fn position(&mut self, mut target: i64, tol: u64, opening: bool) -> Result<i64, i32> {
         let mut clamped = false;
         loop {
-            let i = self.engine.info()?;
-            if opening && ended(i) && target >= edge(i) {
-                target = edge(i).saturating_sub(1);
+            let w = self.s.lock().window;
+            if opening && w.flags & ENDED != 0 && target >= w.newest_us {
+                target = w.newest_us.saturating_sub(1);
                 clamped = true
             }
             let start = Instant::now();
@@ -74,7 +73,7 @@ impl Playback<'_> {
             if result != Err(NOT_LISTED) {
                 return result;
             }
-            let outside = target >= edge(i);
+            let outside = target >= self.s.lock().window.newest_us;
             if outside && !opening {
                 return Err(NOT_LISTED);
             }
@@ -83,7 +82,7 @@ impl Playback<'_> {
             }
             match self.budget.pause(self.s, i) {
                 Err(STALLED) if opening && outside && !clamped => {
-                    target = edge(i).saturating_sub(1);
+                    target = self.s.lock().window.newest_us.saturating_sub(1);
                     clamped = true
                 }
                 other => other?,

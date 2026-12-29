@@ -60,7 +60,7 @@ typedef struct huitzil_pks_net {                /* supplied by the app */
 enum { HUITZIL_PKS_LIVE=1, HUITZIL_PKS_SEPARATE_AUDIO=2 };
 typedef struct huitzil_pks_config {
     uint32_t struct_size, list_wait_ms;                 /* 0 = 60,000 */
-    int64_t  start_us;                                  /* from the start of the list, 0 = the beginning */
+    int64_t  start_us;                                  /* from first segment at open, 0 = beginning or live join */
     uint64_t tolerance_us, queue_bytes;                 /* queue_bytes 0 = 16 MiB, may exceed by one allocation */
     uint64_t flags, reserved[1]; /* unknown flags give HUITZIL_PKS_E_ARG */
 } huitzil_pks_config;
@@ -182,6 +182,16 @@ typedef struct huitzil_pks_packet {
  * Seek targets use packet clock microseconds. A seek may land early within
  * the requested tolerance. HUITZIL_PKS_E_NOT_LISTED preserves playback. Other seek
  * errors persist until a successful seek.
+ *
+ * Live lists
+ *
+ * HUITZIL_PKS_LIVE allows segments to leave the list. With start_us zero,
+ * join a rolling list at EXT-X-START or three target durations from the end.
+ * list_position_us still counts from the first segment listed at open.
+ * window gives the listed interval on the packet clock. After
+ * HUITZIL_PKS_E_BEHIND_WINDOW seek to oldest_us or live_us. Earlier targets
+ * land at the first playable place. Reopen on HUITZIL_PKS_E_NOT_CONTINUATION
+ * (restart or track change). Without LIVE these errors give E_UNSUPPORTED.
  *
  * Errors
  *

@@ -140,7 +140,13 @@ extern "C" fn open(p: Ptr, r: *const Request, out: *mut Ptr) -> i32 {
         let Some(data) = g.files.get(key) else {
             return -44;
         };
-        data.clone()
+        let start = r.offset as usize;
+        let end = if r.len == u64::MAX {
+            data.len()
+        } else {
+            start + r.len as usize
+        };
+        data[start..end].to_vec()
     };
     g.opened += 1;
     // SAFETY: engine owns the stream until close.
@@ -329,5 +335,50 @@ impl Context {
     pub fn resume(&self) {
         self.lock().blocked = false;
         self.1.notify_all()
+    }
+}
+
+// The live and sound fixtures list each segment as three lines, with an explicit byte range.
+pub fn snapshot(list: &[u8], first: usize, end: usize, ended: bool) -> Vec<u8> {
+    let text = std::str::from_utf8(list).unwrap();
+    let (header, segments) = text.split_once("#EXTINF:").unwrap();
+    let mut out = header.replace("SEQUENCE:0", &format!("SEQUENCE:{}", 100 + first));
+    for seg in segments.split("#EXTINF:").skip(first).take(end - first) {
+        out.push_str("#EXTINF:");
+        out.push_str(seg.trim_end_matches("#EXT-X-ENDLIST\n"));
+    }
+    if ended {
+        out.push_str("#EXT-X-ENDLIST\n")
+    }
+    out.into_bytes()
+}
+impl Script {
+    pub fn film(format: &str) -> Self {
+        let mut s = Self {
+            short: 317,
+            ..Default::default()
+        };
+        // The live TS fixture has 16 kHz ADTS, which PKS-D06 refuses.
+        let (dir, format, ext) = if format == "fmp4" {
+            ("live", "fmp4", "m4s")
+        } else {
+            ("sound", "mpegts-video", "ts")
+        };
+        for name in [format!("{format}.m3u8"), format!("{format}.{ext}")] {
+            let bytes = std::fs::read(format!("../huitzil-hls/tests/{dir}/{name}")).unwrap();
+            s.files.insert(
+                if name.ends_with("m3u8") {
+                    "index.m3u8".into()
+                } else {
+                    name
+                },
+                bytes,
+            );
+        }
+        s
+    }
+    pub fn slide(&mut self, end: usize, ended: bool) {
+        self.lists
+            .push_back(snapshot(&self.files["index.m3u8"], end - 5, end, ended));
     }
 }

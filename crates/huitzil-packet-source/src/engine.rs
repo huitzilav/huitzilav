@@ -8,7 +8,7 @@ use crate::{
 use huitzil::ffi::*;
 use std::{ffi::CStr, ptr, slice};
 
-fn status(code: i32) -> Result<(), i32> {
+fn status(live: bool, code: i32) -> Result<(), i32> {
     Err(match code {
         HUITZIL_OK => return Ok(()),
         HUITZIL_END => p::END,
@@ -17,6 +17,8 @@ fn status(code: i32) -> Result<(), i32> {
         HUITZIL_E_IO => p::NETWORK,
         HUITZIL_E_ABORTED => p::CANCELLED,
         HUITZIL_E_NOT_READY => p::NOT_LISTED,
+        HUITZIL_E_BEHIND_WINDOW if live => p::BEHIND_WINDOW,
+        HUITZIL_E_NOT_CONTINUATION if live => p::NOT_CONTINUATION,
         HUITZIL_E_BEHIND_WINDOW
         | HUITZIL_E_UNSUPPORTED
         | HUITZIL_E_NOT_CONTINUATION
@@ -27,6 +29,7 @@ fn status(code: i32) -> Result<(), i32> {
 }
 pub struct Engine<'a> {
     handle: *mut Handle,
+    live: bool,
     _bridge: &'a Bridge<'a>,
 }
 impl Drop for Engine<'_> {
@@ -72,9 +75,10 @@ impl<'a> Engine<'a> {
             seek_tolerance_us: c.tolerance_us,
             ..Default::default()
         };
+        let live = c.flags & p::LIVE != 0;
         let mut handle = ptr::null_mut();
         // SAFETY: descriptors copied synchronously, bridge borrowed until destroy.
-        status(unsafe {
+        status(live, unsafe {
             huitzil_open_hls(
                 uri.as_ptr(),
                 &b.io(),
@@ -83,9 +87,13 @@ impl<'a> Engine<'a> {
                 &mut handle,
             )
         })?;
-        let mut engine = Self { handle, _bridge: b };
+        let mut engine = Self {
+            handle,
+            live,
+            _bridge: b,
+        };
         // PKS-D24. Without a hint such a list opens near its end.
-        if c.start_us <= 0 && engine.window()?.flags & HUITZIL_HLS_ROLLING != 0 {
+        if !live && c.start_us <= 0 && engine.window()?.flags & HUITZIL_HLS_ROLLING != 0 {
             engine.seek(engine.info()?.start_us, 0)?;
         }
         Ok(engine)
@@ -96,7 +104,9 @@ impl<'a> Engine<'a> {
             ..Default::default()
         };
         // SAFETY: live handle and initialized descriptor.
-        status(unsafe { huitzil_hls_get_window(self.handle, &mut w) })?;
+        status(self.live, unsafe {
+            huitzil_hls_get_window(self.handle, &mut w)
+        })?;
         Ok(w)
     }
     pub fn info(&self) -> Result<HlsInfo, i32> {
@@ -105,7 +115,9 @@ impl<'a> Engine<'a> {
             ..Default::default()
         };
         // SAFETY: live handle and initialized descriptor.
-        status(unsafe { huitzil_hls_get_info(self.handle, &mut i) })?;
+        status(self.live, unsafe {
+            huitzil_hls_get_info(self.handle, &mut i)
+        })?;
         Ok(i)
     }
     pub fn count(&self) -> Result<u32, i32> {
@@ -114,7 +126,9 @@ impl<'a> Engine<'a> {
             ..Default::default()
         };
         // SAFETY: live handle and initialized descriptor.
-        status(unsafe { huitzil_format_info(self.handle, &mut f) })?;
+        status(self.live, unsafe {
+            huitzil_format_info(self.handle, &mut f)
+        })?;
         Ok(f.track_count)
     }
     pub fn track(&self, index: u32) -> Result<(Track, Vec<u8>, Vec<u8>), i32> {
@@ -124,9 +138,9 @@ impl<'a> Engine<'a> {
         };
         // SAFETY: live handle, copy track storage before destroy.
         unsafe {
-            status(huitzil_track_info(self.handle, index, &mut t))?;
+            status(self.live, huitzil_track_info(self.handle, index, &mut t))?;
             if !matches!(t.kind, HUITZIL_VIDEO | HUITZIL_AUDIO) {
-                status(huitzil_set_track_enabled(self.handle, index, 0))?;
+                status(self.live, huitzil_set_track_enabled(self.handle, index, 0))?;
             }
             Ok((
                 t,
@@ -142,7 +156,7 @@ impl<'a> Engine<'a> {
         };
         // SAFETY: successful read hands over one allocator token. Copy borrowed side data now.
         unsafe {
-            status(huitzil_read_packet(self.handle, &mut packet))?;
+            status(self.live, huitzil_read_packet(self.handle, &mut packet))?;
             let mut p = Payload::adopt(packet);
             p.extra = side(
                 packet.side_data,
@@ -156,8 +170,11 @@ impl<'a> Engine<'a> {
         let mut landed = 0;
         // SAFETY: exclusive worker, writable landing.
         unsafe {
-            status(huitzil_hls_set_seek_tolerance(self.handle, tolerance))?;
-            status(huitzil_seek(self.handle, target, 0, &mut landed))?;
+            status(
+                self.live,
+                huitzil_hls_set_seek_tolerance(self.handle, tolerance),
+            )?;
+            status(self.live, huitzil_seek(self.handle, target, 0, &mut landed))?;
         }
         Ok(landed)
     }
