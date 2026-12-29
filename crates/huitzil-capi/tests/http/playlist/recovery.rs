@@ -96,7 +96,9 @@ fn growing_and_reload_status() {
         match n {
             HUITZIL_E_NOT_READY => {
                 if waits == 0 {
-                    assert_eq!(loads.lock().unwrap().len(), 1);
+                    // A slow machine may get here only after the first reload is due.
+                    let loads = loads.lock().unwrap();
+                    assert!(loads.len() == 1 || loads[0].elapsed() >= Duration::from_millis(950));
                 }
                 waits += 1;
                 thread::park_timeout(Duration::from_millis(25));
