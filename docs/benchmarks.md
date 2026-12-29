@@ -1,7 +1,7 @@
 # Benchmarks
 
-What HuitzilAV does quicker than other readers, what it does slower, and how it was measured. Two comparisons are here:
-[FFmpeg on a PC](#ffmpeg) and [Android's players](#android-media3) on a phone. Results for single parts of the network code are in
+What HuitzilAV does quicker than other readers, what it does slower, and how it was measured. Three comparisons are here:
+[FFmpeg on a PC](#ffmpeg), [FFmpeg on a small processor](#files-on-a-small-processor) and [Android's players](#android-media3) on a phone. Results for single parts of the network code are in
 [line-speed.md](line-speed.md), [http2.md](http2.md), [http3.md](http3.md), [long-mp4.md](long-mp4.md) and [own-connections.md](own-connections.md).
 
 Keep in mind:
@@ -60,6 +60,23 @@ What to make of it:
 - **FFmpeg needs less memory with MKV,** because it doesn't read ahead. With MP4 it holds the whole index.
 - **Outliers:** on the 130 ms line one of 18 skips in the MP4 took 1.9 s with HuitzilAV, the first one after a start. The others took 0.15 to 0.95 s.
 - **Not compared:** FFmpeg with a player's loading ahead, other servers, and lines that lose packets.
+
+## Files on a small processor
+
+Measured on 2026-12-29 on one small core of a Pixel 7 Pro (Cortex-A55, 1.8 GHz), a kind that many TV boxes have. The same program, built for Android without its network part in use. The files were in memory, and the
+memory allocator was set as in an Android app. Medians of 2 to 5 runs.
+
+Processor time to read all packets, HuitzilAV / FFmpeg 9.1:
+
+| Film | Size | MKV | MP4 | Fragmented MP4 | MPEG-TS |
+|---|---|---|---|---|---|
+| 10 minutes, 1080p, four audio tracks | 552 MB | **0.74** / 1.35 s | **0.90** / 1.47 s | **0.69** / 1.95 s | **2.16** / 2.42 s |
+| 1 minute, 4K, 62 Mbit/s | 462 MB | **0.48** / 1.62 s | **0.46** / 0.89 s | | |
+
+The first picture of a two-hour film (6.6 GB) took **0.9** / 42 ms in an MKV and **2.3** / 685 ms in an MP4 with the index at the front. Skips took at most 7 ms with both, and landed on the same pictures.
+
+- Most of what is left is the system copying the file. Reading it without looking inside takes 0.5 s for the 552 MB.
+- While a film plays, that is 0.1 to 0.4 % of one small core for 1080p, and 0.8 % for 4K.
 
 ## Android: Media3
 
