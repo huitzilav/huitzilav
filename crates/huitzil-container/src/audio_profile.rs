@@ -167,25 +167,50 @@ pub fn eac3_profile(mut frame: &[u8]) -> Option<AudioProfile> {
         let (data, rest) = frame.split_at_checked(size)?;
         frame = rest;
         // H.2.2.1.1: search all bit alignments for the EMDF syncword.
-        let mut window = 0u16;
-        for (i, byte) in data.iter().enumerate().skip(6) {
-            for bit in 0..8 {
-                window = window << 1 | u16::from(byte >> (7 - bit) & 1);
-                if window == 0x5838 {
-                    let bits = Bits {
-                        data,
-                        pos: i * 8 + bit + 1,
-                        end: size * 8,
-                    };
-                    if bits.joc() == Some(true) {
-                        return Some(Eac3Atmos);
-                    }
-                }
+        for pos in emdf_syncwords(data, 6) {
+            let bits = Bits {
+                data,
+                pos,
+                end: size * 8,
+            };
+            if bits.joc() == Some(true) {
+                return Some(Eac3Atmos);
             }
         }
         profile = Some(Eac3);
     }
     profile
+}
+
+/// The bit after each EMDF syncword (5838 hex) in `data[from..]`. TS looks at every frame, and going
+/// bit by bit took more time there than everything else. At each alignment another byte lies in
+/// the middle of the word, so one look per byte finds the few places worth comparing.
+fn emdf_syncwords(data: &[u8], from: usize) -> impl Iterator<Item = usize> {
+    const WORD: u32 = 0x5838;
+    /// How many bits of the word follow its middle byte, or 8 for a byte that is never there.
+    const FOLLOW: [u8; 256] = {
+        let mut table = [8; 256];
+        let mut n = 0;
+        while n < 8 {
+            table[(WORD >> n & 0xff) as usize] = n;
+            n += 1;
+        }
+        table
+    };
+    let middle = data.iter().enumerate().skip(from + 1);
+    middle.filter_map(move |(i, &byte)| {
+        let follow = u32::from(FOLLOW[usize::from(byte)]);
+        if follow == 8 {
+            return None;
+        }
+        let next = match data.get(i + 1) {
+            Some(&next) => next,
+            None if follow == 0 => 0,
+            None => return None,
+        };
+        let three = u32::from_be_bytes([0, data[i - 1], byte, next]);
+        (three >> (8 - follow) & 0xffff == WORD).then_some((i + 1) * 8 + follow as usize)
+    })
 }
 
 struct Bits<'a> {
@@ -466,6 +491,42 @@ mod tests {
             (&[0, 0, 32, 15, 2], true),
         ] {
             assert_eq!(dolby_channels(data, eac3), None);
+        }
+    }
+
+    #[test]
+    fn emdf_syncword_at_every_bit() {
+        let slow = |data: &[u8], from: usize| {
+            let bit = |i: usize| u32::from(data[i / 8] >> (7 - i % 8) & 1);
+            (from * 8 + 16..=data.len() * 8)
+                .filter(|&end| (end - 16..end).fold(0, |word, i| word << 1 | bit(i)) == 0x5838)
+                .collect::<Vec<_>>()
+        };
+        let mut seed = 1u32;
+        for at in 0..=96 {
+            for fill in [Some(0), Some(0xff), None] {
+                let mut data: Vec<u8> = (0..14)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        fill.unwrap_or((seed >> 24) as u8)
+                    })
+                    .collect();
+                for i in 0..16 {
+                    let (byte, mask) = ((at + i) / 8, 0x80 >> ((at + i) % 8));
+                    data[byte] &= !mask;
+                    if 0x5838 >> (15 - i) & 1 != 0 {
+                        data[byte] |= mask;
+                    }
+                }
+                for from in [0, 6] {
+                    let found: Vec<_> = emdf_syncwords(&data, from).collect();
+                    assert_eq!(found, slow(&data, from), "{at} {from}");
+                    assert_eq!(found.contains(&(at + 16)), at >= from * 8);
+                }
+            }
+        }
+        for n in 0..8 {
+            assert_eq!(emdf_syncwords(&[0x58; 8][..n], 6).count(), 0);
         }
     }
 
