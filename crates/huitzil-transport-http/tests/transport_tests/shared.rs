@@ -528,13 +528,15 @@ fn retry_after_sequential_failure() {
             }
         }
         assert!(r.last_read_failed());
+        // HTTP-D106. Other connections give up in the meantime. That must not fail the next read.
+        thread::sleep(Duration::from_millis(300));
         r.set_outage(false);
         let (tx, rx) = std::sync::mpsc::channel();
         let t = thread::spawn(move || tx.send(v.read(&mut [0])).unwrap());
         let result = rx.recv_timeout(Duration::from_secs(2));
         r.close();
         t.join().unwrap();
-        assert_eq!(result, Ok(Ok(1)));
+        assert_eq!(result, Ok(Ok(1)), "own: {own}");
         assert!(!r.last_read_failed());
     }
 }

@@ -666,9 +666,12 @@ impl Pipe {
                 return Ok(n);
             }
             if let Some(e) = s.error.take() {
-                s.demand = None;
                 self.notify_all();
-                return Err(e);
+                // HTTP-D106. What failed before this read began is asked for again: the network may be back.
+                if !hit {
+                    s.demand = None;
+                    return Err(e);
+                }
             }
             if hit {
                 stats.cache_misses.fetch_add(1, Relaxed);
