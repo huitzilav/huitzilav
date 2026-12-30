@@ -92,15 +92,21 @@ fn core(mark: u8) -> Vec<u8> {
 
 /// A substream of `len` bytes. Only its length is read here.
 fn extension(len: usize, mark: u8) -> Vec<u8> {
-    let bits = (len as u64 - 1) << 5;
     let mut data = vec![0x64, 0x58, 0x20, 0x25, 0];
-    // Index 0, short header of 16 bytes, then 16 bits of length.
-    data.push((15 >> 3) & 0x1f);
-    data.push((15 & 7) << 5 | (bits >> 16) as u8);
-    data.push((bits >> 8) as u8);
-    data.push(bits as u8);
+    data.extend(extension_length(len));
     data.resize(len, mark);
     data
+}
+
+/// Index 0, short header of 16 bytes, then 16 bits of length.
+fn extension_length(len: usize) -> [u8; 4] {
+    let bits = (len as u64 - 1) << 5;
+    [
+        (15 >> 3) & 0x1f,
+        (15 & 7) << 5 | (bits >> 16) as u8,
+        (bits >> 8) as u8,
+        bits as u8,
+    ]
 }
 
 fn film(units: &[(u64, u8, Vec<u8>)]) -> Vec<u8> {
@@ -123,7 +129,10 @@ fn film(units: &[(u64, u8, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-fn read(film: Vec<u8>) -> (Vec<Track>, Vec<(Option<i64>, Vec<u8>)>) {
+/// Time and bytes.
+type Frame = (Option<i64>, Vec<u8>);
+
+fn read(film: Vec<u8>) -> (Vec<Track>, Vec<Frame>) {
     let mut d = TsDemuxer::open(Film(film), HeapAllocator, Limits::default()).unwrap();
     let tracks = d.tracks().to_vec();
     let mut frames = Vec::new();
@@ -182,4 +191,50 @@ fn the_profile_is_that_of_the_whole_frame() {
     assert_eq!(frames.len(), 12);
     let profile = tracks[0].codec.audio.unwrap().profile;
     assert_eq!(profile, Some(AudioProfile::DtsCore));
+}
+
+/// The declared length can be shorter than its own header or than what came before. Such an extension
+/// is left out, and the cores play without it.
+#[test]
+fn a_wrong_length_costs_only_the_extension() {
+    let units = vec![
+        (90_000, 0x71, core(0)),
+        (90_000, 0x72, vec![0x64, 0x58, 0x20, 0x25, 0]),
+        (90_000, 0x72, vec![0; 20]),
+        (90_960, 0x71, core(1)),
+        (90_960, 0x72, extension(300, 2)),
+    ];
+    let (_, frames) = read(film(&units));
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].1, core(0));
+    assert_eq!(frames[1].1, [core(1), extension(300, 2)].concat());
+}
+
+/// Whatever length is declared and wherever the PES packets end.
+#[test]
+fn extensions_cut_at_every_byte() {
+    for declared in [1, 4, 9, 10, 11, 30, 40, 41, 100] {
+        let mut hd = extension(declared.max(9), 7);
+        hd[5..9].copy_from_slice(&extension_length(declared));
+        hd.resize(40, 7);
+        for first in 1..40 {
+            for second in [first, first + 1, first + 9, 39] {
+                let second = second.clamp(first, 40);
+                let mut units = vec![(90_000, 0x71, core(0))];
+                for part in [&hd[..first], &hd[first..second], &hd[second..]] {
+                    if !part.is_empty() {
+                        units.push((90_000, 0x72, part.to_vec()));
+                    }
+                }
+                units.push((90_960, 0x71, core(1)));
+                units.push((91_920, 0x71, core(2)));
+                let (_, frames) = read(film(&units));
+                let at = format!("{declared} bytes in {first}, {second}");
+                assert_eq!(frames.len(), 3, "{at}");
+                let joined = first >= 4 && (10..=40).contains(&declared);
+                let kept = if joined { declared } else { 0 };
+                assert_eq!(frames[0].1, [&core(0), &hd[..kept]].concat(), "{at}");
+            }
+        }
+    }
 }

@@ -278,7 +278,7 @@ impl AudioFramer {
             return Some(payload);
         }
         if self.extension.is_empty() {
-            if self.buf.len() != 0 || !payload.starts_with(&DTS_EXTENSION_SYNC) {
+            if !self.buf.is_empty() || !payload.starts_with(&DTS_EXTENSION_SYNC) {
                 return Some(payload);
             }
         } else if payload.starts_with(&DTS_CORE_SYNC) {
@@ -286,11 +286,14 @@ impl AudioFramer {
             self.extension.clear();
             return Some(payload);
         }
+        let before = self.extension.len();
         self.extension.extend_from_slice(payload);
         if self.extension.len() < 10 {
             return None;
         }
-        let Some(len) = dts_extension_len(&self.extension) else {
+        // A length that ends in front of this payload is wrong, or an earlier one would have completed it.
+        let length = dts_extension_len(&self.extension).filter(|&len| len >= 10 && len > before);
+        let Some(len) = length else {
             self.extension.clear();
             return Some(payload);
         };
