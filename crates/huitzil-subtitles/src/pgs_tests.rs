@@ -285,3 +285,18 @@ fn from_sup_loads_display_sets_and_pq_palette() {
     assert!(pq_px[0][0] >= 245, "got {:?}", pq_px[0]);
     assert_eq!(pq_px[1], BLACK);
 }
+
+#[test]
+fn wds_window_clips_object() {
+    // 2x2 object placed at (10, 20), window 0 restricts display to (11, 20, 1, 2).
+    let wds = segment(0x17, &[1, 0, 0, 11, 0, 20, 0, 1, 0, 2]);
+    let data = set(&[
+        composition(START, 0, &[place(0, 0, 10, 20, &[])]),
+        wds,
+        colours(),
+        object(0, 2, 2, TWO_BY_TWO),
+    ]);
+    let mut s = subtitles(&[data]);
+    let p = draw(&mut s, 0);
+    assert_eq!(rgba(&p.images[0]), ([11, 20, 1, 2], &[BLACK, WHITE][..]));
+}
