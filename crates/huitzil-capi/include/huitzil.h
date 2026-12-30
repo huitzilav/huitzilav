@@ -400,6 +400,9 @@ int32_t huitzil_text_style_default(huitzil_text_style *);   /* fills in the defa
 int32_t huitzil_subtitles_open(const huitzil_track *, const huitzil_text_renderer *, const huitzil_text_style *, huitzil_subtitles **);
 /* Load a complete Blu-ray .sup (PGS) sidecar file directly into a subtitle handle. */
 int32_t huitzil_subtitles_from_sup(const uint8_t *data, uint64_t size, huitzil_subtitles **);
+/* Load a VobSub (.idx + .sub) sidecar pair into a DVD subtitle handle.
+ * Pass track_index < 0 to select the .idx file's default langidx (or first track). */
+int32_t huitzil_subtitles_from_vobsub(const uint8_t *idx, uint64_t idx_size, const uint8_t *sub, uint64_t sub_size, int32_t track_index, huitzil_subtitles **);
 /* Switch PGS palette interpretation between SDR BT.709 (0, default) and PQ-coded HDR (nonzero). */
 int32_t huitzil_subtitles_set_pq_palette(huitzil_subtitles *, int32_t pq);
 /* Copies the packet and BlockAdditional entries. On HUITZIL_E_LIMIT try the same packet again later. */

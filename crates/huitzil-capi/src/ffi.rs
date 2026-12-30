@@ -85,6 +85,8 @@ declarations! {
     #[cfg(feature="subtitles")]
     subtitles::huitzil_subtitles_from_sup(data: *const u8, size: u64, out: *mut *mut Subtitles) -> i32;
     #[cfg(feature="subtitles")]
+    subtitles::huitzil_subtitles_from_vobsub(idx: *const u8, idx_size: u64, sub: *const u8, sub_size: u64, track_index: i32, out: *mut *mut Subtitles) -> i32;
+    #[cfg(feature="subtitles")]
     subtitles::huitzil_subtitles_set_pq_palette(h: *mut Subtitles, pq: i32) -> i32;
     #[cfg(feature="subtitles")]
     subtitles::huitzil_captions_open(t: *const Track, channel: u32, r: *const TextRenderer, s: *const TextStyle, out: *mut *mut Subtitles) -> i32;

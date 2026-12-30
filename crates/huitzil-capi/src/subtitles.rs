@@ -376,6 +376,26 @@ pub(super) extern "C" fn huitzil_subtitles_from_sup(
 }
 
 #[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_subtitles_from_vobsub(
+    idx: *const u8,
+    idx_size: u64,
+    sub: *const u8,
+    sub_size: u64,
+    track_index: i32,
+    out: *mut *mut Subtitles,
+) -> i32 {
+    guard(|| {
+        check(out)?;
+        let idx = bytes(idx, idx_size)?;
+        let sub = bytes(sub, sub_size)?;
+        let track_index = (track_index >= 0).then_some(track_index as u32);
+        open(ptr::null(), ptr::null(), out, |_, _| {
+            Ok(subs::Subtitles::from_vobsub(idx, sub, track_index)?)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 pub(super) extern "C" fn huitzil_subtitles_set_pq_palette(h: *mut Subtitles, pq: i32) -> i32 {
     call(h, |h| {
         h.decoder.set_pq_palette(pq != 0);

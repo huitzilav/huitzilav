@@ -24,6 +24,7 @@ int main(void) {
     assert(huitzil_text_style_default(NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_open(NULL,NULL,NULL,NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_from_sup(NULL,0,NULL)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_subtitles_from_vobsub(NULL,0,NULL,0,-1,NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_set_pq_palette(NULL,0)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_push(NULL,NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_draw(NULL,0,0,0,NULL)==HUITZIL_E_UNSUPPORTED);
@@ -309,6 +310,14 @@ static void captions(void) {
     assert(huitzil_subtitles_set_pq_palette(NULL,1)==HUITZIL_E_ARG);
     assert(huitzil_subtitles_set_pq_palette(h,1)==0);
     assert(huitzil_subtitles_set_pq_palette(h,0)==0);
+    assert(huitzil_subtitles_destroy(h)==0);
+
+    /* VobSub (.idx + .sub) sidecar pair loader. */
+    static const char idx[] = "size: 720x480\nid: en, index: 0\n";
+    assert(huitzil_subtitles_from_vobsub(NULL,1,NULL,0,-1,&h)==HUITZIL_E_ARG);
+    assert(huitzil_subtitles_from_vobsub((const uint8_t *)idx,sizeof(idx)-1,NULL,0,-1,NULL)==HUITZIL_E_ARG);
+    assert(huitzil_subtitles_from_vobsub((const uint8_t *)idx,sizeof(idx)-1,NULL,0,5,&h)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_subtitles_from_vobsub((const uint8_t *)idx,sizeof(idx)-1,NULL,0,-1,&h)==0);
     assert(huitzil_subtitles_destroy(h)==0);
 }
 
