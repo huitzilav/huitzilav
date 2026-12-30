@@ -209,6 +209,13 @@ impl Text {
             return Ok(());
         }
 
+        // Deduplicate identical cues (e.g. ASS events stored in both CodecPrivate and blocks).
+        if self.cues.iter().any(|c| {
+            c.start == start && c.end == end && c.placement == placement && c.spans == spans
+        }) {
+            return Ok(());
+        }
+
         // TXT-D02: keep at most MAX_ACTIVE_LINES active cues.
         if self.cues.len() >= MAX_ACTIVE_LINES {
             self.cues.retain(|c| c.end > start);

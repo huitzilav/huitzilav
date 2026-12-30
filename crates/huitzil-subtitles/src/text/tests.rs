@@ -644,6 +644,24 @@ fn ass_codec_private_events_lifted() {
 }
 
 #[test]
+fn ass_codec_private_and_packet_duplicate_suppressed() {
+    let (r, rec) = fake_renderer();
+    let mut t = track(CodecId::Ass);
+    t.codec.extradata = b"[Script Info]\nTitle: Test\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,SameLine\n"
+        .to_vec();
+    let mut subs = Subtitles::text(&t, r, TextStyle::default()).unwrap();
+    // Push the exact same dialogue line as a Matroska ASS packet (1.0s..3.5s).
+    subs.push(&pkt(1000, 2500, b"1,0,Default,,0,0,0,,SameLine"))
+        .unwrap();
+    subs.draw(2_000_000, (1920, 1080)).unwrap();
+    let lines = dialogue_lines(&rec.lock().unwrap().scripts[0]);
+    assert_eq!(
+        lines,
+        vec!["Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,SameLine"]
+    );
+}
+
+#[test]
 fn srt_windows_code_page_recovery() {
     // CP1252 "café" (0xE9) with no language tag.
     let (r, rec) = fake_renderer();

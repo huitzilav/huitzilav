@@ -280,6 +280,69 @@ pub struct Subtitles {
     /// Force `format.show()` on the next `draw()` (e.g. after toggling PQ palette mode).
     redraw: bool,
 }
+/// Maximum bytes accepted by [`Subtitles::from_sup`] when loading a whole `.sup` file at once.
+const MAX_SUP_BYTES: usize = 128 << 20;
+
+/// Streaming iterator over display sets inside a Blu-ray `.sup` file.
+///
+/// Yields `Ok((pts_90k, display_set_bytes))` for each complete display set (ending at `0x80`),
+/// so callers with very large or incrementally-loaded `.sup` files can feed packets on demand.
+pub struct SupIter<'a> {
+    bytes: &'a [u8],
+    first_pts: Option<u32>,
+}
+
+impl<'a> SupIter<'a> {
+    /// Creates a new iterator over raw `.sup` bytes.
+    #[must_use]
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            first_pts: None,
+        }
+    }
+}
+
+impl Iterator for SupIter<'_> {
+    type Item = Result<(i64, Vec<u8>), Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut set_data = Vec::new();
+        let mut set_pts: Option<i64> = None;
+
+        while self.bytes.len() >= 13 {
+            if &self.bytes[..2] != b"PG" {
+                self.bytes = &[];
+                return Some(Err(Error::Damaged));
+            }
+            let raw_pts =
+                u32::from_be_bytes([self.bytes[2], self.bytes[3], self.bytes[4], self.bytes[5]]);
+            let kind = self.bytes[10];
+            let seg_len = usize::from(u16::from_be_bytes([self.bytes[11], self.bytes[12]]));
+            let Some(body) = self.bytes.get(13..13 + seg_len) else {
+                self.bytes = &[];
+                return Some(Err(Error::Damaged));
+            };
+            let anchor = *self.first_pts.get_or_insert(raw_pts);
+            let pts_90k = i64::from(anchor) + i64::from(raw_pts.wrapping_sub(anchor));
+            set_pts.get_or_insert(pts_90k);
+
+            set_data.push(kind);
+            set_data.extend_from_slice(&(seg_len as u16).to_be_bytes());
+            set_data.extend_from_slice(body);
+            self.bytes = &self.bytes[13 + seg_len..];
+
+            if kind == 0x80 {
+                return Some(Ok((set_pts.unwrap_or(0), set_data)));
+            }
+        }
+        if !set_data.is_empty() {
+            return Some(Ok((set_pts.unwrap_or(0), set_data)));
+        }
+        None
+    }
+}
+
 impl Subtitles {
     /// For the formats that are images: PGS, DVB and DVD.
     pub fn new(track: &Track) -> Result<Self, Error> {
@@ -294,11 +357,12 @@ impl Subtitles {
         )
     }
 
-    /// Loads a standalone Blu-ray `.sup` sidecar file directly into a PGS [`Subtitles`] instance.
-    ///
-    /// Segments are grouped into display sets (ending at each `0x80` END segment) and queued
-    /// at their 90 kHz PTS timestamps, ready for [`draw`](Self::draw) identically to embedded PGS.
-    pub fn from_sup(mut bytes: &[u8]) -> Result<Self, Error> {
+    /// Loads a standalone Blu-ray `.sup` sidecar file directly into a PGS [`Subtitles`] instance
+    /// (up to 128 MiB). For larger or incrementally-streamed `.sup` files, use [`SupIter`].
+    pub fn from_sup(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_SUP_BYTES {
+            return Err(Error::Full);
+        }
         let track = Track {
             id: 0,
             kind: huitzil_core::TrackKind::Subtitle,
@@ -324,59 +388,24 @@ impl Subtitles {
             block_addition_mappings: Vec::new(),
         };
         let mut subs = Self::new(&track)?;
-        let mut set_data = Vec::new();
-        let mut set_pts: Option<i64> = None;
-        let mut first_pts: Option<u32> = None;
-
-        while bytes.len() >= 13 {
-            if &bytes[..2] != b"PG" {
-                return Err(Error::Damaged);
-            }
-            let raw_pts = u32::from_be_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]);
-            let kind = bytes[10];
-            let seg_len = usize::from(u16::from_be_bytes([bytes[11], bytes[12]]));
-            let Some(body) = bytes.get(13..13 + seg_len) else {
-                return Err(Error::Damaged);
-            };
-            let anchor = *first_pts.get_or_insert(raw_pts);
-            let pts_90k = i64::from(anchor) + i64::from(raw_pts.wrapping_sub(anchor));
-            set_pts.get_or_insert(pts_90k);
-
-            set_data.push(kind);
-            set_data.extend_from_slice(&(seg_len as u16).to_be_bytes());
-            set_data.extend_from_slice(body);
-            bytes = &bytes[13 + seg_len..];
-
-            if kind == 0x80 {
-                let pkt = Packet {
-                    track_id: 0,
-                    pts: set_pts.take(),
-                    dts: None,
-                    duration: 0,
-                    keyframe: true,
-                    pos: 0,
-                    data: huitzil_core::PacketBuf::from_vec(std::mem::take(&mut set_data)),
-                    side_data: Vec::new(),
-                    trim_start_samples: 0,
-                    trim_end_samples: 0,
-                };
-                subs.push(&pkt)?;
-            }
-        }
-        if !set_data.is_empty() {
-            let pkt = Packet {
-                track_id: 0,
-                pts: set_pts.take(),
-                dts: None,
-                duration: 0,
-                keyframe: true,
-                pos: 0,
-                data: huitzil_core::PacketBuf::from_vec(set_data),
+        for item in SupIter::new(bytes) {
+            let (pts_90k, data) = item?;
+            let start = subs.time(pts_90k);
+            let w = Waiting {
+                start,
+                end: None,
+                data,
                 side_data: Vec::new(),
-                trim_start_samples: 0,
-                trim_end_samples: 0,
             };
-            subs.push(&pkt)?;
+            let b = w.bytes();
+            if subs.waiting.len() >= MAX_WAITING_PACKETS
+                || subs.bytes.saturating_add(b) > MAX_SUP_BYTES
+            {
+                return Err(Error::Full);
+            }
+            subs.bytes += b;
+            let at = subs.waiting.partition_point(|x| x.start <= w.start);
+            subs.waiting.insert(at, w);
         }
         Ok(subs)
     }

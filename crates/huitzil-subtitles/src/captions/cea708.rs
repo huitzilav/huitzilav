@@ -191,6 +191,10 @@ pub(super) struct Decoder {
     service: u8,
     windows: [Option<Window>; 8],
     current: usize,
+    /// Recent P16 evidence ring (true = non-EUC-KR Unicode code); >= 2 of last 16 pins Unicode.
+    p16_unicode_ring: [bool; 16],
+    p16_ring_pos: usize,
+    p16_force_unicode: bool,
 }
 
 impl Decoder {
@@ -199,12 +203,45 @@ impl Decoder {
             service,
             windows: std::array::from_fn(|_| None),
             current: 0,
+            p16_unicode_ring: [false; 16],
+            p16_ring_pos: 0,
+            p16_force_unicode: false,
         }
     }
 
     pub(super) fn reset(&mut self) {
         self.windows.fill(None);
         self.current = 0;
+        self.p16_unicode_ring = [false; 16];
+        self.p16_ring_pos = 0;
+        self.p16_force_unicode = false;
+    }
+
+    fn decode_p16(&mut self, hi: u8, lo: u8) -> Option<char> {
+        if hi == 0 {
+            return char::from_u32(u32::from(lo));
+        }
+        let is_euc_kr = (0xA1..=0xFE).contains(&hi) && (0xA1..=0xFE).contains(&lo);
+        if !self.p16_force_unicode {
+            self.p16_unicode_ring[self.p16_ring_pos] = !is_euc_kr;
+            self.p16_ring_pos = (self.p16_ring_pos + 1) % self.p16_unicode_ring.len();
+            if self.p16_unicode_ring.iter().filter(|&&b| b).count() >= 2 {
+                self.p16_force_unicode = true;
+            }
+        }
+        if !self.p16_force_unicode && is_euc_kr {
+            let mut buf = [0u8; 8];
+            let (res, _, written) = encoding_rs::EUC_KR
+                .new_decoder_without_bom_handling()
+                .decode_to_utf8_without_replacement(&[hi, lo], &mut buf, true);
+            if matches!(res, encoding_rs::DecoderResult::InputEmpty)
+                && let Ok(s) = std::str::from_utf8(&buf[..written])
+                && let Some(ch) = s.chars().next()
+            {
+                return Some(ch);
+            }
+        }
+        char::from_u32(u32::from(u16::from_be_bytes([hi, lo])))
     }
 
     /// Processes one complete DTVCC channel packet payload (without the 1-byte packet header).
@@ -279,11 +316,10 @@ impl Decoder {
                 }
                 0x11..=0x17 => i = (i + 1).min(d.len()),
                 0x18 => {
-                    // P16: 16-bit big-endian Unicode character
+                    // P16: 16-bit character (Unicode or Korean EUC-KR).
                     if let Some(&[hi, lo]) = d.get(i..i + 2).and_then(|s| s.first_chunk::<2>()) {
                         i += 2;
-                        let code = u16::from_be_bytes([hi, lo]);
-                        if let Some(ch) = char::from_u32(u32::from(code))
+                        if let Some(ch) = self.decode_p16(hi, lo)
                             && let Some(w) = self.windows[self.current].as_mut()
                         {
                             w.put_char(ch);
@@ -558,5 +594,20 @@ mod tests {
         assert!(sp.style.italic && sp.style.underline);
         assert_eq!(sp.style.color, Some([255, 0, 0]));
         assert_eq!(sp.style.background, Some([0, 0, 255, 128]));
+    }
+
+    #[test]
+    fn decodes_korean_euc_kr_p16_and_unicode_p16() {
+        let mut dec = Decoder::new(1);
+        // EUC-KR "한글" = 0xC7 0xD1, 0xB1 0xDB
+        let block = [
+            0x98, 0x20, 80, 0, 0x01, 0, 0, // DF0
+            0x18, 0xC7, 0xD1, // P16 '한'
+            0x18, 0xB1, 0xDB, // P16 '글'
+        ];
+        let mut pkt = vec![(1 << 5) | (block.len() as u8)];
+        pkt.extend_from_slice(&block);
+        dec.feed_packet(&pkt);
+        assert_eq!(dec.cues()[0].spans[0].text, "한글");
     }
 }
