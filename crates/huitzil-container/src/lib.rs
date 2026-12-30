@@ -7,6 +7,11 @@ pub mod aac;
 pub mod audio_profile;
 pub use audio_profile::{audio_profile, dts_profile, eac3_profile, truehd_profile};
 #[cfg(any(feature = "matroska", feature = "isobmff", feature = "mpegts"))]
+pub use video_stream::dynamic_hdr::{
+    DolbyVisionAudit, audit_dolby_vision, extract_dynamic_hdr, is_valid_hdr_vivid_t35,
+    is_valid_hdr10_plus_t35, packet_has_hevc_rpu,
+};
+#[cfg(any(feature = "matroska", feature = "isobmff", feature = "mpegts"))]
 pub use video_stream::nal::sanitize_length_prefixed;
 /// Result of a demuxer `seek` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

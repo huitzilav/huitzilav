@@ -487,6 +487,7 @@ fn picture_timing(mut data: &[u8], delay: usize) -> Option<FieldOrder> {
 #[cfg(test)]
 mod tests;
 
+pub mod dynamic_hdr;
 pub mod nal;
 
 pub(super) fn unescape(rbsp_raw: &[u8]) -> Vec<u8> {

@@ -425,6 +425,10 @@ pub struct CodecConfig {
 pub enum SideDataKind {
     BlockAdditional,
     Hdr10Plus,
+    /// CUVA T/UWA 005.1 (HDR Vivid) dynamic metadata payload.
+    HdrVivid,
+    /// Per-frame Dolby Vision RPU payload.
+    DolbyVisionRpu,
     /// Replacement decoder configuration for this track (HLS-D32).
     NewExtradata,
 }
