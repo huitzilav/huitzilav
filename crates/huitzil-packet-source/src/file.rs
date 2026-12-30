@@ -253,6 +253,7 @@ impl<S: ByteSource> File<S> {
         options.preserve_file_packets = true;
         options.late_index = true;
         let source = self.input.lock().unwrap().take().ok_or(INTERNAL)?;
+        let seekable = source.seekable();
         let size = source.size().unwrap_or(0);
         let mut d = AnyDemuxer::open_with(
             if mp4 { "mp4" } else { "mkv" },
@@ -304,14 +305,18 @@ impl<S: ByteSource> File<S> {
         if tracks.iter().filter(|m| m.fields.kind == 1).count() != 1 {
             return Err(UNSUPPORTED);
         }
-        let duration_us = p
-            .demux
-            .tracks()
-            .iter()
-            .zip(&tracks)
-            .filter_map(|(t, m)| t.duration.map(|d| m.us(d)))
-            .max()
-            .unwrap_or(i64::MIN);
+        // Progressive (non-seekable) streams report unknown duration so hosts disable skips.
+        let duration_us = if seekable {
+            p.demux
+                .tracks()
+                .iter()
+                .zip(&tracks)
+                .filter_map(|(t, m)| t.duration.map(|d| m.us(d)))
+                .max()
+                .unwrap_or(i64::MIN)
+        } else {
+            i64::MIN
+        };
         p.demux.ignore_payloads(
             p.demux
                 .tracks()

@@ -647,3 +647,38 @@ fn file_window() {
         UNSUPPORTED
     );
 }
+
+#[test]
+fn progressive_non_seekable_fmp4_reports_unknown_duration_and_plays() {
+    let seekable = Session::new(FRAGMENTS, 0, 0, 0);
+    seekable.open().unwrap();
+    let expected = seekable.drain();
+    assert!(!expected.is_empty());
+
+    // Even when the container header states a duration, a non-seekable stream reports unknown.
+    let known = Session::new(TABLE, 0, 0, 0).open().unwrap();
+    assert_ne!(known.duration_us, i64::MIN);
+    let non_seekable_mp4 = Session::input(TABLE, 0, 0, 0, true).open().unwrap();
+    assert_eq!(non_seekable_mp4.duration_us, i64::MIN);
+
+    // Forward-only non-seekable progressive fMP4 stream (Bale film-reading plan step 3).
+    let prog = Session::input(FRAGMENTS, 0, 0, 0, true);
+    let info = prog.open().unwrap();
+    assert_eq!(info.duration_us, i64::MIN);
+    assert_eq!(prog.drain(), expected);
+
+    // Seeking on a non-seekable stream is refused with UNSUPPORTED.
+    let mut landed = 0;
+    // SAFETY: prog owns a live reference, landed is writable.
+    assert_eq!(
+        unsafe { ((*api()).seek)(prog.0, 500_000, 0, &mut landed) },
+        UNSUPPORTED
+    );
+
+    // A cut connection mid-stream ends cleanly with NETWORK.
+    let cut = Session::input(FRAGMENTS, 0, 0, NETWORK, true);
+    cut.open().unwrap();
+    cut.1.fail.store(cut.1.calls.load(SeqCst) + 1, SeqCst);
+    while cut.read().is_ok() {}
+    assert_eq!(cut.read(), Err(NETWORK));
+}
