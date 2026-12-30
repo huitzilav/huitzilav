@@ -30,8 +30,8 @@ pub fn read_shape(
     spread: Spread,
     blocks: usize,
     gain: f32,
+    counts: &mut [i32; WIDEST],
 ) -> u32 {
-    let mut counts = [0; WIDEST];
     let counts = &mut counts[..x.len()];
     let energy = read_pulses(range, counts, pulses);
     let gain = 1. / energy.sqrt() * gain;

@@ -90,6 +90,8 @@ pub struct Shapes<'a, 'b> {
     spread: Spread,
     resolution: i32,
     seed: u32,
+    /// Room for the pulses of one shape. Clearing it for each one took 5 % of the time on a small core.
+    counts: [i32; WIDEST],
 }
 
 /// Reads all bands into `x`, for one or two channels. `seed` is for the noise.
@@ -123,6 +125,7 @@ pub fn read_shapes(
         spread: s.spread,
         resolution: 0,
         seed: *seed,
+        counts: [0; WIDEST],
     };
     for i in s.bands.clone() {
         let at = EDGES[i] << log..EDGES[i + 1] << log;
@@ -402,7 +405,15 @@ impl Shapes<'_, '_> {
             self.left -= cost.bits(step);
         }
         if step != 0 {
-            return read_shape(self.range, x, pulses(step), self.spread, blocks, gain);
+            return read_shape(
+                self.range,
+                x,
+                pulses(step),
+                self.spread,
+                blocks,
+                gain,
+                &mut self.counts,
+            );
         }
         let all = (1 << blocks) - 1;
         let fill = share.fill & all;
