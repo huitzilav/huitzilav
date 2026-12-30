@@ -111,6 +111,7 @@ pub(crate) struct Cue {
 pub(crate) struct Text {
     kind: Kind,
     language: Option<String>,
+    vtt_styles: std::collections::HashMap<String, vtt::ClassStyle>,
     renderer: Box<dyn TextRenderer>,
     style: TextStyle,
     cues: Vec<Cue>,
@@ -125,6 +126,7 @@ impl Text {
     pub(crate) fn new(
         codec: CodecId,
         language: Option<&str>,
+        extradata: &[u8],
         renderer: Box<dyn TextRenderer>,
         style: TextStyle,
     ) -> Result<Self, Error> {
@@ -134,9 +136,15 @@ impl Text {
             CodecId::Ass => Kind::Ass,
             _ => return Err(Error::Unsupported),
         };
+        let vtt_styles = if kind == Kind::Vtt && !extradata.is_empty() {
+            vtt::parse_style_blocks(extradata)
+        } else {
+            std::collections::HashMap::new()
+        };
         Ok(Self {
             kind,
             language: language.map(str::to_owned),
+            vtt_styles,
             renderer,
             style,
             cues: Vec::new(),
@@ -184,7 +192,7 @@ impl Text {
                 let settings_line = settings
                     .as_deref()
                     .map(|s| s.split('\n').next().unwrap_or("").trim_end_matches('\r'));
-                vtt::parse(&raw, settings_line)
+                vtt::parse(&raw, settings_line, &self.vtt_styles)
             }
             Kind::Ass => ass::parse(&raw),
         };

@@ -397,6 +397,7 @@ impl Subtitles {
         let format = text::Text::new(
             track.codec.codec,
             track.language.as_deref(),
+            &track.codec.extradata,
             renderer,
             style,
         )?;

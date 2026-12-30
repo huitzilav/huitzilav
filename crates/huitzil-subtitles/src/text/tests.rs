@@ -668,3 +668,19 @@ fn srt_windows_code_page_recovery() {
         vec!["Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,Привет"]
     );
 }
+
+#[test]
+fn vtt_style_blocks_apply_custom_classes() {
+    let (r, rec) = fake_renderer();
+    let mut t = track(CodecId::WebVtt);
+    t.codec.extradata = b"WEBVTT\n\nSTYLE\n::cue(.speaker) {\n  color: #ff8800;\n  font-weight: bold;\n  font-style: italic;\n}\n\n"
+        .to_vec();
+    let mut subs = Subtitles::text(&t, r, TextStyle::default()).unwrap();
+    subs.push(&pkt(0, 2000, b"<c.speaker>Alert</c>")).unwrap();
+    subs.draw(500_000, (1920, 1080)).unwrap();
+    let line = &dialogue_lines(&rec.lock().unwrap().scripts[0])[0];
+    assert!(line.contains("\\b1"), "expected bold in {line}");
+    assert!(line.contains("\\i1"), "expected italic in {line}");
+    assert!(line.contains("\\1c&H0088FF&"), "expected orange in {line}");
+    assert!(line.contains("Alert"));
+}
