@@ -110,7 +110,12 @@ struct Stream {
     seq: Option<u32>,
 }
 impl Stream {
-    fn packets(&mut self, p: &Page, limit: u64) -> Result<Vec<Vec<u8>>, Error> {
+    fn for_each_packet(
+        &mut self,
+        p: &Page,
+        limit: u64,
+        mut on_packet: impl FnMut(&mut Self, &[u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let d = &p.data;
         let seq = u32::from_le_bytes(d[18..22].try_into().unwrap());
         if p.flags & 1 == 0 || self.seq != Some(seq) {
@@ -118,15 +123,23 @@ impl Stream {
         }
         self.seq = Some(seq.wrapping_add(1));
         let mut discard = p.flags & 1 != 0 && self.partial.is_empty();
-        let mut out = vec![];
         let mut at = 27 + usize::from(d[26]);
         for &l in &d[27..at] {
             let end = at + usize::from(l);
             if !discard {
-                check("packet", self.partial.len() as u64 + u64::from(l), limit)?;
-                self.partial.extend_from_slice(&d[at..end]);
-                if l < 255 {
-                    out.push(std::mem::take(&mut self.partial))
+                if self.partial.is_empty() && l < 255 {
+                    check("packet", u64::from(l), limit)?;
+                    on_packet(self, &d[at..end])?;
+                } else {
+                    check("packet", self.partial.len() as u64 + u64::from(l), limit)?;
+                    self.partial.extend_from_slice(&d[at..end]);
+                    if l < 255 {
+                        let pkt = std::mem::take(&mut self.partial);
+                        let res = on_packet(self, &pkt);
+                        self.partial = pkt;
+                        self.partial.clear();
+                        res?;
+                    }
                 }
             }
             if l < 255 {
@@ -134,7 +147,7 @@ impl Stream {
             }
             at = end
         }
-        Ok(out)
+        Ok(())
     }
     fn config(&mut self) -> Result<Option<Track>, Error> {
         let h = &self.headers[0];
@@ -284,43 +297,52 @@ impl<S: ByteSource, A: Allocator> OggDemuxer<S, A> {
         else {
             return Ok(());
         };
-        let s = &mut self.streams[i];
         let before = self.q.len();
-        for d in s.packets(&p, self.r.limits.max_packet_size)? {
+        let mut changed = false;
+        let limit = self.r.limits.max_packet_size;
+        let tracks = &mut self.tracks;
+        let alloc = &mut self.a;
+        let q = &mut self.q;
+        let chain = self.chain;
+        let s = &mut self.streams[i];
+        s.for_each_packet(&p, limit, |s, d| {
             if !s.ready {
                 check("headers", s.headers.len() as u64 + 1, 65536)?;
-                s.headers.push(d);
+                s.headers.push(d.to_vec());
                 if let Some(mut t) = s.config()? {
                     t.id = i as u32 + 1;
                     t.default = i == 0;
-                    if self.chain && self.tracks[i].codec != t.codec {
-                        return self.changed();
+                    if chain && tracks[i].codec != t.codec {
+                        changed = true;
+                        return Ok(());
                     }
-                    self.tracks[i] = t
+                    tracks[i] = t
                 }
-                continue;
+                return Ok(());
             }
-            if d.is_empty() {
-                continue;
+            if changed || d.is_empty() {
+                return Ok(());
             }
-            let t = &self.tracks[i];
+            let t = &tracks[i];
             let len = match t.codec.codec {
-                CodecId::Opus => opus_packet_samples(&d)
-                    .filter(|&n| n <= 5760)
-                    .map(i64::from),
+                CodecId::Opus => opus_packet_samples(d).filter(|&n| n <= 5760).map(i64::from),
                 CodecId::Vorbis => s.vorbis.as_mut().and_then(|v| {
-                    let n = v.packet_samples(&d)?;
+                    let n = v.packet_samples(d)?;
                     Some(i64::from(if n == 0 { v.prev_blocksize? / 2 } else { n }))
                 }),
-                _ => flac::header(&d, 1).map(|v| v.1),
+                _ => flac::header(d, 1).map(|v| v.1),
             };
-            let mut b = packet(&mut self.a, &d, p.pos, s.next, len.unwrap_or(0))?;
+            let mut b = packet(alloc, d, p.pos, s.next, len.unwrap_or(0))?;
             b.track_id = t.id;
             if s.next < s.base {
                 b.trim_start_samples = (s.base - s.next).min(b.duration) as u32
             }
             s.next = s.next.saturating_add(b.duration);
-            self.q.push_back(b)
+            q.push_back(b);
+            Ok(())
+        })?;
+        if changed {
+            return self.changed();
         }
         s.eos = p.flags & 4 != 0;
         if self.q.len() > before && p.g >= 0 {
