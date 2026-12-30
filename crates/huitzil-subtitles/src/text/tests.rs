@@ -916,3 +916,39 @@ fn txt_d18_hidden_words_stay_hidden() {
         "{shown}"
     );
 }
+
+/// TXT-D16. Refused are times that don't fit and those that aren't times.
+#[test]
+fn txt_d16_header_times() {
+    for (start, end, there) in [
+        ("0:00:01.00", "0:00:03.00", true),
+        ("0:00:01.00", "9223372036854775807:00:00.00", false),
+        ("0:00:01.00", "2562047788015:12:55.00", false),
+        ("0:9223372036854775807:00.00", "1:00:00.00", false),
+        ("0:00:61.00", "0:02:00.00", false),
+        ("0:60:00.00", "2:00:00.00", false),
+        ("-1:00:00.00", "0:00:03.00", false),
+        ("0:00:01.-5", "0:00:03.00", false),
+    ] {
+        let (r, _) = fake_renderer();
+        let mut t = track(CodecId::Ass);
+        t.codec.extradata =
+            format!("[Events]\nDialogue: 0,{start},{end},Default,,0,0,0,,Line\n").into_bytes();
+        let subs = Subtitles::text(&t, r, TextStyle::default()).unwrap();
+        assert_eq!(subs.next_change().is_some(), there, "{start} {end}");
+    }
+}
+
+/// TXT-D16. Lines in the header get the same code page as the packets.
+#[test]
+fn txt_d16_header_code_page() {
+    let (r, rec) = fake_renderer();
+    let mut t = track(CodecId::Ass);
+    t.language = Some("rus".into());
+    t.codec.extradata =
+        b"[Events]\nDialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,\xcf\xf0\xe8\xe2\xe5\xf2\r\n"
+            .to_vec();
+    let mut subs = Subtitles::text(&t, r, TextStyle::default()).unwrap();
+    subs.draw(0, (1920, 1080)).unwrap();
+    assert!(rec.lock().unwrap().scripts[0].contains(",,Привет\n"));
+}

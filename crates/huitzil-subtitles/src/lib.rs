@@ -485,10 +485,11 @@ impl Subtitles {
         let mut subs = Self::with(track, Box::new(format))?;
         if track.codec.codec == CodecId::Ass && !track.codec.extradata.is_empty() {
             // IMG-D08
-            let events = text::ass::lift_header_events(&track.codec.extradata)
-                .into_iter()
-                .take(MAX_WAITING_PACKETS)
-                .map(|ev| Waiting::new(ev.start_us, Some(ev.end_us), ev.block));
+            let events =
+                text::ass::lift_header_events(&track.codec.extradata, track.language.as_deref())
+                    .into_iter()
+                    .take(MAX_WAITING_PACKETS)
+                    .map(|ev| Waiting::new(ev.start_us, Some(ev.end_us), ev.block));
             subs.timeline = Timeline::own(events.collect());
         }
         Ok(subs)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Plain ASS text extractor: strips override blocks and drawings, keeping only the words,
 //! plus lifting `[Events]` `Dialogue:` lines embedded inside Matroska `CodecPrivate`.
-use super::{Placement, Span, SpanStyle, push_span};
+use super::{Placement, Span, SpanStyle, charset::decode_text, push_span};
 
 /// Maximum bytes of `[Events]` dialogue text lifted from `CodecPrivate` (4 MiB).
 const MAX_HEADER_EVENT_BYTES: usize = 4 << 20;
@@ -14,15 +14,16 @@ pub(crate) struct HeaderEvent {
 }
 
 /// Lifts `[Events]` `Dialogue:` lines embedded in an ASS track's `CodecPrivate` header.
-pub(crate) fn lift_header_events(extradata: &[u8]) -> Vec<HeaderEvent> {
-    let text = String::from_utf8_lossy(extradata);
+pub(crate) fn lift_header_events(extradata: &[u8], language: Option<&str>) -> Vec<HeaderEvent> {
     let mut in_events = false;
-    let mut fields: Vec<&str> = Vec::new();
+    let mut fields: Vec<String> = Vec::new();
     let mut out = Vec::new();
     let mut lifted_bytes = 0usize;
 
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
+    for raw_line in extradata.split(|&b| b == b'\n') {
+        // TXT-D16: line by line, as the packets are.
+        let text = decode_text(raw_line, raw_line.len(), language);
+        let line = text.trim();
         if line.starts_with('[') && line.ends_with(']') {
             in_events = line.eq_ignore_ascii_case("[Events]");
             continue;
@@ -34,7 +35,7 @@ pub(crate) fn lift_header_events(extradata: &[u8]) -> Vec<HeaderEvent> {
             .strip_prefix("Format:")
             .or_else(|| line.strip_prefix("format:"))
         {
-            fields = fmt.split(',').map(str::trim).collect();
+            fields = fmt.split(',').map(|f| f.trim().to_owned()).collect();
             continue;
         }
         let Some(body) = line
@@ -44,10 +45,12 @@ pub(crate) fn lift_header_events(extradata: &[u8]) -> Vec<HeaderEvent> {
             continue;
         };
         if fields.is_empty() {
-            fields = vec![
+            fields = [
                 "Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV",
                 "Effect", "Text",
-            ];
+            ]
+            .map(str::to_owned)
+            .into();
         }
         let cols: Vec<&str> = body.trim_start().splitn(fields.len(), ',').collect();
         if cols.len() < fields.len() {
@@ -100,16 +103,28 @@ pub(crate) fn lift_header_events(extradata: &[u8]) -> Vec<HeaderEvent> {
     out
 }
 
+/// `h:mm:ss.cc` in microseconds.
 fn parse_ass_time(s: &str) -> Option<i64> {
+    let digits = |s: &str| -> Option<i64> {
+        let s = s.trim();
+        s.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| s.parse().ok())?
+    };
+    let below_60 = |s: &str| digits(s).filter(|n| *n < 60);
     let mut parts = s.split(':');
-    let h: i64 = parts.next()?.trim().parse().ok()?;
-    let m: i64 = parts.next()?.trim().parse().ok()?;
-    let sec_part = parts.next()?.trim();
-    let (s_str, cs_str) = sec_part.split_once('.').unwrap_or((sec_part, "0"));
-    let sec: i64 = s_str.parse().ok()?;
-    let cs: i64 = cs_str.get(..cs_str.len().min(2))?.parse().ok()?;
-    let cs_scaled = if cs_str.len() == 1 { cs * 10 } else { cs };
-    Some(((h * 3600 + m * 60 + sec) * 100 + cs_scaled) * 10_000)
+    let hours = digits(parts.next()?)?;
+    let minutes = below_60(parts.next()?)?;
+    let seconds = parts.next()?.trim();
+    let (seconds, fraction) = seconds.split_once('.').unwrap_or((seconds, "0"));
+    let hundredths = digits(fraction.get(..fraction.len().min(2))?)?;
+    let hundredths = if fraction.len() == 1 {
+        hundredths * 10
+    } else {
+        hundredths
+    };
+    let rest = ((minutes * 60 + below_60(seconds)?) * 100 + hundredths) * 10_000;
+    hours.checked_mul(3_600_000_000)?.checked_add(rest)
 }
 
 // TXT-D14
