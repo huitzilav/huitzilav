@@ -70,6 +70,7 @@ impl Decoder for Samples {
                 out.extend(data.chunks_exact($size).map(|$x| $value))
             };
         }
+        const SCALE_24: f32 = 1.0 / 2_147_483_648.0;
         match (self.float, self.bits, self.be) {
             (false, 8, _) => read!(1, x, (x[0] as f32 - 128.) / 128.),
             (false, 16, false) => read!(
@@ -82,16 +83,65 @@ impl Decoder for Samples {
                 x,
                 i16::from_be_bytes(x.try_into().unwrap()) as f32 / 32768.
             ),
-            (false, 24, false) => read!(
-                3,
-                x,
-                i32::from_le_bytes([0, x[0], x[1], x[2]]) as f32 / 2147483648.
-            ),
-            (false, 24, true) => read!(
-                3,
-                x,
-                i32::from_be_bytes([x[0], x[1], x[2], 0]) as f32 / 2147483648.
-            ),
+            (false, 24, false) => {
+                let n = data.len() / 3;
+                out.resize(n, 0.0);
+                // Process 4 samples (12 bytes) at a time using 32-bit loads when at least 1 extra byte follows.
+                let fast = data.len().saturating_sub(1) / 12;
+                for (dst, i) in out[..fast * 4]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(0..fast)
+                {
+                    let b = &data[i * 12..i * 12 + 13];
+                    let w0 = (u32::from_le_bytes([b[0], b[1], b[2], b[3]]) << 8) as i32;
+                    let w1 = (u32::from_le_bytes([b[3], b[4], b[5], b[6]]) << 8) as i32;
+                    let w2 = (u32::from_le_bytes([b[6], b[7], b[8], b[9]]) << 8) as i32;
+                    let w3 = (u32::from_le_bytes([b[9], b[10], b[11], b[12]]) << 8) as i32;
+                    *dst = [
+                        w0 as f32 * SCALE_24,
+                        w1 as f32 * SCALE_24,
+                        w2 as f32 * SCALE_24,
+                        w3 as f32 * SCALE_24,
+                    ];
+                }
+                for (dst, b) in out[fast * 4..]
+                    .iter_mut()
+                    .zip(data[fast * 12..].as_chunks::<3>().0)
+                {
+                    *dst = i32::from_le_bytes([0, b[0], b[1], b[2]]) as f32 * SCALE_24;
+                }
+            }
+            (false, 24, true) => {
+                let n = data.len() / 3;
+                out.resize(n, 0.0);
+                let fast = data.len().saturating_sub(1) / 12;
+                for (dst, i) in out[..fast * 4]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(0..fast)
+                {
+                    let b = &data[i * 12..i * 12 + 13];
+                    let w0 = (u32::from_be_bytes([b[0], b[1], b[2], b[3]]) & 0xffff_ff00) as i32;
+                    let w1 = (u32::from_be_bytes([b[3], b[4], b[5], b[6]]) & 0xffff_ff00) as i32;
+                    let w2 = (u32::from_be_bytes([b[6], b[7], b[8], b[9]]) & 0xffff_ff00) as i32;
+                    let w3 = (u32::from_be_bytes([b[9], b[10], b[11], b[12]]) & 0xffff_ff00) as i32;
+                    *dst = [
+                        w0 as f32 * SCALE_24,
+                        w1 as f32 * SCALE_24,
+                        w2 as f32 * SCALE_24,
+                        w3 as f32 * SCALE_24,
+                    ];
+                }
+                for (dst, b) in out[fast * 4..]
+                    .iter_mut()
+                    .zip(data[fast * 12..].as_chunks::<3>().0)
+                {
+                    *dst = i32::from_be_bytes([b[0], b[1], b[2], 0]) as f32 * SCALE_24;
+                }
+            }
             (false, 32, false) => read!(
                 4,
                 x,
