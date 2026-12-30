@@ -343,7 +343,7 @@ impl<S: ByteSource> File<S> {
         );
         p.second = first_second(size, duration_us);
         if !known {
-            p.prime(&mut tracks)?;
+            p.prime(&mut tracks, needs_first_keyframe)?;
             if needs_first_keyframe
                 && tracks
                     .iter()
@@ -417,7 +417,7 @@ impl<S: ByteSource> Playback<S> {
             .position(|t| t.id == s.track_id)
             .ok_or(DATA)
     }
-    fn prime(&mut self, tracks: &mut [Media]) -> Result<(), i32> {
+    fn prime(&mut self, tracks: &mut [Media], keep_keyframe: bool) -> Result<(), i32> {
         let mut bytes = 0;
         while bytes + 128 <= 32 << 20 {
             let Some(s) = self
@@ -438,7 +438,7 @@ impl<S: ByteSource> Playback<S> {
                 if let Some(v) = &self.demux.tracks()[i].codec.video {
                     file_tracks::video(&mut tracks[i].fields, v);
                 }
-                if !self.prefix.back().unwrap().data.as_slice().is_empty() {
+                if keep_keyframe && !self.prefix.back().unwrap().data.as_slice().is_empty() {
                     tracks[i].first_keyframe = self.prefix.back().unwrap().data.as_slice().to_vec();
                     tracks[i].fields.first_keyframe_size = tracks[i].first_keyframe.len() as _;
                     tracks[i].fields.valid |= 16384;

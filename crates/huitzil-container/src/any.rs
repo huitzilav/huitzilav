@@ -172,6 +172,12 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
             Self::Mkv(d) => d.pending_keyframes.known(d.tracks()),
             #[cfg(feature = "isobmff")]
             Self::Mp4(d) => d.pending_keyframes.known(d.tracks()),
+            #[cfg(feature = "mpegts")]
+            Self::Ts(d) => d
+                .tracks()
+                .iter()
+                .filter(|t| t.kind == huitzil_core::TrackKind::Video)
+                .all(|t| t.codec.video.is_some() && !t.codec.extradata.is_empty()),
             _ => false,
         }
     }
