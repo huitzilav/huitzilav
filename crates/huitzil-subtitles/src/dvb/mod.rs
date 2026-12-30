@@ -216,8 +216,7 @@ impl Dvb {
             3 => (8, eight),
             _ => return None,
         };
-        let (canvas, _) = self.active_display();
-        if width > canvas.0 as usize || height > canvas.1 as usize {
+        if width > 4096 || height > 4096 {
             return None;
         }
         let size = width * height;
@@ -319,8 +318,8 @@ impl Dvb {
             self.pts = Some(start);
         }
         let mut segments = MAX_SEGMENTS;
-        // Whatever follows the end marker is padding.
-        while data.first().is_some_and(|&b| b != 0xff) {
+        // Stop at the first byte that isn't a segment sync byte (0x0f), treating trailing bytes as padding.
+        while data.first() == Some(&0x0f) {
             segments = segments.checked_sub(1)?;
             let [0x0f, kind] = take(&mut data)? else {
                 return None;
@@ -408,6 +407,10 @@ impl Format for Dvb {
                             DEFAULT.colours(region.depth),
                         )
                     };
+                    if !self.has_display && self.earlier_display.is_none() {
+                        page.canvas.0 = page.canvas.0.max(u32::from(x).saturating_add(img.width));
+                        page.canvas.1 = page.canvas.1.max(u32::from(y).saturating_add(img.height));
+                    }
                     page.images.push(img);
                 }
             }

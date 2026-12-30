@@ -10,6 +10,7 @@ use std::collections::HashMap;
 const PALETTE: u8 = 0x14;
 const OBJECT: u8 = 0x15;
 const COMPOSITION: u8 = 0x16;
+const END: u8 = 0x80;
 const EPOCH_START: u8 = 0x80;
 const FIRST: u8 = 0x80;
 const LAST: u8 = 0x40;
@@ -76,13 +77,16 @@ impl Pgs {
         let mut d = rest;
         for _ in 0..count {
             let flags = *d.get(3)?;
+            let cropped = flags & CROPPED != 0;
             // PGS-D03
-            let crop = if flags & CROPPED != 0 {
-                Some(Crop {
+            let crop = if cropped {
+                let width = u16_at(d, 12)?;
+                let height = u16_at(d, 14)?;
+                (width > 0 && height > 0).then_some(Crop {
                     x: u16_at(d, 8)?,
                     y: u16_at(d, 10)?,
-                    width: u16_at(d, 12)?,
-                    height: u16_at(d, 14)?,
+                    width,
+                    height,
                 })
             } else {
                 None
@@ -94,7 +98,7 @@ impl Pgs {
                 crop,
                 forced: flags & FORCED != 0,
             });
-            d = &d[if crop.is_some() { 16 } else { 8 }..];
+            d = &d[if cropped { 16 } else { 8 }..];
         }
         Some(())
     }
@@ -241,14 +245,24 @@ fn line(
 impl Format for Pgs {
     fn read(&mut self, mut d: &[u8], _: &[SideData], _: i64, _: Option<i64>) -> Result<(), Error> {
         // PGS-D01
+        let mut saw_end = false;
         while !d.is_empty() {
-            let (kind, body) = u16_at(d, 1)
-                .and_then(|n| Some((d[0], d.get(3..3 + usize::from(n))?)))
-                .ok_or(Error::Damaged)?;
+            let Some((kind, body)) =
+                u16_at(d, 1).and_then(|n| Some((d[0], d.get(3..3 + usize::from(n))?)))
+            else {
+                if saw_end {
+                    break;
+                }
+                return Err(Error::Damaged);
+            };
             match kind {
                 PALETTE => self.palette(body),
                 OBJECT => self.object(body),
                 COMPOSITION => self.composition(body),
+                END => {
+                    saw_end = true;
+                    Some(())
+                }
                 _ => Some(()),
             }
             .ok_or(Error::Damaged)?;

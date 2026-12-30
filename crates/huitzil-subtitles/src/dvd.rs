@@ -99,9 +99,10 @@ impl Dvd {
                 match command {
                     0 | 1 => {
                         step.shown = Some(true);
-                        step.forced = command == 0;
+                        step.forced |= command == 0;
                     }
-                    2 => step.shown = Some(false),
+                    2 if delay > 0 => step.shown = Some(false),
+                    2 => {}
                     3 => step.colours = Some(u16_at(d, c)?),
                     4 => step.alphas = Some(u16_at(d, c)?),
                     5 => {

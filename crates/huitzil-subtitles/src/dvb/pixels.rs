@@ -112,7 +112,7 @@ impl Region {
                     y += 2;
                     x = left;
                 }
-                _ => return None,
+                _ => continue,
             }
         }
         Some(())

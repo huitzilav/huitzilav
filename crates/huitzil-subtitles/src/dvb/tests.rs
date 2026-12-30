@@ -402,3 +402,68 @@ fn readable_fallback_before_entry_point() {
     // Single non-zero index becomes white text (never ETSI default red/green).
     assert_eq!(&pixels(&pic.images[0])[..4], &[255, 255, 255, 255]);
 }
+
+#[test]
+fn tolerates_minor_damage_and_wide_region() {
+    // Trailing zero bytes after END segment are ignored as padding.
+    let mut sub = decoder(&[]);
+    push(
+        &mut sub,
+        0,
+        [
+            page(5, 2),
+            region(1, true),
+            segment(128, 1, &[]),
+            vec![0, 0, 0],
+        ]
+        .concat(),
+    );
+    assert_eq!(sub.draw(0, (0, 0)).unwrap().images.len(), 1);
+
+    // Region wider than 720 without a display definition expands the default canvas.
+    let mut sub = decoder(&[]);
+    let wide = segment(
+        17,
+        1,
+        &[
+            3,
+            8,
+            0x05,
+            0x00,
+            0,
+            2,
+            1 << 2,
+            7,
+            16,
+            0x14,
+            0,
+            9,
+            0,
+            0,
+            0,
+            0,
+        ],
+    );
+    push(&mut sub, 0, [page(5, 2), wide].concat());
+    let pic = sub.draw(0, (0, 0)).unwrap();
+    assert_eq!(pic.images.len(), 1);
+    assert_eq!(pic.canvas, (1285, 576));
+
+    // Truncated trailing CLUT entry keeps earlier valid entries; unknown pixel data byte is skipped.
+    let mut sub = decoder(&[]);
+    let cut_clut = segment(18, 1, &[7, 0, 1, 0x81, 16, 128, 128, 0, 2, 0x81, 16]);
+    push(
+        &mut sub,
+        0,
+        [
+            page(5, 2),
+            region(1, true),
+            cut_clut,
+            bitmap(&[0x30, 0x10, 0x40, 0xf0], &[], false),
+        ]
+        .concat(),
+    );
+    let pic = sub.draw(0, (0, 0)).unwrap();
+    assert_eq!(pic.images.len(), 1);
+    assert_eq!(&pixels(&pic.images[0])[..4], &[0, 0, 0, 255]);
+}

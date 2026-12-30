@@ -229,3 +229,25 @@ fn damaged_segments() {
     let mut s = subtitles(&[good[..good.len() - 1].to_vec()]);
     assert_eq!(s.draw(0, (1, 1)).err(), Some(Error::Damaged));
 }
+
+#[test]
+fn trailing_bytes_after_end_and_empty_crop() {
+    // Trailing padding byte after a complete END segment keeps the picture.
+    let mut with_trailing = set(&[
+        composition(START, 0, &[place(0, 0, 10, 20, &[])]),
+        colours(),
+        object(0, 2, 2, TWO_BY_TWO),
+    ]);
+    with_trailing.push(0x00);
+    let mut s = subtitles(&[with_trailing]);
+    assert_eq!(places(&draw(&mut s, 0)), [[10, 20, 2, 2]]);
+
+    // A crop with width=0 or height=0 is treated as no crop (whole object).
+    let empty_crop = set(&[
+        composition(START, 0, &[place(0, 0x80, 10, 20, &[0, 0, 0, 0])]),
+        colours(),
+        object(0, 2, 2, TWO_BY_TWO),
+    ]);
+    let mut s = subtitles(&[empty_crop]);
+    assert_eq!(places(&draw(&mut s, 0)), [[10, 20, 2, 2]]);
+}

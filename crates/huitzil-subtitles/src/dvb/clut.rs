@@ -47,12 +47,16 @@ impl Clut {
 
     pub fn update(&mut self, mut data: &[u8]) -> Option<()> {
         while !data.is_empty() {
-            let [i, flags] = super::take::<2>(&mut data)?;
-            let [y, cr, cb, t] = if flags & 1 != 0 {
-                super::take::<4>(&mut data)?
+            let Some([i, flags]) = super::take::<2>(&mut data) else {
+                break;
+            };
+            let Some([y, cr, cb, t]) = (if flags & 1 != 0 {
+                super::take::<4>(&mut data)
             } else {
-                let [a, b] = super::take::<2>(&mut data)?;
-                [a & 0xfc, a << 6 | (b >> 2 & 0x30), b << 2 & 0xf0, b << 6]
+                super::take::<2>(&mut data)
+                    .map(|[a, b]| [a & 0xfc, a << 6 | (b >> 2 & 0x30), b << 2 & 0xf0, b << 6])
+            }) else {
+                break;
             };
             // DVB-D04: full transparency is at 256, or signalled separately with Y=0.
             let alpha = if y == 0 {

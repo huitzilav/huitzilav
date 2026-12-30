@@ -258,3 +258,29 @@ fn damage() {
     let mut s = subtitles(SETTINGS, &[(0, 0, beyond)]);
     assert!(draw(&mut s, 0).images.is_empty());
 }
+
+#[test]
+fn forced_with_start_and_stop_at_zero() {
+    // Forced (0) followed by normal start (1) in the same block must stay forced.
+    let forced_and_start = [
+        &COLOURS[..],
+        &OPAQUE,
+        &area(0, 3, 0, 0),
+        &fields(2),
+        &[0, 1],
+    ]
+    .concat();
+    let mut s = subtitles(
+        SETTINGS,
+        &[(0, 0, unit(&LINE, &[], &[(0, forced_and_start)]))],
+    );
+    let p = draw(&mut s, 0);
+    assert_eq!(p.images.len(), 1);
+    assert!(p.images[0].forced);
+
+    // Stop command (2) at delay 0 ms is ignored so the subtitle stays visible.
+    let data = unit(&LINE, &[], &[(0, start(area(0, 3, 0, 0), 2)), (0, vec![2])]);
+    let mut s = subtitles(SETTINGS, &[(0, 0, data)]);
+    assert_eq!(draw(&mut s, 0).images.len(), 1);
+    assert_eq!(draw(&mut s, 1000).images.len(), 1);
+}
