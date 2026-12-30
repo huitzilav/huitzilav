@@ -292,7 +292,8 @@ pub(super) fn parse_movie<L: Layout>(
     }
 
     let mut tracks = Vec::with_capacity(raw_traks.len());
-    for rt in raw_traks {
+    for mut rt in raw_traks {
+        rt.sample_table.joined_bytes = joined_bytes(&rt.track.codec, limits);
         let edit_offset = compute_edit_offset(&rt.elst, movie_timescale, rt.track.time_base.den);
         tracks.push(MovieTrack {
             track: rt.track,
@@ -356,6 +357,15 @@ pub fn parse_mvhd_timescale(payload: &[u8]) -> Option<u32> {
         }
         _ => None,
     }
+}
+
+/// How large a packet of several PCM samples may get (`MP4-D53`).
+fn joined_bytes(config: &CodecConfig, limits: &Limits) -> u32 {
+    let (CodecId::Pcm { bits, .. }, Some(audio)) = (&config.codec, &config.audio) else {
+        return 0;
+    };
+    let frame = u64::from(audio.channels) * u64::from(bits / 8);
+    (1024 * frame).min(64 * 1024).min(limits.max_packet_size) as u32
 }
 
 struct RawTrak<L: Layout> {

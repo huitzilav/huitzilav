@@ -188,6 +188,9 @@ pub struct Table<L: Layout> {
     pub total_duration: u64,
     /// Minimum negative composition offset shift for `ctts` v1 (analogous to `MP4-D13`).
     pub cto_shift: i64,
+    /// How many bytes of neighbouring samples may form one packet (`MP4-D53`).
+    /// Zero keeps each sample apart.
+    pub joined_bytes: u32,
 }
 
 impl<L: Layout> Table<L> {
@@ -531,6 +534,36 @@ impl<L: Layout> CursorState<L> {
     pub(super) fn next_index(&self) -> u32 {
         self.sample_idx.saturating_add(1)
     }
+
+    /// How many samples form the next packet (`MP4-D53`): neighbours in one
+    /// chunk with the same size and duration and no offsets. The part of the
+    /// chunk map that is loaded ends between two chunks, so this never goes past it.
+    #[inline]
+    fn joined(&self, table: &Table<L>) -> u32 {
+        if table.joined_bytes == 0 {
+            return 1;
+        }
+        self.neighbours(table)
+    }
+
+    #[inline(never)]
+    fn neighbours(&self, table: &Table<L>) -> u32 {
+        let SampleSizes::Constant { size, .. } = table.sizes else {
+            return 1;
+        };
+        if table.ctts.is_some() || table.stss.is_some() || !self.constant_size(table) {
+            return 1;
+        }
+        (table.joined_bytes / size.max(1))
+            .min(
+                self.chunk
+                    .samples_per_chunk
+                    .saturating_sub(self.sample_in_chunk),
+            )
+            .min(self.timing.count.saturating_sub(self.stts_in_run))
+            .min(table.sample_count.saturating_sub(self.sample_idx))
+            .max(1)
+    }
     pub(super) fn attach(&mut self, pages: Option<super::paged_index::Pages>) {
         self.pages = pages.map(Box::new);
         if let Some(page) = self.pages.as_ref().and_then(|p| p.chunks.as_ref())
@@ -628,6 +661,7 @@ impl<L: Layout> CursorState<L> {
         Ok(())
     }
 
+    /// Position and size of the next sample alone.
     pub(super) fn extent(&self, table: &Table<L>) -> Option<(u64, u32)> {
         if self.exhausted || self.sample_idx >= table.sample_count {
             return None;
@@ -641,10 +675,11 @@ impl<L: Layout> CursorState<L> {
         Some((pos, size))
     }
 
-    /// Peeks the current sample without advancing the cursor.
+    /// Peeks the next packet without advancing the cursor.
     #[must_use]
     pub fn peek(&self, table: &Table<L>, edit_offset: i64) -> Option<StblSample> {
         let (pos, size) = self.extent(table)?;
+        let n = self.joined(table);
         let delta = self.timing.delta;
         let cto = self.cto.offset;
         let dts = (self.dts_raw as i64).saturating_add(edit_offset);
@@ -658,15 +693,15 @@ impl<L: Layout> CursorState<L> {
         Some(StblSample {
             sample_idx: self.sample_idx,
             pos,
-            size,
+            size: size * n,
             dts,
             pts,
-            duration: i64::from(delta),
+            duration: i64::from(delta) * i64::from(n),
             keyframe,
         })
     }
 
-    /// Advances the cursor by one sample.
+    /// Advances the cursor by one packet.
     pub fn advance(&mut self, table: &Table<L>) {
         if self.exhausted {
             return;
@@ -675,9 +710,10 @@ impl<L: Layout> CursorState<L> {
             self.exhausted = true;
             return;
         };
+        let n = self.joined(table);
         let delta = self.timing.delta;
-        self.dts_raw = self.dts_raw.saturating_add(u64::from(delta));
-        self.sample_idx += 1;
+        self.dts_raw = self.dts_raw.saturating_add(u64::from(delta) * u64::from(n));
+        self.sample_idx += n;
 
         if self.sample_idx >= table.sample_count {
             self.exhausted = true;
@@ -685,7 +721,7 @@ impl<L: Layout> CursorState<L> {
         }
 
         // Advance stts cursor.
-        self.stts_in_run += 1;
+        self.stts_in_run += n;
         while self.stts_in_run >= self.timing.count {
             self.stts_in_run = 0;
             let Some(next) = table.stts.next(&mut self.stts_pos, 0) else {
@@ -695,7 +731,7 @@ impl<L: Layout> CursorState<L> {
             self.timing = next;
         }
 
-        // Advance ctts cursor.
+        // Advance ctts cursor. Samples with offsets are never joined.
         if let Some(ctts) = &table.ctts {
             self.ctts_in_run += 1;
             while self.ctts_in_run >= self.cto.count {
@@ -718,9 +754,11 @@ impl<L: Layout> CursorState<L> {
 
         // Advance chunk / stsc cursor.
         let spc = self.chunk.samples_per_chunk;
-        self.sample_in_chunk += 1;
+        self.sample_in_chunk += n;
         if self.sample_in_chunk < spc {
-            self.offset_in_chunk = self.offset_in_chunk.saturating_add(u64::from(size));
+            self.offset_in_chunk = self
+                .offset_in_chunk
+                .saturating_add(u64::from(size) * u64::from(n));
         } else {
             self.sample_in_chunk = 0;
             self.offset_in_chunk = 0;

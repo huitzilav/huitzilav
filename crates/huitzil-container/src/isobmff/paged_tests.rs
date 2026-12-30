@@ -1359,4 +1359,5 @@ fn sequential_at_two_mib() {
 }
 mod distant;
 mod early_landing;
+mod pcm;
 mod resident;

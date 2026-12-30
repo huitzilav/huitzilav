@@ -658,6 +658,23 @@ struct PlannedSample {
     keyframe: bool,
 }
 
+impl PlannedSample {
+    /// Takes in the sample after this one if the two may form a packet of at
+    /// most `most` bytes (`MP4-D53`).
+    fn join(&mut self, next: Self, most: usize) -> bool {
+        let fits = self.size.saturating_add(next.size) <= most
+            && Some(next.pos) == self.pos.checked_add(self.size as u64)
+            && next.keyframe == self.keyframe
+            && Some(next.dts) == self.dts.checked_add(self.duration)
+            && Some(next.pts) == self.pts.checked_add(self.duration);
+        if fits {
+            self.size += next.size;
+            self.duration = self.duration.saturating_add(next.duration);
+        }
+        fits
+    }
+}
+
 /// Bounded look-behind buffer used only on non-seekable sources when a track's
 /// samples are stored out of file order (rule `MP4-D14`).
 #[derive(Default)]
@@ -2581,7 +2598,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             // Rule MP4-D07: if tfdt is absent, continue from the track's running decode time.
             let mut dts_raw = traf.base_media_decode_time.unwrap_or(ts.next_decode_time);
             let mut running_offset = base_offset;
-            let mut queue = VecDeque::new();
+            let mut queue: VecDeque<PlannedSample> = VecDeque::new();
 
             for trun in &traf.truns {
                 if let Some(data_offset) = trun.data_offset {
@@ -2656,7 +2673,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                         .saturating_add(s.composition_time_offset)
                         .saturating_add(cto_shift);
 
-                    queue.push_back(PlannedSample {
+                    let sample = PlannedSample {
                         track_id,
                         pos: running_offset,
                         size: size as usize,
@@ -2664,7 +2681,11 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                         pts,
                         duration: i64::from(dur),
                         keyframe,
-                    });
+                    };
+                    let most = ts.sample_table.joined_bytes as usize;
+                    if !queue.back_mut().is_some_and(|last| last.join(sample, most)) {
+                        queue.push_back(sample);
+                    }
 
                     running_offset = running_offset.saturating_add(u64::from(size));
                     dts_raw = dts_raw.saturating_add(u64::from(dur));
