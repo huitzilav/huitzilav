@@ -204,7 +204,7 @@ impl<S: ByteSource, A: Allocator> WavDemuxer<S, A> {
         if remain == 0 {
             return Ok(None);
         }
-        let (n, samples, d) = if let Some(p) = self.packing {
+        let (n, samples, b) = if let Some(p) = self.packing {
             self.r.fill(16)?;
             let h = p.decode(&self.r.bytes()[..self.r.bytes().len().min(16)]);
             let Some(f) = frame(&h, self.t.codec.codec != CodecId::Dts) else {
@@ -220,7 +220,8 @@ impl<S: ByteSource, A: Allocator> WavDemuxer<S, A> {
             }
             let mut d = p.decode(&self.r.bytes()[..n]);
             d.truncate(f.total_len);
-            (n, f.samples as i64, d)
+            let b = packet(&mut self.a, &d, self.r.pos, self.next, f.samples as i64)?;
+            (n, f.samples as i64, b)
         } else {
             let a = self.align;
             check("block", a as u64, self.r.limits.max_packet_size)?;
@@ -235,9 +236,16 @@ impl<S: ByteSource, A: Allocator> WavDemuxer<S, A> {
                 self.truncated();
                 return Ok(None);
             }
-            (n, (n / a) as i64, self.r.bytes()[..n].to_vec())
+            let samples = (n / a) as i64;
+            let b = packet(
+                &mut self.a,
+                &self.r.bytes()[..n],
+                self.r.pos,
+                self.next,
+                samples,
+            )?;
+            (n, samples, b)
         };
-        let b = packet(&mut self.a, &d, self.r.pos, self.next, samples)?;
         self.next = self.next.saturating_add(samples);
         self.r.advance(n);
         Ok(Some(b))
