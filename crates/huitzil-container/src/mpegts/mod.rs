@@ -61,7 +61,11 @@ const INITIAL_SYNC_RUN: usize = 5;
 /// Consecutive `0x47` sync bytes required for mid-stream resync (open choice §9).
 const RESYNC_RUN: usize = 3;
 /// Open probe media-time span (2 seconds at 90 kHz, open choice §9).
+/// Maximum PTS span (in 90 kHz ticks) scanned during `open()` before stopping (2 s).
 const OPEN_PROBE_SPAN_90K: i64 = 180_000;
+/// Release wait for a PAT program whose PMT never arrives once an A/V program has been running
+/// for 2.5 s (five missed 0.5 s ETSI TR 101 290 PMT intervals).
+const MISSING_PMT_RELEASE_90K: i64 = 225_000;
 /// Bytes read without a seek before emitting `Sequential` on a seekable source (2 MiB, Decision 9).
 const SEQUENTIAL_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;
 /// Initial backstep size when searching for a keyframe before the bisection offset (512 KiB).
@@ -874,7 +878,10 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
                 && let Some(ts) = last.pts.or(last.dts)
             {
                 let f = *first_ts.get_or_insert(ts);
-                if self.all_programs_have_pmt() && self.open_probe_satisfied(ts - f) {
+                let span = ts - f;
+                let pmts_ready = self.all_programs_have_pmt()
+                    || (span >= MISSING_PMT_RELEASE_90K && self.has_av_track());
+                if pmts_ready && self.open_probe_satisfied(span) {
                     break;
                 }
             }
@@ -890,6 +897,12 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
                 .all(|p| self.pmt_versions.contains_key(&p.program_number))
     }
 
+    fn has_av_track(&self) -> bool {
+        self.tracks
+            .iter()
+            .any(|t| matches!(t.kind, TrackKind::Video | TrackKind::Audio))
+    }
+
     fn open_probe_satisfied(&self, span_90k: i64) -> bool {
         if self.tracks.is_empty() {
             return false;
@@ -903,6 +916,11 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             let Some(st) = self.track_states.get(&t.id) else {
                 continue;
             };
+            if st.track.kind == TrackKind::Other
+                || (matches!(st.track.codec.codec, CodecId::Unknown(_)) && !st.needs_sniff)
+            {
+                continue;
+            }
             if st.needs_sniff {
                 return false;
             }
@@ -2276,3 +2294,127 @@ mod kani_proofs {
 
 #[cfg(test)]
 mod copy_tests;
+
+#[cfg(test)]
+mod open_hardening_tests {
+    use super::*;
+    use huitzil_core::HeapAllocator;
+
+    struct CountingSource<'a> {
+        data: &'a [u8],
+        max_read: usize,
+    }
+    impl ByteSource for CountingSource<'_> {
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+            let start = (offset as usize).min(self.data.len());
+            let n = buf.len().min(self.data.len() - start);
+            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            self.max_read = self.max_read.max(start + n);
+            Ok(n)
+        }
+        fn size(&self) -> Option<u64> {
+            Some(self.data.len() as u64)
+        }
+        fn seekable(&self) -> bool {
+            false
+        }
+    }
+
+    fn crc32_mpeg(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b) << 24;
+            for _ in 0..8 {
+                crc = if crc & 0x8000_0000 != 0 {
+                    (crc << 1) ^ 0x04C1_1DB7
+                } else {
+                    crc << 1
+                };
+            }
+        }
+        crc
+    }
+
+    fn psi_packet(pid: u16, cc: &mut u8, table_id: u8, ext_id: u16, body: &[u8]) -> [u8; 188] {
+        let section_len = 5 + body.len() + 4;
+        let mut sec = Vec::with_capacity(3 + section_len);
+        sec.push(table_id);
+        sec.push(0xB0 | ((section_len >> 8) as u8 & 0x0F));
+        sec.push((section_len & 0xFF) as u8);
+        sec.extend_from_slice(&ext_id.to_be_bytes());
+        sec.push(0xC1); // version 0, current_next = 1
+        sec.push(0); // section_number
+        sec.push(0); // last_section_number
+        sec.extend_from_slice(body);
+        sec.extend_from_slice(&crc32_mpeg(&sec).to_be_bytes());
+
+        let mut pkt = [0xFFu8; 188];
+        pkt[0] = 0x47;
+        pkt[1] = 0x40 | ((pid >> 8) as u8 & 0x1F);
+        pkt[2] = (pid & 0xFF) as u8;
+        pkt[3] = 0x10 | (*cc & 0x0F);
+        *cc = (*cc + 1) & 0x0F;
+        pkt[4] = 0; // pointer_field
+        pkt[5..5 + sec.len()].copy_from_slice(&sec);
+        pkt
+    }
+
+    fn pes_aac_packet(pid: u16, cc: &mut u8, pts_90k: u64) -> [u8; 188] {
+        // Minimal 7-byte ADTS AAC frame (48 kHz, stereo, 7 bytes).
+        let adts: [u8; 7] = [0xFF, 0xF1, 0x50, 0x80, 0x00, 0xE0, 0xFC];
+        let mut pes = vec![0x00, 0x00, 0x01, 0xC0, 0x00, 0x00, 0x80, 0x80, 0x05];
+        pes.push(0x21 | (((pts_90k >> 30) as u8 & 0x07) << 1));
+        pes.push(((pts_90k >> 22) & 0xFF) as u8);
+        pes.push(0x01 | (((pts_90k >> 15) as u8 & 0x7F) << 1));
+        pes.push(((pts_90k >> 7) & 0xFF) as u8);
+        pes.push(0x01 | (((pts_90k & 0x7F) as u8) << 1));
+        pes.extend_from_slice(&adts);
+
+        let mut pkt = [0xFFu8; 188];
+        pkt[0] = 0x47;
+        pkt[1] = 0x40 | ((pid >> 8) as u8 & 0x1F);
+        pkt[2] = (pid & 0xFF) as u8;
+        let payload_len = pes.len();
+        let af_len = 184 - 1 - payload_len;
+        pkt[3] = 0x30 | (*cc & 0x0F);
+        *cc = (*cc + 1) & 0x0F;
+        pkt[4] = af_len as u8;
+        pkt[5] = 0;
+        pkt[5 + af_len..5 + af_len + payload_len].copy_from_slice(&pes);
+        pkt
+    }
+
+    #[test]
+    fn missing_pmt_program_releases_after_2_5s() {
+        let mut ts = Vec::new();
+        let mut cc_pat = 0;
+        let mut cc_pmt = 0;
+        let mut cc_aud = 0;
+        // PAT lists program 1 (PMT PID 0x100) AND program 2 (PMT PID 0x200, never sent).
+        let pat_body = [0x00, 0x01, 0xE1, 0x00, 0x00, 0x02, 0xE2, 0x00];
+        let pmt_body = [
+            0xE1, 0x01, 0xF0, 0x00, // PCR PID 0x101, program_info_length 0
+            0x0F, 0xE1, 0x01, 0xF0, 0x00, // ADTS AAC on PID 0x101
+        ];
+        ts.extend_from_slice(&psi_packet(0, &mut cc_pat, 0x00, 1, &pat_body));
+        ts.extend_from_slice(&psi_packet(0x100, &mut cc_pmt, 0x02, 1, &pmt_body));
+        // 10 seconds of AAC packets (every 0.5 s = 45_000 ticks), padded to > 256 KiB total.
+        for i in 0..20u64 {
+            ts.extend_from_slice(&pes_aac_packet(0x101, &mut cc_aud, i * 45_000));
+        }
+        // Append trailing padding packets so we can prove open() stopped early (~2.5 s) rather
+        // than reading the whole stream.
+        for _ in 0..2000 {
+            ts.extend_from_slice(&pes_aac_packet(0x101, &mut cc_aud, 20 * 45_000));
+        }
+
+        let src = CountingSource {
+            data: &ts,
+            max_read: 0,
+        };
+        let demuxer = TsDemuxer::open(src, HeapAllocator, Limits::default()).unwrap();
+        assert_eq!(demuxer.tracks().len(), 1);
+        assert_eq!(demuxer.tracks()[0].codec.codec, CodecId::Aac);
+        assert!(demuxer.reader.pos() < ts.len() as u64 / 2);
+    }
+}
