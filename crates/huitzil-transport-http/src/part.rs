@@ -2,6 +2,8 @@
 //! HTTP-D104. A related request shares the origin login and pool, but has
 //! its own lifetime, including while it waits for the first response.
 use super::*;
+#[cfg(feature = "http2")]
+pub(crate) mod mux;
 use std::sync::atomic::{AtomicBool, Ordering};
 use ureq::http::Uri;
 
@@ -112,8 +114,13 @@ impl HttpPart {
         }
     }
 
-    /// Open over the client's HTTP/1.1 pool.
+    /// Open over a shared multiplexed HTTP/2 or HTTP/3 session when possible,
+    /// falling back to the client's HTTP/1.1 pool.
     pub fn open(self) -> Result<HttpSource, IoError> {
+        #[cfg(feature = "http2")]
+        if let Some(source) = mux::try_open(&self)? {
+            return Ok(source);
+        }
         let agent = match self.cfg.proxy.as_deref() {
             Some(url) => build_agent(&self.client.config, Some(url))?,
             None => self.client.agent,

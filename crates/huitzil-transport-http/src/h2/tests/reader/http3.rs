@@ -316,3 +316,84 @@ fn a_nonsense_handshake_time_is_harmless() {
     let r = both.tcp.open();
     check(&r, 0, 300_000);
 }
+
+fn read_all(source: &mut dyn huitzil_core::ByteSource, expected: &[u8]) {
+    let mut got = Vec::with_capacity(expected.len());
+    let mut buf = [0u8; 4096];
+    let mut off = 0u64;
+    loop {
+        let n = source.read_at(off, &mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+        off += n as u64;
+    }
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn parts_reuse_http2_connection_concurrently() {
+    use huitzil_core::ByteSource;
+    let tcp = super::Server::new(Mode::Normal);
+    let url = format!("https://{}/file", tcp.addr);
+    let mut cfg = HttpConfig::new(url.clone());
+    (cfg.own_connections, cfg.http2, cfg.http3) = (true, true, false);
+    let reader = SharedReader::new(&tcp.client, cfg);
+
+    let p1 = reader
+        .part(&url, crate::Mode::Progressive, false, crate::Interrupter::new())
+        .unwrap();
+    let p2 = reader
+        .part(&url, crate::Mode::Progressive, false, crate::Interrupter::new())
+        .unwrap();
+    let mut s1 = p1.open().unwrap();
+    let mut s2 = p2.open().unwrap();
+    assert_eq!(s1.size(), Some(16 << 10));
+    assert_eq!(s2.size(), Some(16 << 10));
+    let expected = bytes(0, 16 << 10);
+    read_all(&mut s1, &expected);
+    read_all(&mut s2, &expected);
+    assert_eq!(tcp.log.accepted.load(Relaxed), 1, "expected one shared HTTP/2 connection");
+    assert_eq!(tcp.log.requests.load(Relaxed), 2);
+}
+
+#[test]
+fn parts_use_http2_and_upgrade_to_http3() {
+    use huitzil_core::ByteSource;
+    let both = Both::new(Mode::Normal, Quic::Normal);
+    let url = format!("https://{}/file", both.tcp.addr);
+    let mut cfg = HttpConfig::new(url.clone());
+    (cfg.own_connections, cfg.http2, cfg.http3) = (true, true, true);
+    let reader = SharedReader::new(&both.tcp.client, cfg);
+    let expected = bytes(0, 16 << 10);
+
+    // First part opens over HTTP/2 and learns Alt-Svc for HTTP/3.
+    let p1 = reader
+        .part(&url, crate::Mode::Progressive, false, crate::Interrupter::new())
+        .unwrap();
+    let mut s1 = p1.open().unwrap();
+    assert_eq!(s1.size(), Some(16 << 10));
+    read_all(&mut s1, &expected);
+    drop(s1);
+
+    // Wait for background HTTP/3 probe to confirm the server.
+    wait("part http3 probe", || confirmed(&both.tcp));
+
+    // Next two parts upgrade to HTTP/3 and multiplex concurrently over one QUIC session.
+    let p2 = reader
+        .part(&url, crate::Mode::Progressive, false, crate::Interrupter::new())
+        .unwrap();
+    let p3 = reader
+        .part(&url, crate::Mode::Progressive, false, crate::Interrupter::new())
+        .unwrap();
+    let mon2 = p2.monitor();
+    let mon3 = p3.monitor();
+    let mut s2 = p2.open().unwrap();
+    let mut s3 = p3.open().unwrap();
+    read_all(&mut s2, &expected);
+    read_all(&mut s3, &expected);
+    assert_eq!(mon2.stats().http3_bytes, 16 << 10);
+    assert_eq!(mon3.stats().http3_bytes, 16 << 10);
+    assert_eq!(both.tcp.log.requests.load(Relaxed), 1, "subsequent parts stayed off TCP");
+}

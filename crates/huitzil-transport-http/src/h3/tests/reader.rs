@@ -137,7 +137,20 @@ async fn answer(
     peer: Rc<Peer>,
     seen: Arc<Seen>,
 ) {
-    let (a, b) = range(request.headers()["range"].to_str().unwrap());
+    let Some(range_hdr) = request.headers().get("range") else {
+        let len = 16 << 10;
+        seen.requests.lock().unwrap().push((peer.id, 0, len));
+        let head = Response::builder()
+            .status(200)
+            .header("content-length", len.to_string())
+            .body(())
+            .unwrap();
+        let _ = reply.send_response(head).await;
+        let _ = reply.send_data(bytes(0, len).into()).await;
+        let _ = reply.finish().await;
+        return;
+    };
+    let (a, b) = range(range_hdr.to_str().unwrap());
     let first = {
         let mut requests = seen.requests.lock().unwrap();
         requests.push((peer.id, a, b));

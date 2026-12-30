@@ -366,7 +366,20 @@ fn serve(id: usize, wire: wire::Wire, log: Arc<Log>, accepted: Instant) {
         };
         let n = log.requests.fetch_add(1, Relaxed);
         count += 1;
-        let (a, b) = range(req.headers()["range"].to_str().unwrap());
+        let Some(range_hdr) = req.headers().get("range") else {
+            let len = 16 << 10;
+            let head = http::Response::builder()
+                .status(200)
+                .header("content-length", len.to_string())
+                .header("alt-svc", log.announced())
+                .body(())
+                .unwrap();
+            if let Ok(mut stream) = response.send_response(head, false) {
+                let _ = stream.send_data(bytes(0, len).into(), true);
+            }
+            continue;
+        };
+        let (a, b) = range(range_hdr.to_str().unwrap());
         if a == 0 {
             log.starts.lock().unwrap().push(id);
         }

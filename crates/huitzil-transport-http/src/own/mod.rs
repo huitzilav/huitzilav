@@ -16,6 +16,10 @@ mod multiplex;
 #[cfg(feature = "http2")]
 mod streams;
 #[cfg(feature = "http2")]
+pub(crate) use connection::h2_config;
+#[cfg(feature = "http2")]
+pub(crate) use streams::Session;
+#[cfg(feature = "http2")]
 pub(crate) type Sessions = crate::idle::Store<Origin, streams::Link>;
 mod pauses;
 mod plan;
@@ -157,7 +161,7 @@ impl State {
 mod answer;
 mod connection;
 pub(crate) use connection::direct;
-#[cfg(all(feature = "http3", feature = "fuzzing"))]
+#[cfg(feature = "http3")]
 pub(crate) use connection::quic_config;
 mod extra;
 mod receive;

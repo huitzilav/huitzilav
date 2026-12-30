@@ -274,6 +274,8 @@ pub struct HttpClient {
     idle: Arc<own::Idle>,
     #[cfg(feature = "http2")]
     sessions: Arc<own::Sessions>,
+    #[cfg(feature = "http2")]
+    mux: Arc<part::mux::MuxPool>,
     #[cfg(feature = "http3")]
     alternatives: Arc<alternatives::Alternatives>,
     config: Arc<HttpClientConfig>,
@@ -331,7 +333,10 @@ impl HttpClient {
     pub fn network_changed(&self) {
         self.idle.clear();
         #[cfg(feature = "http2")]
-        self.sessions.clear();
+        {
+            self.sessions.clear();
+            self.mux.clear();
+        }
         #[cfg(feature = "http3")]
         self.alternatives.network_changed();
     }
@@ -348,6 +353,8 @@ impl HttpClient {
             idle: Arc::new(idle::Store::new(cfg)),
             #[cfg(feature = "http2")]
             sessions: Arc::new(idle::Store::new(cfg)),
+            #[cfg(feature = "http2")]
+            mux: Default::default(),
             #[cfg(feature = "http3")]
             alternatives: Default::default(),
         })
@@ -727,6 +734,8 @@ enum Backend {
     Progressive {
         stream: StreamReader,
     },
+    #[cfg(feature = "http2")]
+    Multiplexed(part::mux::MuxReader),
 }
 
 /// Reference HTTP [`ByteSource`].
@@ -1169,6 +1178,8 @@ impl ByteSource for HttpSource {
         }
         match &mut self.backend {
             Backend::Progressive { stream } => stream.read_at(offset, buf),
+            #[cfg(feature = "http2")]
+            Backend::Multiplexed(mux) => mux.read_at(offset, buf),
             Backend::Ranged {
                 cache,
                 sequential,
@@ -1283,6 +1294,8 @@ impl ByteSource for HttpSource {
         match &self.backend {
             Backend::Ranged { validator, .. } => validator.total_size.get().copied(),
             Backend::Progressive { .. } => self.size,
+            #[cfg(feature = "http2")]
+            Backend::Multiplexed(_) => self.size,
         }
     }
 
@@ -1362,6 +1375,8 @@ impl Drop for HttpSource {
                     stream.notify_all();
                 }
             }
+            #[cfg(feature = "http2")]
+            Backend::Multiplexed(_) => {}
         }
     }
 }

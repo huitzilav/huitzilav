@@ -298,6 +298,12 @@ fn session(t: &Target, client: &crate::Network, _offer: bool) -> Option<rustls::
     rustls::ClientConnection::new(config.clone()?, t.host.clone().try_into().ok()?).ok()
 }
 
+#[cfg(feature = "http2")]
+pub(crate) fn h2_config(client: &crate::Network) -> Option<Arc<rustls::ClientConfig>> {
+    let new = || tls_config(client, &[b"h2", b"http/1.1"], rustls::DEFAULT_VERSIONS);
+    client.h2_tls.get_or_init(new).clone()
+}
+
 /// QUIC only has TLS 1.3. A film's login never goes out before the handshake is complete.
 #[cfg(feature = "http3")]
 pub(crate) fn quic_config(client: &crate::Network) -> Option<Arc<rustls::ClientConfig>> {
