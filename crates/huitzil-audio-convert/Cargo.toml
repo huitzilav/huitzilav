@@ -1,0 +1,11 @@
+[package]
+name = "huitzil-audio-convert"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+huitzil-audio = { path = "../huitzil-audio", default-features = false }
+rubato = "5.1"

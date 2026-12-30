@@ -4,6 +4,7 @@ members = [
     "crates/huitzil-core",
     "crates/huitzil-audio",
     "crates/huitzil-audio-adapters",
+    "crates/huitzil-audio-convert",
     "crates/huitzil-capi",
     "crates/huitzil-packet-source",
     "crates/huitzil-container",

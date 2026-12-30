@@ -93,6 +93,7 @@ the sound of a film, [subtitles.c](crates/huitzil-capi/examples/subtitles.c) dra
 | `crates/huitzil-container` | All file formats and subtitles |
 | `crates/huitzil-audio` | Sound decoders |
 | `crates/huitzil-audio-adapters` | Connects sound decoders from other libraries |
+| `crates/huitzil-audio-convert` | Changes sample form, speakers and rate of decoded sound |
 | `crates/huitzil-subtitles` | Draws subtitles and CEA-608 closed captions |
 | `crates/huitzil-hls` | HLS playlists and segments |
 | `crates/huitzil-transport-http` | The network readers |
