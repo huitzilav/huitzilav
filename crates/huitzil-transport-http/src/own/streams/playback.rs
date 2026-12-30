@@ -309,7 +309,7 @@ impl Driver {
                 }
                 return self.recover(p, f, problem);
             }
-            if f.pos < f.a.end {
+            if f.pos < f.a.end && !f.a.extra && !f.a.spare {
                 // Only answers that bring next to nothing can go on for ever.
                 let tiny = f.pos - f.a.start < CELL;
                 if tiny && f.continuations >= crate::http::CONTINUATIONS_PER_BLOCK {
