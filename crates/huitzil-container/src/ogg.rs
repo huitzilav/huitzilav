@@ -12,20 +12,35 @@ struct Page {
     g: i64,
     data: Vec<u8>,
 }
-fn valid(d: &[u8]) -> bool {
-    let mut c = 0u32;
-    for (i, &b) in d.iter().enumerate() {
-        if !(22..26).contains(&i) {
-            c ^= u32::from(b) << 24
-        }
-        for _ in 0..8 {
+const CRC32: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = (i as u32) << 24;
+        let mut bit = 0;
+        while bit < 8 {
             c = if c >> 31 != 0 {
                 (c << 1) ^ 0x04c11db7
             } else {
                 c << 1
-            }
+            };
+            bit += 1;
         }
+        table[i] = c;
+        i += 1;
     }
+    table
+};
+fn crc32(mut c: u32, d: &[u8]) -> u32 {
+    for &b in d {
+        c = (c << 8) ^ CRC32[((c >> 24) as u8 ^ b) as usize];
+    }
+    c
+}
+fn valid(d: &[u8]) -> bool {
+    let c = crc32(0, &d[..22]);
+    let c = crc32(c, &[0; 4]);
+    let c = crc32(c, &d[26..]);
     c.to_le_bytes() == d[22..26]
 }
 fn page<S: ByteSource>(r: &mut Reader<S>, budget: u64) -> Result<Option<Page>, Error> {
