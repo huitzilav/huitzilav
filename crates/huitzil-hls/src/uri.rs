@@ -119,9 +119,80 @@ fn pop_last_segment(output: &mut String) {
     }
 }
 
-/// Resolve `reference` against `base` according to RFC 3986 §5.2 (`HLS-D04`).
-pub fn resolve_uri(base: &str, reference: &str) -> String {
-    let b = parse_uri(base);
+fn has_dot_segment(path: &str) -> bool {
+    path == "."
+        || path == ".."
+        || path.starts_with("./")
+        || path.starts_with("../")
+        || path.ends_with("/.")
+        || path.ends_with("/..")
+        || path.contains("/./")
+        || path.contains("/../")
+}
+
+/// Pre-parsed base URI for resolving many references against the same playlist URI.
+pub(crate) struct BaseUri<'a> {
+    parsed: ParsedUri<'a>,
+    /// Pre-built `scheme://authority/dir/` prefix when `base` has no dot segments,
+    /// enabling single-allocation resolution for simple relative references.
+    fast_prefix: Option<String>,
+}
+
+impl<'a> BaseUri<'a> {
+    pub fn new(base: &'a str) -> Self {
+        let parsed = parse_uri(base);
+        let dir_path = if parsed.authority.is_some() && parsed.path.is_empty() {
+            "/"
+        } else if let Some(last_slash) = parsed.path.rfind('/') {
+            &parsed.path[..=last_slash]
+        } else {
+            ""
+        };
+        let fast_prefix = if !has_dot_segment(dir_path) {
+            let cap = parsed.scheme.map_or(0, |s| s.len() + 1)
+                + parsed.authority.map_or(0, |a| a.len() + 2)
+                + dir_path.len();
+            let mut prefix = String::with_capacity(cap);
+            if let Some(s) = parsed.scheme {
+                prefix.push_str(s);
+                prefix.push(':');
+            }
+            if let Some(a) = parsed.authority {
+                prefix.push_str("//");
+                prefix.push_str(a);
+            }
+            prefix.push_str(dir_path);
+            Some(prefix)
+        } else {
+            None
+        };
+        Self {
+            parsed,
+            fast_prefix,
+        }
+    }
+
+    pub fn resolve(&self, reference: &str) -> String {
+        if let Some(prefix) = &self.fast_prefix
+            && !reference.is_empty()
+            && !reference.starts_with('/')
+            && !reference.starts_with('.')
+            && !reference
+                .as_bytes()
+                .iter()
+                .any(|&b| matches!(b, b':' | b'?' | b'#'))
+            && !has_dot_segment(reference)
+        {
+            let mut out = String::with_capacity(prefix.len() + reference.len());
+            out.push_str(prefix);
+            out.push_str(reference);
+            return out;
+        }
+        resolve_parsed(self.parsed, reference)
+    }
+}
+
+fn resolve_parsed(b: ParsedUri<'_>, reference: &str) -> String {
     let r = parse_uri(reference);
 
     let (t_scheme, t_authority, t_path, t_query) = if r.scheme.is_some() {
@@ -140,7 +211,12 @@ pub fn resolve_uri(base: &str, reference: &str) -> String {
 
     let t_fragment = r.fragment;
 
-    let mut result = String::new();
+    let cap = t_scheme.map_or(0, |s| s.len() + 1)
+        + t_authority.map_or(0, |a| a.len() + 2)
+        + t_path.len()
+        + t_query.map_or(0, |q| q.len() + 1)
+        + t_fragment.map_or(0, |f| f.len() + 1);
+    let mut result = String::with_capacity(cap);
     if let Some(s) = t_scheme {
         result.push_str(s);
         result.push(':');
@@ -159,6 +235,11 @@ pub fn resolve_uri(base: &str, reference: &str) -> String {
         result.push_str(f);
     }
     result
+}
+
+/// Resolve `reference` against `base` according to RFC 3986 §5.2 (`HLS-D04`).
+pub fn resolve_uri(base: &str, reference: &str) -> String {
+    resolve_parsed(parse_uri(base), reference)
 }
 
 /// Extract a query parameter's value from `uri` for `EXT-X-DEFINE:QUERYPARAM` (`HLS-D03`).
@@ -184,6 +265,32 @@ mod tests {
     #[test]
     fn resolve_rfc3986_cases() {
         let base = "https://example.com/a/b/c/index.m3u8?token=abc";
+        let pre = BaseUri::new(base);
+        for reference in [
+            "seg0.ts",
+            "segments/seg_0001.m4s",
+            "./seg0.ts",
+            "../d/seg0.ts",
+            "../../e/seg0.ts",
+            "sub/./seg0.ts",
+            "sub/../seg0.ts",
+            "sub/.",
+            "sub/..",
+            "/abs/seg0.ts",
+            "//cdn.example.net/v/seg0.ts",
+            "http://other.host/seg0.ts?x=1",
+            "?new=1",
+            "seg0.ts?token=xyz",
+            "seg0.ts#frag",
+            "a:b/seg0.ts",
+            "",
+        ] {
+            assert_eq!(
+                pre.resolve(reference),
+                resolve_uri(base, reference),
+                "ref={reference}"
+            );
+        }
         assert_eq!(
             resolve_uri(base, "seg0.ts"),
             "https://example.com/a/b/c/seg0.ts"

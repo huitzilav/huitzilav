@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! HLS playlist parser (RFC 8216 and draft-pantos-hls-rfc8216bis-22).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use huitzil_core::{Diagnostic, Limits};
 
 use crate::error::Error;
-use crate::uri::{query_param, resolve_uri};
+use crate::uri::{BaseUri, query_param};
 
 /// Parsed HLS playlist: either a multivariant playlist or a media playlist.
 #[derive(Debug, Clone, PartialEq)]
@@ -297,6 +298,7 @@ pub fn parse_with_options(
     let mut pending_inf: Option<(f64, Option<String>)> = None;
     let mut pending_byte_range: Option<(u64, Option<u64>)> = None;
     let mut pending_discontinuity = false;
+    let base_uri = BaseUri::new(playlist_uri);
     let mut pending_pdt: Option<String> = None;
     let mut pending_gap = false;
     let mut last_byterange_uri: Option<String> = None;
@@ -452,7 +454,7 @@ pub fn parse_with_options(
                 let attrs =
                     parse_attr_list(attrs_str, &defines, &mut copies, &mut diagnostics, line_no)?;
                 if let Some(raw_uri) = attrs.get("URI") {
-                    let resolved = resolve_uri(playlist_uri, raw_uri);
+                    let resolved = base_uri.resolve(raw_uri);
                     let byte_range = match attrs.get("BYTERANGE") {
                         Some(br_s) => match parse_byterange(br_s) {
                             Some((len, Some(off))) => Some((off, len)),
@@ -484,7 +486,7 @@ pub fn parse_with_options(
                 is_media = true;
                 let attrs =
                     parse_attr_list(attrs_str, &defines, &mut copies, &mut diagnostics, line_no)?;
-                if let Some(key) = build_key_info(&attrs, playlist_uri) {
+                if let Some(key) = build_key_info(&attrs, &base_uri) {
                     if current_key.as_deref() != Some(&key) {
                         current_key = Some(Arc::new(key));
                     }
@@ -495,7 +497,7 @@ pub fn parse_with_options(
                 is_multivariant = true;
                 let attrs =
                     parse_attr_list(attrs_str, &defines, &mut copies, &mut diagnostics, line_no)?;
-                if let Some(key) = build_key_info(&attrs, playlist_uri) {
+                if let Some(key) = build_key_info(&attrs, &base_uri) {
                     session_keys.push(key);
                 } else {
                     push_diag(&mut diagnostics, "HLS-D02", line_no);
@@ -538,7 +540,7 @@ pub fn parse_with_options(
                     push_diag(&mut diagnostics, "HLS-D02", line_no);
                     continue;
                 };
-                let uri = attrs.get("URI").map(|u| resolve_uri(playlist_uri, u));
+                let uri = attrs.get("URI").map(|u| base_uri.resolve(u));
                 if let (Some(raw), Some(resolved)) = (attrs.get("URI"), uri.as_ref()) {
                     copies.take(resolved.len().saturating_sub(raw.len()))?;
                     if media_type == "SUBTITLES" {
@@ -576,7 +578,7 @@ pub fn parse_with_options(
             // URI line.
             let substituted =
                 substitute_defines(trimmed, &defines, &mut copies, &mut diagnostics, line_no)?;
-            let resolved = resolve_uri(playlist_uri, &substituted);
+            let resolved = base_uri.resolve(&substituted);
             copies.take(resolved.len().saturating_sub(substituted.len()))?;
 
             if let Some(inf) = pending_stream_inf.take() {
@@ -746,9 +748,9 @@ fn parse_resolution(s: &str) -> Option<(u32, u32)> {
     Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
 }
 
-fn build_key_info(attrs: &BTreeMap<String, String>, playlist_uri: &str) -> Option<KeyInfo> {
+fn build_key_info(attrs: &BTreeMap<String, String>, base_uri: &BaseUri<'_>) -> Option<KeyInfo> {
     let method = attrs.get("METHOD")?.clone();
-    let uri = attrs.get("URI").map(|u| resolve_uri(playlist_uri, u));
+    let uri = attrs.get("URI").map(|u| base_uri.resolve(u));
     Some(KeyInfo {
         method,
         uri,
@@ -815,15 +817,15 @@ impl CopyBudget {
 }
 
 /// Substitute `{$name}` variable references in `input` (`HLS-D03`).
-fn substitute_defines(
-    input: &str,
+fn substitute_defines<'a>(
+    input: &'a str,
     defines: &BTreeMap<String, String>,
     copies: &mut CopyBudget,
     diagnostics: &mut Vec<Diagnostic>,
     line_no: u64,
-) -> Result<String, Error> {
+) -> Result<Cow<'a, str>, Error> {
     if !input.contains("{$") {
-        return Ok(input.to_string());
+        return Ok(Cow::Borrowed(input));
     }
     let mut out = String::new();
     let mut rest = input;
@@ -850,7 +852,7 @@ fn substitute_defines(
         }
     }
     out.push_str(rest);
-    Ok(out)
+    Ok(Cow::Owned(out))
 }
 
 /// Parse an RFC 8216 §4.2 attribute list (`KEY=VALUE,KEY="QUOTED"`).
@@ -907,7 +909,7 @@ fn parse_attr_list(
                 push_diag(diagnostics, "HLS-D02", line_no);
             }
             let val = substitute_defines(raw_val, defines, copies, diagnostics, line_no)?;
-            map.insert(key.to_string(), val);
+            map.insert(key.to_string(), val.into_owned());
         } else {
             // Unquoted value up to next comma.
             let val_start = i;
