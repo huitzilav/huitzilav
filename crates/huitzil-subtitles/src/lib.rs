@@ -112,19 +112,22 @@ impl Image {
             left = row[..left].iter().position(ink).unwrap_or(left);
             right += row[right..].iter().rposition(ink).map_or(0, |i| i + 1);
         }
-        let pixels = if right - left == width && rows.len() == pixels.len() {
+        let out_width = right - left;
+        let out_height = bottom - top;
+        let pixels = if out_width == width && rows.len() == pixels.len() {
             pixels.into_flattened()
         } else {
-            rows.chunks_exact(width)
-                .flat_map(|row| row[left..right].as_flattened())
-                .copied()
-                .collect()
+            let mut out = Vec::with_capacity(out_width * out_height * 4);
+            for row in rows.chunks_exact(width) {
+                out.extend_from_slice(row[left..right].as_flattened());
+            }
+            out
         };
         Some(Self {
             x: x + left as i32,
             y: y + top as i32,
-            width: (right - left) as u32,
-            height: (bottom - top) as u32,
+            width: out_width as u32,
+            height: out_height as u32,
             pixels: Pixels::Rgba(Arc::new(pixels)),
             forced,
         })
