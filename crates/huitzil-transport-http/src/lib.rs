@@ -147,6 +147,33 @@ pub struct RetryPolicy {
     pub total_window_ms: u64,
     /// Bytes received across retries before resetting the retry window. Default: 64 KiB.
     pub progress_reset_bytes: u64,
+    /// Optional tighter window (ms) for 5xx origin errors (other than 503) and initial-open
+    /// transport failures before any bytes have been delivered. `None` uses `total_window_ms`.
+    pub origin_error_window_ms: Option<u64>,
+    /// Optional window (ms) for rate-limit / overload answers (HTTP 429, 503, 509).
+    /// `None` uses `total_window_ms`.
+    pub throttle_window_ms: Option<u64>,
+    /// Optional window (ms) for mid-stream transport link-loss errors after bytes have already
+    /// been delivered. `None` uses `total_window_ms`.
+    pub mid_stream_window_ms: Option<u64>,
+}
+
+impl RetryPolicy {
+    /// Preset for live streams: fast failover on dead origins (12 s), longer tolerance for
+    /// mid-stream network handovers (28 s), and patient backoff on 429/503 throttling (60 s).
+    #[must_use]
+    pub const fn live() -> Self {
+        Self {
+            max_attempts: 0,
+            backoff_base_ms: 250,
+            backoff_cap_ms: 4_000,
+            total_window_ms: 60_000,
+            progress_reset_bytes: 64 * 1024,
+            origin_error_window_ms: Some(12_000),
+            throttle_window_ms: Some(60_000),
+            mid_stream_window_ms: Some(28_000),
+        }
+    }
 }
 
 impl Default for RetryPolicy {
@@ -157,6 +184,9 @@ impl Default for RetryPolicy {
             backoff_cap_ms: 4_000,
             total_window_ms: 120_000,
             progress_reset_bytes: 64 * 1024,
+            origin_error_window_ms: None,
+            throttle_window_ms: None,
+            mid_stream_window_ms: None,
         }
     }
 }

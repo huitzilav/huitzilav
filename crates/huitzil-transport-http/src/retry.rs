@@ -12,6 +12,8 @@ pub(crate) struct RetryWindow {
     missing_since: Option<Instant>,
     failures: u32,
     bytes: u64,
+    /// Whether any payload bytes have been delivered in this stream's lifetime.
+    delivered_any: bool,
     /// By how much a try came before its time, see `hurried`.
     early: Option<Duration>,
 }
@@ -21,18 +23,33 @@ impl RetryWindow {
         if bytes > 0 {
             // The server does not refuse everything.
             self.early = None;
+            self.delivered_any = true;
         }
         if self.started.is_some() {
             self.bytes = self.bytes.saturating_add(bytes);
             if self.bytes >= policy.progress_reset_bytes {
-                *self = Self::default();
+                let delivered = self.delivered_any;
+                *self = Self {
+                    delivered_any: delivered,
+                    ..Self::default()
+                };
             }
         }
         // Completing the requested range drops the window altogether.
     }
 
     fn remaining(&self, policy: &RetryPolicy, now: Instant, status: Option<u16>) -> Duration {
-        let mut left = Duration::from_millis(policy.total_window_ms);
+        let mut cap_ms = policy.total_window_ms;
+        if let Some(ms) = match status {
+            Some(429 | 503 | 509) => policy.throttle_window_ms,
+            Some(500..=599) => policy.origin_error_window_ms,
+            None if self.delivered_any => policy.mid_stream_window_ms,
+            None => policy.origin_error_window_ms,
+            _ => None,
+        } {
+            cap_ms = cap_ms.min(ms);
+        }
+        let mut left = Duration::from_millis(cap_ms);
         if let Some(start) = self.started {
             left = left.saturating_sub(now.duration_since(start));
         }
@@ -156,6 +173,49 @@ mod tests {
         p.max_attempts = 1;
         assert!(w.again(&p, t));
         assert!(!w.again(&p, t));
+    }
+
+    #[test]
+    fn differentiated_live_retry_budgets() {
+        let t = Instant::now();
+        let p = RetryPolicy::live();
+
+        // Initial open transport error: capped at 12 s.
+        let mut w = RetryWindow::default();
+        assert!(w.delay(&p, t, None, None, 0).is_some());
+        assert!(
+            w.delay(&p, t + Duration::from_secs(11), None, None, 0)
+                .is_some()
+        );
+        assert!(
+            w.delay(&p, t + Duration::from_secs(12), None, None, 0)
+                .is_none()
+        );
+
+        // Mid-stream transport error after bytes delivered: allowed up to 28 s.
+        let mut w = RetryWindow::default();
+        w.progress(&p, 1024);
+        assert!(w.delay(&p, t, None, None, 0).is_some());
+        assert!(
+            w.delay(&p, t + Duration::from_secs(20), None, None, 0)
+                .is_some()
+        );
+        assert!(
+            w.delay(&p, t + Duration::from_secs(28), None, None, 0)
+                .is_none()
+        );
+
+        // 503 throttling: allowed up to 60 s; 502 origin error: capped at 12 s.
+        let mut w = RetryWindow::default();
+        assert!(w.delay(&p, t, Some(503), None, 0).is_some());
+        assert!(
+            w.delay(&p, t + Duration::from_secs(45), Some(503), None, 0)
+                .is_some()
+        );
+        assert!(
+            w.delay(&p, t + Duration::from_secs(12), Some(502), None, 0)
+                .is_none()
+        );
     }
 
     /// A server that refuses everything gets the later requests at the same times as without it.

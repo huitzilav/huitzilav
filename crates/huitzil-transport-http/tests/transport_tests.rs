@@ -806,6 +806,7 @@ fn fast_retry() -> RetryPolicy {
         backoff_cap_ms: 50,
         total_window_ms: 2_000,
         progress_reset_bytes: 512 * 1024,
+        ..Default::default()
     }
 }
 
@@ -2270,6 +2271,7 @@ fn outage_window_recovers_and_exhausts_cleanly() {
         backoff_cap_ms: 50,
         total_window_ms: 500,
         progress_reset_bytes: 512 * 1024,
+        ..Default::default()
     };
 
     let mut src = HttpSource::open(cfg, Mode::Auto).expect("open");
@@ -2572,6 +2574,7 @@ fn end_to_end_demuxers_survive_mid_read_faults() {
             backoff_cap_ms: 40,
             total_window_ms: 1_000,
             progress_reset_bytes: 512 * 1024,
+            ..Default::default()
         };
         let src = HttpSource::open(cfg, Mode::Auto).expect("open");
         FaultyFixture {
