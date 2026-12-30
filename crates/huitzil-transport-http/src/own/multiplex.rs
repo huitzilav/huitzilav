@@ -213,9 +213,13 @@ impl Planner {
         // One place, one connection: one long answer. Everything comes in order then, whatever the
         // server does with several. The connection's window limits what is under way.
         let long = !many && s.runs.iter().filter(|r| r.active).count() == 1;
+        // Nobody needs a refill soon. Pieces of it on every connection only cost both sides more.
+        let refill = many && s.topped_up();
         let piece = |s: &State, k| {
             let n = if long {
                 LONG.min(s.ahead.max(FIRST))
+            } else if refill {
+                PIECE
             } else if many {
                 s.speed.piece(k).clamp(CELL, PIECE)
             } else {
@@ -265,7 +269,10 @@ impl Planner {
             }
             let n = if slow {
                 s.first_length().min(s.ahead.max(FIRST))
-            } else if many || long {
+            } else if many {
+                // Keep the first picture on the warm connection so rested connections do not delay it.
+                piece(s, line).max(FIRST)
+            } else if long {
                 piece(s, line)
             } else {
                 // One round trip's worth.
@@ -326,6 +333,10 @@ impl Planner {
             && (s.runs.iter()).any(|r| r.active && r.held() >= 4 << 20 && r.held() >= s.ahead / 2);
         // The line could do more then, and what arrives doesn't tell how much.
         s.speed.idle |= self.resting || (!many && self.backlog[self.primary].limit().is_some());
+        if refill && flying > 0 {
+            s.speed.idle = true;
+            return None;
+        }
         let need = if many {
             // One that has more under way than it should does not keep the others from working.
             let due = |(k, l): (usize, &Load)| l.bytes.min(s.speed.room(k));
@@ -507,6 +518,51 @@ mod tests {
             s.demand = Some((1 << 30, 1));
             assert!(!s.relaxed());
         }
+    }
+
+    /// One request brings a refill, also where several connections load faster than one.
+    #[test]
+    fn one_request_tops_up_a_full_buffer() {
+        const HELD: u64 = 40 << 20;
+        for (missing, one) in [(5 * CELL, true), (8 << 20, false)] {
+            let (mut s, mut p, mut l, t) = playing(HELD);
+            for at in (HELD..HELD + LONG).step_by(CELL as usize) {
+                s.store(at, &[0; CELL as usize]);
+            }
+            s.advance();
+            s.speed.width = 8;
+            s.ahead = HELD + LONG + missing;
+            (l[0].streams, l[0].bytes, l[0].streaming) = (0, 0, false);
+            l.iter_mut().for_each(|l| l.limit = 16);
+            let t = t + Duration::from_millis(200);
+            let a = p.next(&mut s, &l, [0; LINKS], t).unwrap();
+            assert_eq!(a.start, HELD + LONG);
+            assert_eq!(a.end == s.ahead, one);
+            s.reserve(a.start, a.end);
+            (l[a.line].streams, l[a.line].bytes) = (1, a.end - a.start);
+            // The film goes on, and so there is something to ask for again.
+            s.cursor(4 * CELL);
+            let next = p.next(&mut s, &l, [0; LINKS], t + Duration::from_millis(200));
+            assert_eq!(next.is_none(), one);
+            // The line could do more, so this says nothing about its speed.
+            assert_eq!(s.speed.idle, one);
+        }
+    }
+
+    /// After a skip with several connections, the warm connection asks for at least `FIRST`
+    /// so the first picture does not wait on connections that have rested.
+    #[test]
+    fn a_skip_with_several_connections_asks_at_least_first() {
+        let place = 1 << 30;
+        let (mut s, mut p, mut l, t) = playing(40 << 20);
+        s.speed.width = 8;
+        s.cursor(place);
+        s.demand = Some((place, 1));
+        (l[0].streams, l[0].bytes, l[0].streaming) = (0, 0, false);
+        l.iter_mut().for_each(|l| l.limit = 16);
+        let a = p.next(&mut s, &l, [0; LINKS], t).unwrap();
+        assert_eq!(a.start, place);
+        assert!(a.end - a.start >= FIRST, "got {} bytes", a.end - a.start);
     }
 
     #[test]

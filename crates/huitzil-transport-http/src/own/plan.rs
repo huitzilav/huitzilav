@@ -336,6 +336,14 @@ impl State {
         let held = self.runs.iter().filter(|r| r.active).map(Run::held).min();
         !self.speed.slow && self.urgent().is_none() && held.is_some_and(|n| n >= enough)
     }
+    /// Everything that may be loaded ahead is there, except for what the film has used lately.
+    #[cfg(any(feature = "http2", feature = "fuzzing"))]
+    pub(super) fn topped_up(&self) -> bool {
+        let goal = self.portion();
+        let used = (2 << 20).min(goal / 4);
+        let mut active = self.runs.iter().filter(|r| r.active);
+        self.relaxed() && active.all(|r| r.held() + used >= goal)
+    }
     /// The speed rules depend on what is in hand for the cursor that has the least.
     pub(super) fn stock(&mut self, now: Instant) {
         self.regrow(now);
