@@ -7,6 +7,11 @@ use truehd::structs::{access_unit::AccessUnit, channel::ChannelLabel as L};
 
 /// ADA-D31. The library's number for the largest presentation of at most 8 channels.
 const EIGHT: usize = 2;
+/// ADA-D32. The speakers of MLP by the number of its channel assignment, as `ffprobe` names them in files of FFmpeg's
+/// encoder, which can't make numbers 5 and 6.
+const MLP: [u32; 13] = [
+    0x4, 0x3, 0x103, 0x33, 0xb, 0, 0, 0x7, 0x107, 0x37, 0xf, 0x10f, 0x3f,
+];
 /// Bytes of the longest access unit: 12 bits count its words.
 const LONGEST: usize = 0xfff * 2;
 
@@ -83,7 +88,12 @@ impl Hd {
         if let Some(sync) = &self.unit.major_sync_info {
             let d = &self.decoded;
             (self.order, self.layout) = wave_order(&d.channel_labels, d.channel_count);
-            if self.layout == 0 {
+            if d.channel_labels.is_empty() {
+                // MLP, where only one and two channels have names. The others come in WAVE order.
+                let speakers = MLP.get(usize::from(sync.format_info.fbb_channel_assignment));
+                let fits = |s: &&u32| s.count_ones() as usize == d.channel_count;
+                self.layout = speakers.filter(fits).copied().unwrap_or(0);
+            } else if self.layout == 0 {
                 // Six channels have no name for one at the back. The stream says it with those of eight.
                 let all = sync.format_info.eightch_decoder_channel_assignment;
                 let labels = L::from_eightch_channel(all, sync.flags).unwrap_or_default();

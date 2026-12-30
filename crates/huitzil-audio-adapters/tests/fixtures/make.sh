@@ -69,3 +69,4 @@ make truehd-4.mkv 4.0 -1 4 "${thd[@]}"
 make truehd-6.m2ts '5.1(side)' 3 6 "${thd[@]}" -f mpegts -mpegts_m2ts_mode 1
 make truehd-2-192.mkv stereo -1 2 "${thd[@]}" -sample_fmt s32p -ar 192000 -t 0.05
 make mlp-2.mkv stereo -1 2 "${thd[@]}" -c:a mlp
+make mlp-5.mkv 4.1 3 5 "${thd[@]}" -c:a mlp

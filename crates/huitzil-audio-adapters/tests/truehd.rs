@@ -31,13 +31,14 @@ fn each(track: &Track, packets: &[Packet]) -> Vec<Vec<f32>> {
 /// more than two channels have a presentation for two as well.
 #[test]
 fn the_same_samples_as_ffmpeg() {
-    let hashes: [u64; 6] = [
+    let hashes: [u64; 7] = [
         0x701a2ec2cd5eeda5,
         0xa14825f83ed1b425,
         0x9af69443d4956525,
         0x457664ca468e8225,
         0x686f5bd17822d56d,
         0xa14825f83ed1b425,
+        0x3c75225532a407a5,
     ];
     let files = files! {
         "truehd-1.mkv" 1 0x4 48000,
@@ -46,6 +47,7 @@ fn the_same_samples_as_ffmpeg() {
         "truehd-6.m2ts" 6 0x60f 48000,
         "truehd-2-192.mkv" 2 0x3 192000,
         "mlp-2.mkv" 2 0x3 48000,
+        "mlp-5.mkv" 5 0x10f 48000,
     };
     for ((name, data, channels, layout, rate), expected) in files.into_iter().zip(hashes) {
         let (track, packets) = read(data);
@@ -66,12 +68,13 @@ fn the_same_samples_as_ffmpeg() {
 fn every_channel_in_its_place() {
     for (name, data, channels, ..) in files! {
         "truehd-1.mkv" 1 0 0, "truehd-2.mp4" 2 0 0, "truehd-4.mkv" 4 0 0, "truehd-6.m2ts" 6 0 0, "mlp-2.mkv" 2 0 0,
+        "mlp-5.mkv" 5 0 0,
     } {
         let (track, packets) = read(data);
         let (format, samples) = decode_with(&codecs(), &track, &packets);
         for channel in 0..channels {
             for tone in 0..channels {
-                let bass = channels == 6 && tone == 3;
+                let bass = channels >= 5 && tone == 3;
                 let hz = if bass { 60 } else { 300 + 170 * tone };
                 let found = strength(&samples, format, channel, hz);
                 let wanted = if channel == tone { 0.3 } else { 0.0 };
@@ -171,7 +174,7 @@ fn duplicates_play_once() {
 /// ADA-D33. Another rate or other channels in the middle of a stream, without a reset.
 #[test]
 fn other_settings_in_the_middle() {
-    let files = files! { "truehd-6.m2ts" 6 0x60f 48000, "truehd-2-192.mkv" 2 0x3 192000, "truehd-4.mkv" 4 0x107 48000, "mlp-2.mkv" 2 0x3 48000, "truehd-1.mkv" 1 0x4 48000, };
+    let files = files! { "truehd-6.m2ts" 6 0x60f 48000, "truehd-2-192.mkv" 2 0x3 192000, "truehd-4.mkv" 4 0x107 48000, "mlp-5.mkv" 5 0x10f 48000, "mlp-2.mkv" 2 0x3 48000, "truehd-1.mkv" 1 0x4 48000, };
     let mut decoder = codecs().open(&read(files[0].1).0).unwrap();
     let mut out = vec![];
     for (n, (name, data, channels, layout, rate)) in files.into_iter().enumerate() {
