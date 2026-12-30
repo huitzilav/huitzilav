@@ -6,6 +6,7 @@
 //! `huitzil-hls` performs no network or filesystem I/O itself. The host supplies a [`SegmentFetcher`]
 //! and `huitzil-hls` chains segments into `huitzil-container`'s MPEG-TS or fMP4 demuxer.
 
+pub mod dash;
 pub mod demuxer;
 pub mod error;
 pub mod fetcher;
