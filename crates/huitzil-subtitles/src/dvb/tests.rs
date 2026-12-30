@@ -136,7 +136,8 @@ fn pages_and_packets() {
     sub.reset();
     push(&mut sub, 1, page(2, 0));
     let pic = sub.draw(1, (0, 0)).unwrap();
-    assert_eq!(pic.canvas, (720, 576));
+    // Display definition survives reset until the next entry point (state 1 or 2).
+    assert_eq!(pic.canvas, (1920, 1080));
     assert!(pic.images.is_empty());
 }
 
@@ -359,4 +360,45 @@ fn long_runs_clip_to_rows() {
         };
         assert_eq!(pixels(&pic.images[0]), colour.repeat(8));
     }
+}
+
+#[test]
+fn clut_and_display_survive_reset_until_entry_point() {
+    let mut sub = decoder(&[]);
+    // Display definition: 1920x1080 (stored as w-1, h-1), no window offset.
+    let dds = segment(20, 1, &[0, 0x07, 0x7f, 0x04, 0x37]);
+    // CLUT 7: index 1 (2-bit flag 0x80 | full-range 0x01) -> black (Y=16, Cr=128, Cb=128, T=0).
+    let clut = segment(18, 1, &[7, 0, 1, 0x81, 16, 128, 128, 0]);
+    push(
+        &mut sub,
+        0,
+        [dds, page(5, 2), clut, region(1, true)].concat(),
+    );
+    let pic = sub.draw(0, (0, 0)).unwrap();
+    assert_eq!(pic.canvas, (1920, 1080));
+    assert_eq!(&pixels(&pic.images[0])[..4], &[0, 0, 0, 255]);
+
+    // Seek/reset: landing between entry points (state = 0, no DDS, no CLUT).
+    sub.reset();
+    push(&mut sub, 10_000_000, [page(5, 0), region(1, true)].concat());
+    let pic = sub.draw(10_000_000, (0, 0)).unwrap();
+    assert_eq!(pic.canvas, (1920, 1080));
+    assert_eq!(&pixels(&pic.images[0])[..4], &[0, 0, 0, 255]);
+
+    // Next entry point (state = 2, no DDS, no CLUT) drops pre-seek state and reverts to defaults.
+    push(&mut sub, 20_000_000, [page(5, 2), region(1, true)].concat());
+    let pic = sub.draw(20_000_000, (0, 0)).unwrap();
+    assert_eq!(pic.canvas, (720, 576));
+    assert_eq!(&pixels(&pic.images[0])[..4], &[255, 255, 255, 255]);
+}
+
+#[test]
+fn readable_fallback_before_entry_point() {
+    let mut sub = decoder(&[]);
+    // Fresh decoder (no entry point, no CLUT): 4-bit region with normal state = 0.
+    // 4x2 region filled with index 1 (would be ETSI default green/red if default CLUT were used).
+    push(&mut sub, 0, [page(5, 0), region(2, true)].concat());
+    let pic = sub.draw(0, (0, 0)).unwrap();
+    // Single non-zero index becomes white text (never ETSI default red/green).
+    assert_eq!(&pixels(&pic.images[0])[..4], &[255, 255, 255, 255]);
 }

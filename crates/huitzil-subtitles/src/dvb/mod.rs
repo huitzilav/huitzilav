@@ -37,11 +37,10 @@ struct Region {
 }
 
 impl Region {
-    fn image(&mut self, x: i32, y: i32, family: &Clut) -> Image {
+    fn image(&mut self, x: i32, y: i32, colours: &[crate::colour::Rgba]) -> Image {
         // DVB-D07. A repeated acquisition point or a change to an unused colour
         // can leave every displayed pixel the same.
         if self.dirty {
-            let colours = family.colours(self.depth);
             let mut bytes = vec![0; self.indices.len() * 4];
             for (pixel, &index) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&self.indices) {
                 *pixel = colours[usize::from(index)];
@@ -60,6 +59,47 @@ impl Region {
             forced: false,
         }
     }
+
+    /// Readable fallback colours when a region is drawn before any CLUT or entry point has arrived:
+    /// index 0 transparent, outermost non-zero index semi-transparent black (box/outline),
+    /// most common remaining index white (text), others mid-grey.
+    fn readable_colours(&self) -> Vec<crate::colour::Rgba> {
+        const BOX: crate::colour::Rgba = [0, 0, 0, 128];
+        const WHITE: crate::colour::Rgba = [255, 255, 255, 255];
+        const GREY: crate::colour::Rgba = [127, 127, 127, 255];
+        let mut used = [0usize; 256];
+        let mut outer = [0usize; 256];
+        if self.width > 0 {
+            for row in self.indices.chunks_exact(self.width) {
+                let mut drawn = row.iter().filter(|&&c| c != 0);
+                if let Some(&first) = drawn.next() {
+                    outer[usize::from(first)] += 1;
+                    outer[usize::from(*drawn.next_back().unwrap_or(&first))] += 1;
+                }
+                for &c in row {
+                    used[usize::from(c)] += 1;
+                }
+            }
+        }
+        let most = |counts: &[usize; 256]| (1..256).rev().max_by_key(|&c| counts[c]);
+        let edge = most(&outer).filter(|&c| outer[c] > 0);
+        used[edge.unwrap_or(0)] = 0;
+        let text = most(&used).filter(|&c| used[c] > 0).or(edge);
+        let len = match self.depth {
+            2 => 4,
+            4 => 16,
+            _ => 256,
+        };
+        let mut colours = vec![GREY; len];
+        colours[0] = [0; 4];
+        if let Some(c) = edge.and_then(|i| colours.get_mut(i)) {
+            *c = BOX;
+        }
+        if let Some(c) = text.and_then(|i| colours.get_mut(i)) {
+            *c = WHITE;
+        }
+        colours
+    }
 }
 
 struct Placement {
@@ -73,6 +113,11 @@ pub struct Dvb {
     pages: Option<(u16, u16)>,
     canvas: (u32, u32),
     offset: (i32, i32),
+    has_display: bool,
+    /// An entry point (acquisition point or mode change) arrived since open or reset.
+    has_entered: bool,
+    earlier_cluts: HashMap<u8, Box<Clut>>,
+    earlier_display: Option<((u32, u32), (i32, i32))>,
     timeout: u8,
     until: Option<i64>,
     visible: Vec<(u8, u16, u16)>,
@@ -119,15 +164,26 @@ impl Dvb {
             (0, 0)
         };
         self.canvas = (width, height);
+        self.has_display = true;
         Some(())
     }
 
     fn composition(&mut self, mut d: &[u8]) -> Option<()> {
         let [timeout, flags] = take(&mut d)?;
         self.timeout = timeout;
+        let state = flags >> 2 & 3;
+        // Entry points (acquisition point = 1, mode change = 2) end reliance on pre-seek state.
+        if state == 1 || state == 2 {
+            self.has_entered = true;
+            self.earlier_cluts.clear();
+            self.earlier_display = None;
+            for r in self.regions.values_mut() {
+                r.dirty = true;
+            }
+        }
         // DVB-D02. Only a mode change ends the epoch. The display definition
         // for the new epoch may already have arrived before this segment.
-        if flags >> 2 & 3 == 2 {
+        if state == 2 {
             self.regions.clear();
             self.allocated = 0;
             self.cluts.clear();
@@ -141,6 +197,14 @@ impl Dvb {
         Some(())
     }
 
+    fn active_display(&self) -> ((u32, u32), (i32, i32)) {
+        if self.has_display {
+            (self.canvas, self.offset)
+        } else {
+            self.earlier_display.unwrap_or(((720, 576), (0, 0)))
+        }
+    }
+
     fn region(&mut self, mut d: &[u8], room: &mut usize) -> Option<()> {
         let [id, flags] = take(&mut d)?;
         let width = usize::from(word(&mut d)?);
@@ -152,7 +216,8 @@ impl Dvb {
             3 => (8, eight),
             _ => return None,
         };
-        if width > self.canvas.0 as usize || height > self.canvas.1 as usize {
+        let (canvas, _) = self.active_display();
+        if width > canvas.0 as usize || height > canvas.1 as usize {
             return None;
         }
         let size = width * height;
@@ -314,20 +379,36 @@ impl Format for Dvb {
     }
 
     fn show(&mut self, time: i64, _: (u32, u32)) -> Result<Page, Error> {
+        let (canvas, offset) = self.active_display();
         let mut page = Page {
-            canvas: self.canvas,
+            canvas,
             ..Page::default()
         };
         if self.until.is_some_and(|t| time < t) {
             page.until = self.until;
             for &(id, x, y) in &self.visible {
                 if let Some(region) = self.regions.get_mut(&id) {
-                    let family = self.cluts.get(&region.clut).map_or(&*DEFAULT, Box::as_ref);
-                    page.images.push(region.image(
-                        self.offset.0 + i32::from(x),
-                        self.offset.1 + i32::from(y),
-                        family,
-                    ));
+                    let img = if let Some(family) = self
+                        .cluts
+                        .get(&region.clut)
+                        .or_else(|| self.earlier_cluts.get(&region.clut))
+                    {
+                        region.image(
+                            offset.0 + i32::from(x),
+                            offset.1 + i32::from(y),
+                            family.colours(region.depth),
+                        )
+                    } else if !self.has_entered {
+                        let fallback = region.readable_colours();
+                        region.image(offset.0 + i32::from(x), offset.1 + i32::from(y), &fallback)
+                    } else {
+                        region.image(
+                            offset.0 + i32::from(x),
+                            offset.1 + i32::from(y),
+                            DEFAULT.colours(region.depth),
+                        )
+                    };
+                    page.images.push(img);
                 }
             }
         }
@@ -335,8 +416,19 @@ impl Format for Dvb {
     }
 
     fn reset(&mut self) {
+        let mut earlier_cluts = std::mem::take(&mut self.earlier_cluts);
+        for (id, clut) in std::mem::take(&mut self.cluts) {
+            earlier_cluts.insert(id, clut);
+        }
+        let earlier_display = if self.has_display {
+            Some((self.canvas, self.offset))
+        } else {
+            self.earlier_display
+        };
         *self = Self {
             pages: self.pages,
+            earlier_cluts,
+            earlier_display,
             ..Self::new(&[])
         };
     }
