@@ -257,12 +257,19 @@ impl Waiting {
 const MAX_WAITING_BYTES: usize = 32 << 20;
 const MAX_WAITING_PACKETS: usize = 1 << 16;
 
+const MAX_PLAYED_BYTES: usize = 4 << 20;
+const MAX_PLAYED_PACKETS: usize = 4096;
+
 /// Draws one subtitle track.
 pub struct Subtitles {
     format: Box<dyn Format>,
     time_base: Rational,
     waiting: VecDeque<Waiting>,
     bytes: usize,
+    /// Already-read packets since the last reset, so draw() can recover if the clock moves back.
+    played: VecDeque<Waiting>,
+    played_bytes: usize,
+    last_time: Option<i64>,
     page: Page,
     size: (u32, u32),
     /// The page is another one and the app doesn't know yet.
@@ -301,6 +308,9 @@ impl Subtitles {
             time_base: track.time_base,
             waiting: VecDeque::new(),
             bytes: 0,
+            played: VecDeque::new(),
+            played_bytes: 0,
+            last_time: None,
             page: Page::default(),
             size: (0, 0),
             changed: false,
@@ -339,19 +349,46 @@ impl Subtitles {
     }
 
     /// The subtitles at a time in microseconds, counted like the packets' times. The size is that of the picture on
-    /// the screen, for text. Time only goes forward, see [`reset`](Self::reset).
+    /// the screen, for text. If `time_us` moves backwards (for example right after a seek before the player's clock
+    /// catches up), packets kept since the last [`reset`](Self::reset) (up to 4 MiB) are replayed automatically.
     ///
     /// After an error nothing is shown until the next subtitle.
     pub fn draw(&mut self, time_us: i64, size: (u32, u32)) -> Result<Picture<'_>, Error> {
         let mut stale = self.page.until.is_some_and(|t| t <= time_us)
             || size != self.size && self.format.scales();
+        if self.last_time.is_some_and(|prev| time_us < prev) {
+            self.format.reset();
+            self.drop_page();
+            while let Some(w) = self.played.pop_back() {
+                let b = w.bytes();
+                self.played_bytes -= b;
+                self.bytes += b;
+                let at = self.waiting.partition_point(|x| x.start <= w.start);
+                self.waiting.insert(at, w);
+            }
+            stale = true;
+        }
+        self.last_time = Some(time_us);
         let mut result = Ok(());
         // IMG-D02
         while self.waiting.front().is_some_and(|w| w.start <= time_us)
             && let Some(w) = self.waiting.pop_front()
         {
-            self.bytes -= w.bytes();
+            let b = w.bytes();
+            self.bytes -= b;
             result = self.format.read(&w.data, &w.side_data, w.start, w.end);
+            if b <= MAX_PLAYED_BYTES {
+                while self.played_bytes + b > MAX_PLAYED_BYTES
+                    || self.played.len() >= MAX_PLAYED_PACKETS
+                {
+                    let Some(old) = self.played.pop_front() else {
+                        break;
+                    };
+                    self.played_bytes -= old.bytes();
+                }
+                self.played_bytes += b;
+                self.played.push_back(w);
+            }
             stale = true;
         }
         self.size = size;
@@ -397,6 +434,9 @@ impl Subtitles {
         self.format.reset();
         self.waiting.clear();
         self.bytes = 0;
+        self.played.clear();
+        self.played_bytes = 0;
+        self.last_time = None;
         self.drop_page();
     }
 }

@@ -275,3 +275,21 @@ fn places_the_canvas() {
     assert_eq!(place((1000, 400), 1000.0, 400.0), [0.0, 0.0, 1000.0, 400.0]);
     assert_eq!(place((0, 0), 10.0, 10.0), [0.0, 0.0, 10.0, 10.0]);
 }
+
+#[test]
+fn draw_replays_when_time_goes_back() {
+    let (mut s, _) = dots();
+    s.push(&packet(1_000, 2_000, vec![1, 200])).unwrap();
+    s.push(&packet(5_000, 2_000, vec![2, 100])).unwrap();
+    // Simulate a late player clock after a seek: draw() first gets an old, later timestamp.
+    assert!(s.draw(10_000_000, (1280, 720)).unwrap().images.is_empty());
+    // When the clock catches up to the new position, the packets since reset are replayed.
+    let pic = s.draw(2_000_000, (1280, 720)).unwrap();
+    assert_eq!(pic.images.len(), 1);
+    assert_eq!(pic.images[0].x, 1);
+    assert!(pic.changed);
+    let pic = s.draw(6_000_000, (1280, 720)).unwrap();
+    assert_eq!(pic.images.len(), 1);
+    assert_eq!(pic.images[0].x, 2);
+    assert!(pic.changed);
+}
