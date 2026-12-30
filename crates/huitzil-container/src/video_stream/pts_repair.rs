@@ -6,7 +6,8 @@
 //! Count (POC) LSB values, assigning the stream's own sorted timestamp slots by display rank
 //! inside each IDR-bounded GOP.
 use crate::bits::BitReader;
-use huitzil_core::{CodecId, NalFormat};
+use huitzil_core::{CodecId, NalFormat, Packet};
+use std::collections::VecDeque;
 
 /// Minimum SPS parameters needed to parse `pic_order_cnt_lsb` from slice headers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,6 +341,159 @@ pub fn repair_coding_order_pts(
     Some(repaired)
 }
 
+/// Streaming, fail-closed GOP-window PTS repairer for a single H.264/HEVC track missing `ctts`.
+///
+/// Buffers up to `MAX_WINDOW` frames (16, the H.264/HEVC DPB reorder limit), flushes on every
+/// IDR boundary or at the last anchor boundary when full, and passes timestamps through untouched
+/// if no POC reordering is detected or if any slice header fails to parse.
+pub struct PtsRepairer {
+    cfg: PocConfig,
+    nal_format: Option<NalFormat>,
+    pending: Vec<(Packet, i64)>,
+    ready: VecDeque<Packet>,
+    prev_msb: i64,
+    prev_lsb: i64,
+    disabled: bool,
+}
+
+impl PtsRepairer {
+    const MAX_WINDOW: usize = 16;
+
+    /// Creates a new streaming repairer for a track with the given `PocConfig`.
+    #[must_use]
+    pub fn new(cfg: PocConfig, nal_format: Option<NalFormat>) -> Self {
+        Self {
+            cfg,
+            nal_format,
+            pending: Vec::new(),
+            ready: VecDeque::new(),
+            prev_msb: 0,
+            prev_lsb: 0,
+            disabled: false,
+        }
+    }
+
+    /// Resets buffered state (call on seek).
+    pub fn reset(&mut self) {
+        self.pending.clear();
+        self.ready.clear();
+        self.prev_msb = 0;
+        self.prev_lsb = 0;
+    }
+
+    /// Returns the next repaired (or pass-through) packet if one is ready.
+    pub fn pop_ready(&mut self) -> Option<Packet> {
+        self.ready.pop_front()
+    }
+
+    /// Pushes one decode-order packet into the repairer.
+    pub fn push(&mut self, pkt: Packet) {
+        if self.disabled {
+            self.ready.push_back(pkt);
+            return;
+        }
+        let Some(sp) = self
+            .cfg
+            .parse_sample_poc(self.nal_format, pkt.data.as_slice())
+        else {
+            self.fail_closed(pkt);
+            return;
+        };
+        if pkt.pts.is_none() {
+            self.fail_closed(pkt);
+            return;
+        }
+        if sp.is_idr && !self.pending.is_empty() {
+            self.flush_prefix(self.pending.len());
+        }
+        let max_poc_lsb = 1i64 << self.cfg.poc_lsb_bits();
+        let half_poc_lsb = max_poc_lsb / 2;
+        let lsb = i64::from(sp.poc_lsb);
+        let unwrapped = if sp.is_idr {
+            self.prev_msb = 0;
+            self.prev_lsb = lsb;
+            lsb
+        } else {
+            let msb = if lsb < self.prev_lsb && (self.prev_lsb - lsb) >= half_poc_lsb {
+                self.prev_msb + max_poc_lsb
+            } else if lsb > self.prev_lsb && (lsb - self.prev_lsb) > half_poc_lsb {
+                self.prev_msb - max_poc_lsb
+            } else {
+                self.prev_msb
+            };
+            self.prev_msb = msb;
+            self.prev_lsb = lsb;
+            msb + lsb
+        };
+
+        self.pending.push((pkt, unwrapped));
+        if self.pending.len() >= Self::MAX_WINDOW {
+            let cut = self.anchor_split_index();
+            self.flush_prefix(cut);
+        }
+    }
+
+    /// Flushes all remaining buffered packets at end-of-stream.
+    pub fn finish(&mut self) {
+        if !self.pending.is_empty() {
+            self.flush_prefix(self.pending.len());
+        }
+    }
+
+    fn fail_closed(&mut self, pkt: Packet) {
+        self.disabled = true;
+        for (p, _) in self.pending.drain(..) {
+            self.ready.push_back(p);
+        }
+        self.ready.push_back(pkt);
+    }
+
+    /// Finds the start of the last incomplete mini-GOP (last frame that set a new maximum POC),
+    /// so we don't split a trailing B-frame group across window flushes.
+    fn anchor_split_index(&self) -> usize {
+        let mut max_poc = self.pending[0].1;
+        let mut last_new_max = 0usize;
+        let mut saw_reorder = false;
+        for (i, &(_, poc)) in self.pending.iter().enumerate().skip(1) {
+            if poc > max_poc {
+                max_poc = poc;
+                last_new_max = i;
+            } else if poc < max_poc {
+                saw_reorder = true;
+            }
+        }
+        if saw_reorder && last_new_max >= 3 {
+            last_new_max
+        } else {
+            self.pending.len()
+        }
+    }
+
+    fn flush_prefix(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let n = count.min(self.pending.len());
+        if n >= 3 {
+            let samples: Vec<PtsSample<'_>> = self.pending[..n]
+                .iter()
+                .map(|(p, _)| PtsSample {
+                    pts: p.pts.unwrap_or(0),
+                    data: p.data.as_slice(),
+                })
+                .collect();
+            if let Some(repaired) = repair_coding_order_pts(self.cfg, self.nal_format, &samples) {
+                for ((p, _), new_pts) in self.pending[..n].iter_mut().zip(repaired) {
+                    p.pts = Some(new_pts);
+                }
+            }
+        }
+        for (p, _) in self.pending.drain(..n) {
+            self.ready.push_back(p);
+        }
+    }
+}
+
 fn first_avcc_sps(extradata: &[u8]) -> Option<&[u8]> {
     // avcC: 5 header bytes, numOfSPS (low 5 bits), then 2-byte length + SPS NAL.
     let num_sps = *extradata.get(5)? & 0x1f;
@@ -572,5 +726,50 @@ mod tests {
         assert!(
             repair_coding_order_pts(cfg, Some(NalFormat::LengthPrefixed(4)), &already_ok).is_none()
         );
+    }
+
+    #[test]
+    fn streaming_pts_repairer_repairs_across_gops() {
+        let cfg = PocConfig::H264 {
+            frame_num_bits: 4,
+            poc_lsb_bits: 4,
+            frame_mbs_only: true,
+            separate_colour_plane: false,
+        };
+        let mut repairer = PtsRepairer::new(cfg, Some(NalFormat::LengthPrefixed(4)));
+
+        // GOP 1: I(0), P(4), B(2) -> coding-order PTS 0, 1000, 2000 -> repaired 0, 2000, 1000
+        // GOP 2: I(0), P(4), B(2) -> coding-order PTS 3000, 4000, 5000 -> repaired 3000, 5000, 4000
+        let specs = [
+            (0, true, 0),
+            (4, false, 1000),
+            (2, false, 2000),
+            (0, true, 3000),
+            (4, false, 4000),
+            (2, false, 5000),
+        ];
+        let mut out = Vec::new();
+        for (i, (poc, idr, pts)) in specs.into_iter().enumerate() {
+            repairer.push(Packet {
+                track_id: 1,
+                pts: Some(pts),
+                dts: Some(pts),
+                duration: 1000,
+                data: huitzil_core::PacketBuf::Vec(make_h264_slice(idr, (i as u32) % 3, poc)),
+                side_data: Vec::new(),
+                keyframe: idr,
+                pos: 0,
+                trim_start_samples: 0,
+                trim_end_samples: 0,
+            });
+            while let Some(p) = repairer.pop_ready() {
+                out.push(p.pts.unwrap());
+            }
+        }
+        repairer.finish();
+        while let Some(p) = repairer.pop_ready() {
+            out.push(p.pts.unwrap());
+        }
+        assert_eq!(out, vec![0, 2000, 1000, 3000, 5000, 4000]);
     }
 }

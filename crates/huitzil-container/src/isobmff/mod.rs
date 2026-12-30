@@ -1103,6 +1103,7 @@ pub struct Mp4Demuxer<S, A> {
     limits: Limits,
     tracks: Vec<Track>,
     pub(crate) pending_keyframes: crate::video_stream::PendingKeyframes,
+    pts_repairers: Vec<(u32, crate::video_stream::pts_repair::PtsRepairer)>,
     track_order: Vec<u32>,
     track_states: HashMap<u32, TrackState>,
     track_queues: Vec<VecDeque<PlannedSample>>,
@@ -1210,12 +1211,33 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             opened.moov_end
         };
 
+        let mut pts_repairers = Vec::new();
+        for t in &tracks {
+            if matches!(
+                t.codec.codec,
+                huitzil_core::CodecId::H264 | huitzil_core::CodecId::Hevc
+            ) && track_states
+                .get(&t.id)
+                .is_some_and(|ts| !ts.sample_table.is_empty() && ts.sample_table.ctts.is_none())
+                && let Some(cfg) = crate::video_stream::pts_repair::PocConfig::from_extradata(
+                    t.codec.codec,
+                    &t.codec.extradata,
+                )
+            {
+                pts_repairers.push((
+                    t.id,
+                    crate::video_stream::pts_repair::PtsRepairer::new(cfg, t.codec.nal_format),
+                ));
+            }
+        }
+
         let mut demuxer = Self {
             reader: opened.reader,
             remaining: opened.remaining,
             allocator,
             limits,
             pending_keyframes: crate::video_stream::PendingKeyframes::new(&tracks),
+            pts_repairers,
             tracks,
             track_order,
             track_states,
@@ -1405,6 +1427,9 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         }
         self.reader.retry_sample = None;
         self.reader.retry_box = None;
+        for (_, r) in &mut self.pts_repairers {
+            r.reset();
+        }
         let Some(primary_id) = self.primary_track_id() else {
             return Ok(SeekOutcome::Done { landed_us: 0 });
         };
@@ -2073,6 +2098,45 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         self.read_bounded(usize::MAX)
     }
     pub(crate) fn read_bounded(&mut self, budget: usize) -> Result<Option<Packet>, Error> {
+        if self.pts_repairers.is_empty() {
+            return self.read_one_bounded(budget);
+        }
+        loop {
+            for (_, r) in &mut self.pts_repairers {
+                if let Some(p) = r.pop_ready() {
+                    return Ok(Some(p));
+                }
+            }
+            match self.read_one_bounded(budget)? {
+                Some(p) => {
+                    if let Some((_, r)) = self
+                        .pts_repairers
+                        .iter_mut()
+                        .find(|(id, _)| *id == p.track_id)
+                    {
+                        r.push(p);
+                    } else {
+                        return Ok(Some(p));
+                    }
+                }
+                None => {
+                    if self.reader.retry_sample.is_none() {
+                        for (_, r) in &mut self.pts_repairers {
+                            r.finish();
+                        }
+                        for (_, r) in &mut self.pts_repairers {
+                            if let Some(p) = r.pop_ready() {
+                                return Ok(Some(p));
+                            }
+                        }
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    fn read_one_bounded(&mut self, budget: usize) -> Result<Option<Packet>, Error> {
         let mut packet = self.next_packet(budget)?;
         if let Some(p) = &mut packet {
             self.pending_keyframes.observe(&mut self.tracks, p);
