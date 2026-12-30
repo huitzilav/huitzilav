@@ -20,7 +20,7 @@ formats come from is in [provenance.md](../provenance.md#image-subtitles). Tests
 
 | ID | Source | Behaviour and reason | Test |
 |---|---|---|---|
-| PGS-D01 | [1], SUB-D19 | A packet is a display set: segments with type, size and data. Unknown types and windows are skipped. A segment that is cut off makes the packet damaged. | shows_and_clears, damaged_segments |
+| PGS-D01 | [1], SUB-D19 | A packet is a display set: segments with type, size and data. Unknown types are skipped, and so are windows: an object is drawn whole, even if it is larger than its window, because edited files often have windows that no longer fit (own choice). A segment that is cut off makes the packet damaged, but bytes behind the end segment that aren't a whole segment don't count. | shows_and_clears, window_does_not_clip, damaged_segments |
 | PGS-D02 | [1], [2] | An epoch start forgets all palettes and objects. Other sets build on them, and objects or palettes that aren't there (after a seek) are left out without an error. | keeps_state_within_an_epoch, waits_for_a_complete_set |
 | PGS-D03 | [2], black box | Flag `0x80` of a placed object means that a cropped part follows, `0x40` that the object is forced. [1] says that `0x40` is for cropping, but `ffmpeg` only finds a second object after the eight bytes of the first one's cropping if the flag is `0x80`, and shows an object with `-forced_subs_only 1` if it is `0x40`. The cropped part is put at the object's place, as in the scrolling and wiping examples of [2]. | crops_and_forces |
 | PGS-D04 | [1], black box | Palette entries that a set doesn't mention stay as they were, and are transparent at first. | keeps_state_within_an_epoch |

@@ -10,7 +10,6 @@ use std::collections::HashMap;
 const PALETTE: u8 = 0x14;
 const OBJECT: u8 = 0x15;
 const COMPOSITION: u8 = 0x16;
-const WINDOW: u8 = 0x17;
 const END: u8 = 0x80;
 const EPOCH_START: u8 = 0x80;
 const ACQUISITION_POINT: u8 = 0x40;
@@ -36,16 +35,8 @@ struct Crop {
     width: u16,
     height: u16,
 }
-#[derive(Clone, Copy)]
-struct WindowRect {
-    x: u16,
-    y: u16,
-    width: u16,
-    height: u16,
-}
 struct Placed {
     object: u16,
-    window: u8,
     x: u16,
     y: u16,
     crop: Option<Crop>,
@@ -57,7 +48,6 @@ pub struct Pgs {
     canvas: (u16, u16),
     palette: u8,
     placed: Vec<Placed>,
-    windows: HashMap<u8, WindowRect>,
     /// Y, Cr, Cb and alpha.
     palettes: HashMap<u8, Box<[[u8; 4]; 256]>>,
     objects: HashMap<u16, Object>,
@@ -117,32 +107,12 @@ impl Pgs {
             };
             self.placed.push(Placed {
                 object: u16_at(d, 0)?,
-                window: *d.get(2)?,
                 x: u16_at(d, 4)?,
                 y: u16_at(d, 6)?,
                 crop,
                 forced: flags & FORCED != 0,
             });
             d = &d[if cropped { 16 } else { 8 }..];
-        }
-        Some(())
-    }
-
-    fn window(&mut self, d: &[u8]) -> Option<()> {
-        let (&count, mut rest) = d.split_first()?;
-        for _ in 0..count {
-            let chunk = rest.get(..9)?;
-            let id = chunk[0];
-            self.windows.insert(
-                id,
-                WindowRect {
-                    x: u16_at(chunk, 1)?,
-                    y: u16_at(chunk, 3)?,
-                    width: u16_at(chunk, 5)?,
-                    height: u16_at(chunk, 7)?,
-                },
-            );
-            rest = &rest[9..];
         }
         Some(())
     }
@@ -210,30 +180,6 @@ impl Pgs {
                 (y + usize::from(c.height)).min(h),
             )
         });
-        let (mut left, mut top, mut right, mut bottom) = (left, top, right, bottom);
-        let (mut dst_x, mut dst_y) = (usize::from(placed.x), usize::from(placed.y));
-        if let Some(win) = self.windows.get(&placed.window)
-            && win.width > 0
-            && win.height > 0
-        {
-            let (wx0, wy0) = (usize::from(win.x), usize::from(win.y));
-            let (wx1, wy1) = (wx0 + usize::from(win.width), wy0 + usize::from(win.height));
-            let obj_w = right - left;
-            let obj_h = bottom - top;
-            let cx0 = dst_x.max(wx0);
-            let cy0 = dst_y.max(wy0);
-            let cx1 = (dst_x + obj_w).min(wx1);
-            let cy1 = (dst_y + obj_h).min(wy1);
-            if cx1 <= cx0 || cy1 <= cy0 {
-                return None;
-            }
-            left += cx0 - dst_x;
-            top += cy0 - dst_y;
-            right = left + (cx1 - cx0);
-            bottom = top + (cy1 - cy0);
-            dst_x = cx0;
-            dst_y = cy0;
-        }
         let (width, height) = (right - left, bottom - top);
         let size = width * height;
         *room = room.checked_sub(size).filter(|_| size > 0)?;
@@ -246,7 +192,13 @@ impl Pgs {
                 .map(|y| &mut scratch[y * width..][..width]);
             line(&mut runs, w, left, right, colours, row);
         }
-        Image::trimmed_slice(dst_x as i32, dst_y as i32, width, scratch, placed.forced)
+        Image::trimmed_slice(
+            placed.x.into(),
+            placed.y.into(),
+            width,
+            scratch,
+            placed.forced,
+        )
     }
 }
 
@@ -321,7 +273,6 @@ impl Format for Pgs {
                 PALETTE => self.palette(body),
                 OBJECT => self.object(body),
                 COMPOSITION => self.composition(body),
-                WINDOW => self.window(body),
                 END => {
                     saw_end = true;
                     Some(())

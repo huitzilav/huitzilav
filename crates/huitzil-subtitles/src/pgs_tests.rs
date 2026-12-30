@@ -353,19 +353,19 @@ fn sup_goes_on_behind_damage() {
     ));
 }
 
+/// PGS-D01. Files edited without their windows would lose the subtitle, so nothing is cut at one.
 #[test]
-fn wds_window_clips_object() {
-    // 2x2 object placed at (10, 20), window 0 restricts display to (11, 20, 1, 2).
-    let wds = segment(0x17, &[1, 0, 0, 11, 0, 20, 0, 1, 0, 2]);
+fn window_does_not_clip() {
+    let row = [&[1u8; 40][..], &[0, 0]].concat();
     let data = set(&[
-        composition(START, 0, &[place(0, 0, 10, 20, &[])]),
-        wds,
+        composition(START, 0, &[place(0, 0, 100, 20, &[])]),
+        segment(0x17, &[1, 0, 0, 110, 0, 20, 0, 10, 0, 1]),
         colours(),
-        object(0, 2, 2, TWO_BY_TWO),
+        object(0, 40, 1, &row),
     ]);
     let mut s = subtitles(&[data]);
     let p = draw(&mut s, 0);
-    assert_eq!(rgba(&p.images[0]), ([11, 20, 1, 2], &[BLACK, WHITE][..]));
+    assert_eq!(rgba(&p.images[0]).0, [100, 20, 40, 1]);
 }
 
 /// The segments of a set as they are in a `.sup` file.
