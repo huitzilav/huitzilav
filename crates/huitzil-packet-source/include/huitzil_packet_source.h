@@ -80,13 +80,16 @@ typedef struct huitzil_pks_window {
 typedef struct huitzil_pks_info {
     uint32_t struct_size, track_count, container, reserved32;
     int64_t  landed_us, list_position_us, duration_us, zero_us;  /* packet clock, position in the list, INT64_MIN = unknown */
-    uint64_t reserved[2];
+    /* HLS only, PKS-D31: milliseconds from the start of the open until the lists were read, the setup segment
+     * was read, the first byte of the first media segment came and the first packet was ready.
+     * UINT32_MAX if there is no such step. */
+    uint32_t open_playlist_ms, open_init_ms, open_first_byte_ms, open_first_packet_ms;
 } huitzil_pks_info;
 
 typedef struct huitzil_pks_state {                              /* short lock only */
     uint32_t struct_size, phase; int32_t status; int64_t net_error;
     uint64_t queued_bytes, queued_us; /* allocated packet bytes and longest queued track duration */
-    uint64_t reserved[2];
+    uint64_t packets_sanitized, pts_repaired; /* PKS-D31: packets cut or rewritten and times made up so far */
 } huitzil_pks_state;
 
 enum {

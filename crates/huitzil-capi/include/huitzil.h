@@ -195,7 +195,10 @@ typedef struct huitzil_hls_info {
     int64_t listed_us;                  /* sum of the listed segment durations */
     uint64_t segment_count;
     uint64_t target_duration_us;        /* latest EXT-X-TARGETDURATION, zero if absent */
-    uint64_t reserved[3];
+    /* CAPI-D50. Milliseconds from the start of the open: lists read, setup segment read, first byte
+     * of the first media segment, first packet. UINT32_MAX if not reached or not there. */
+    uint32_t open_playlist_ms, open_init_ms, open_first_byte_ms, open_first_packet_ms;
+    uint32_t packets_sanitized, pts_repaired; /* repaired packets and times so far */
 } huitzil_hls_info;
 
 typedef struct huitzil_hls_window {

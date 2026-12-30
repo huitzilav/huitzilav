@@ -305,6 +305,7 @@ pub(super) extern "C" fn huitzil_open_hls(
             failure: Default::default(),
         });
         let limits = Limits::default();
+        let asked = std::time::Instant::now();
         let (loaded, sound) = if io.flags == 0 {
             let loaded = host.result(huitzil_hls::load_media_playlist(uri, &limits, |uri| {
                 host.playlist(uri, false, &limits)?
@@ -331,7 +332,15 @@ pub(super) extern "C" fn huitzil_open_hls(
             )
         };
         let fetcher = host.parts(&loaded.playlist.uri, limits);
-        finish(context, Owner::Host(host), fetcher, loaded, sound, out)
+        finish(
+            context,
+            Owner::Host(host),
+            fetcher,
+            loaded,
+            sound,
+            asked,
+            out,
+        )
     })
 }
 
@@ -363,6 +372,7 @@ pub(crate) fn finish(
     fetcher: Parts,
     loaded: huitzil_hls::LoadedPlaylist,
     sound: Option<(Parts, huitzil_hls::SoundPlaylist)>,
+    asked: std::time::Instant,
     out: *mut *mut Handle,
 ) -> Result<Status, Status> {
     let limits = Limits::default();
@@ -376,6 +386,7 @@ pub(crate) fn finish(
     if context.config.flags & 2 != 0 && context.config.struct_size >= 48 {
         options.start_time_us = Some(context.config.start_time_us);
     }
+    options.asked_at = Some(asked); // CAPI-D50
     let demux = host.result(match sound {
         Some((audio, sound)) => HlsDemuxer::open_with_sound(
             fetcher,
@@ -412,6 +423,14 @@ pub(super) extern "C" fn huitzil_hls_get_info(h: *mut Handle, out: *mut HlsInfo)
             return Err(Status::Unsupported);
         };
         let d = &d.demux;
+        let t = d.open_timings();
+        let ms = |v: Option<u64>| {
+            v.map_or(u32::MAX, |us| {
+                (us / 1_000).min(u64::from(u32::MAX - 1)) as u32
+            })
+        };
+        let repairs = d.repair_stats();
+        let count = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
         write(
             out,
             HlsInfo {
@@ -421,7 +440,12 @@ pub(super) extern "C" fn huitzil_hls_get_info(h: *mut Handle, out: *mut HlsInfo)
                 listed_us: d.listed_duration_us(),
                 segment_count: d.segment_count() as _,
                 target_duration_us: d.target_duration_us(), // CAPI-D24
-                ..Default::default()
+                open_playlist_ms: ms(t.playlist_us),
+                open_init_ms: ms(t.init_us),
+                open_first_byte_ms: ms(t.first_segment_byte_us),
+                open_first_packet_ms: ms(t.first_packet_us),
+                packets_sanitized: count(repairs.packets_sanitized),
+                pts_repaired: count(repairs.pts_repaired),
             },
         );
         Ok(Status::Ok)

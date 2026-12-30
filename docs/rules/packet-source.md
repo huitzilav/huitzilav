@@ -101,6 +101,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D28 | With LIVE refresh only while full or behind. Ignore failures except restarts. | paused_refresh, paused_restart, refresh_race_200 |
 | PKS-D29 | Deliver queued packets before reporting a lost segment. Keep the window current for recovery by seek. | behind_and_recover |
 | PKS-D30 | Match ranges per list. Overlap sound and picture on open and seek. | sound_parity, overlapping_sound, sound_preparation_lifetime |
+| PKS-D31 | `info` tells how long the steps of opening a list took, all counted from the start of the open (HLS-D46). `state` counts the packets that were cut or rewritten and the times that were made up (MP4-D56), so that a log can show it when a film looks wrong. | basic, repairs_are_counted, made_up_times_are_counted |
 
 ## HLS queue details
 

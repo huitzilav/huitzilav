@@ -14,13 +14,16 @@ use std::{ffi::CStr, time::Instant};
 fn snapshot(s: &Shared, engine: &Engine) -> Result<HlsInfo, i32> {
     let mut i = engine.info()?;
     let w = engine.window()?;
-    s.lock().window = Window {
+    let mut g = s.lock();
+    g.window = Window {
         flags: w.flags,
         oldest_us: w.oldest_us,
         newest_us: w.newest_us,
         live_us: w.live_us,
         ..Window::new()
     };
+    g.repairs = (i.packets_sanitized.into(), i.pts_repaired.into());
+    drop(g);
     if s.config.flags & LIVE == 0 && w.dropped != 0 {
         return Err(UNSUPPORTED);
     }
@@ -167,6 +170,10 @@ impl Playback<'_> {
             landed_us,
             list_position_us: landed_us.saturating_sub(i.start_us),
             duration_us: if ended(i) { i.listed_us } else { i64::MIN },
+            open_playlist_ms: i.open_playlist_ms,
+            open_init_ms: i.open_init_ms,
+            open_first_byte_ms: i.open_first_byte_ms,
+            open_first_packet_ms: i.open_first_packet_ms,
             ..Info::new()
         }));
     }

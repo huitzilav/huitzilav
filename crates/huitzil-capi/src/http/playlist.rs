@@ -168,6 +168,7 @@ impl Download {
         if !matches!(context.config.format, 0 | HLS) {
             return Err(Status::Arg);
         }
+        let asked = Instant::now();
         let lists = self.loaded.get().ok_or(Status::Internal)?;
         let cache = &lists.main;
         let mut snapshot = cache.lock().unwrap();
@@ -222,6 +223,7 @@ impl Download {
             hls::Parts::Network(Box::new(fetcher)),
             loaded,
             sound,
+            asked,
             out,
         );
         session.opening.set(false);

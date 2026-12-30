@@ -337,7 +337,10 @@ const _: () = {
     assert!(offset_of!(HlsRequest, list) == 40);
     layout!(HlsStream, 64, uri, 24, 32);
     layout!(HlsIo, 88, open, 16, 56);
-    layout!(HlsInfo, 64, target_duration_us, 32, 40);
+    assert!(size_of::<HlsInfo>() == 64);
+    assert!(offset_of!(HlsInfo, target_duration_us) == 32);
+    assert!(offset_of!(HlsInfo, open_playlist_ms) == 40);
+    assert!(offset_of!(HlsInfo, packets_sanitized) == 56);
     layout!(Io, 80, read_at, 24, 56);
     assert!(offset_of!(Io, resident) == 48);
     layout!(Allocator, 64, alloc, 16, 32);
@@ -474,7 +477,12 @@ pub struct HlsInfo {
     pub listed_us: i64,
     pub segment_count: u64,
     pub target_duration_us: u64,
-    pub reserved: [u64; 3],
+    pub open_playlist_ms: u32,
+    pub open_init_ms: u32,
+    pub open_first_byte_ms: u32,
+    pub open_first_packet_ms: u32,
+    pub packets_sanitized: u32,
+    pub pts_repaired: u32,
 }
 
 #[repr(C)]

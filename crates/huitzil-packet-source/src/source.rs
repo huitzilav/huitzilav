@@ -28,6 +28,8 @@ pub struct Inner {
     pub paused: bool,
     pub answer: Option<Result<i64, i32>>,
     pub cancelled: bool,
+    /// Packets cut or rewritten and times made up so far (PKS-D31).
+    pub repairs: (u64, u64),
     stopped: bool,
     interrupted: bool,
     side: Vec<u8>,
@@ -123,6 +125,8 @@ impl Backend for Shared {
             net_error: g.error,
             queued_bytes: g.queue.bytes,
             queued_us: g.queue.duration(),
+            packets_sanitized: g.repairs.0,
+            pts_repaired: g.repairs.1,
             ..State::new()
         }
     }

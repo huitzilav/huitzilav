@@ -85,3 +85,8 @@ See sound_redirect_and_callbacks, sound_gone and sound_of_a_quick_skip_is_asked_
 ABI 1.18 uses the first reserved word of the request for list and padding. Zero is master or picture, one is sound.
 Only HUITZIL_HLS_SEPARATE_AUDIO permits the second list. Limit streams and replace hints per list.
 See sound_redirect_and_callbacks and smoke.c.
+
+## CAPI-D50 — Times and repairs in the list information
+
+`huitzil_hls_info` ends with the four times of HLS-D46 in milliseconds, `UINT32_MAX` for a step that never came, and with two counters: the packets that were cut or rewritten and
+the times that were made up. They take the place of reserved fields, so the size stays the same and an older host sees no difference.

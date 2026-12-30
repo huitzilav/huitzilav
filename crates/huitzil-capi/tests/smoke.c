@@ -16,7 +16,8 @@ _Static_assert(offsetof(huitzil_hls_request,list)==40, "ABI 1.18");
 LAYOUT(huitzil_hls_stream,64,uri,24,32);
 LAYOUT(huitzil_hls_io,88,open,16,56);
 LAYOUT(huitzil_hls_window,64,dropped,32,40);
-LAYOUT(huitzil_hls_info,64,target_duration_us,32,40);
+_Static_assert(sizeof(huitzil_hls_info)==64 && offsetof(huitzil_hls_info,target_duration_us)==32 &&
+    offsetof(huitzil_hls_info,open_playlist_ms)==40 && offsetof(huitzil_hls_info,packets_sanitized)==56, "huitzil_hls_info");
 LAYOUT(huitzil_io,80,read_at,24,56);
 _Static_assert(offsetof(huitzil_io,resident)==48 && HUITZIL_KEEP==5, "ABI 1.11");
 LAYOUT(huitzil_allocator,64,alloc,16,32);

@@ -497,6 +497,22 @@ fn seek_faults() {
     }
 }
 
+/// PKS-D31. The host can say in its log how many times were made up.
+#[test]
+fn made_up_times_are_counted() {
+    let film = include_bytes!("../../huitzil-container/tests/fixtures/reordered_no_ctts.mp4");
+    for (film, repaired) in [(&film[..], true), (MP4, false)] {
+        let s = Session::new(film, 0, 0, 0);
+        let info = s.open().unwrap();
+        assert_eq!(info.open_first_packet_ms, u32::MAX);
+        assert!(!s.drain().is_empty());
+        let mut state = State::new();
+        // SAFETY: one reference, initialized writable output.
+        unsafe { ((*api()).state)(s.0, &mut state) };
+        assert_eq!(state.pts_repaired > 0, repaired);
+        assert_eq!(state.packets_sanitized, 0);
+    }
+}
 #[test]
 fn cut_and_damaged() {
     let damaged = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_damaged.mkv");
