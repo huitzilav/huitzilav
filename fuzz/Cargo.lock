@@ -318,6 +318,7 @@ version = "0.1.0"
 dependencies = [
  "http",
  "huitzil-audio",
+ "huitzil-audio-convert",
  "huitzil-container",
  "huitzil-core",
  "huitzil-hls",
