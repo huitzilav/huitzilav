@@ -23,6 +23,7 @@ impl State {
     /// What each reader may load ahead from now on.
     pub(super) fn resize(&mut self, ahead: u64) {
         (self.ahead, self.shortage.last) = (ahead, None);
+        self.spare.clear();
         self.trim();
     }
     /// How many cells there may be.
@@ -36,6 +37,11 @@ impl State {
     }
     /// Memory for the bytes of a cell.
     pub(super) fn block(&mut self, len: usize) -> Vec<u8> {
+        if len == CELL as usize
+            && let Some(block) = self.spare.pop()
+        {
+            return block;
+        }
         let mut block = Vec::new();
         if self.granted(&mut block, len) {
             return block;

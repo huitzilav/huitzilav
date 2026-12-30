@@ -131,6 +131,10 @@ pub(super) struct State {
     pub(super) ahead: u64,
     pub(super) shortage: memory::Shortage,
     pub(super) cells: HashMap<u64, Cell>,
+    /// Recycled `CELL`-sized buffers from normal eviction, cleared on shortage or resize.
+    pub(super) spare: Vec<Vec<u8>>,
+    /// Scratch list for `make_room`.
+    pub(super) evict: Vec<(u64, u64)>,
     pub(super) runs: Vec<Run>,
     pub(super) lines: Vec<Line>,
     pub(super) target: Option<(u64, u64)>,

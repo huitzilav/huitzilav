@@ -68,6 +68,7 @@ impl Driver {
         let mut s = p.lock();
         if e == HttpErrorKind::SourceChanged {
             s.cells.clear();
+            s.spare.clear();
         }
         s.error = Some(e);
         self.hold = None;

@@ -118,7 +118,22 @@ impl State {
         }
         n
     }
+    fn evict_cell(&mut self, k: u64, cap: usize) {
+        const SPARE_MAX: usize = 32;
+        if let Some(mut cell) = self.cells.remove(&k)
+            && cap > 0
+            && self.spare.len() < SPARE_MAX
+            && cell.data.capacity() == CELL as usize
+        {
+            cell.data.clear();
+            self.spare.push(cell.data);
+        }
+        self.recount(k);
+    }
     pub(super) fn make_room(&mut self, cap: usize) {
+        if cap == 0 {
+            self.spare.clear();
+        }
         if self.cells.len() <= cap {
             return;
         }
@@ -139,21 +154,42 @@ impl State {
             };
             r.pos / CELL..end
         };
-        let mut old: Vec<_> = self
-            .cells
-            .iter()
-            .filter(|(k, c)| {
-                !c.flying
-                    && **k >= PINNED
-                    && !self.runs.iter().any(|r| r.active && kept(r).contains(*k))
-            })
-            .map(|(&k, c)| (c.touched, k))
-            .collect();
-        old.sort_unstable();
-        for (_, k) in old.into_iter().take(excess) {
-            self.cells.remove(&k);
-            self.recount(k);
+        if excess == 1 {
+            if let Some(k) = self
+                .cells
+                .iter()
+                .filter(|(k, c)| {
+                    !c.flying
+                        && **k >= PINNED
+                        && !self.runs.iter().any(|r| r.active && kept(r).contains(*k))
+                })
+                .min_by_key(|&(k, c)| (c.touched, *k))
+                .map(|(&k, _)| k)
+            {
+                self.evict_cell(k, cap);
+            }
+            return;
         }
+        let mut old = std::mem::take(&mut self.evict);
+        old.clear();
+        old.extend(
+            self.cells
+                .iter()
+                .filter(|(k, c)| {
+                    !c.flying
+                        && **k >= PINNED
+                        && !self.runs.iter().any(|r| r.active && kept(r).contains(*k))
+                })
+                .map(|(&k, c)| (c.touched, k)),
+        );
+        let take = excess.min(old.len());
+        if take < old.len() {
+            old.select_nth_unstable(take);
+        }
+        for &(_, k) in &old[..take] {
+            self.evict_cell(k, cap);
+        }
+        self.evict = old;
     }
     /// Cell `k` no longer has what it had.
     pub(super) fn recount(&mut self, k: u64) {

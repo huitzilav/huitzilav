@@ -96,6 +96,8 @@ impl State {
             ahead,
             shortage: Default::default(),
             cells: Default::default(),
+            spare: Vec::new(),
+            evict: Vec::new(),
             runs: vec![],
             lines: (0..BASE).map(|_| Line::default()).collect(),
             demand: None,

@@ -126,3 +126,26 @@ fn a_shortage_that_stays() {
     assert!(refused <= 8, "{refused}");
     assert!(least >= 6 << 20, "{least}");
 }
+
+#[test]
+fn evicted_blocks_are_reused_and_dropped_on_shortage() {
+    let (mut s, next) = playing(Instant::now());
+    let cap = s.cells.len() - 4;
+    s.make_room(cap);
+    assert_eq!(s.spare.len(), 4);
+
+    // Reusing a pooled block does not ask the allocator for new memory.
+    s.shortage.deny = 1;
+    let ptr = s.spare.last().unwrap().as_ptr();
+    let reused = s.block(CELL as usize);
+    assert_eq!(reused.as_ptr(), ptr);
+    assert_eq!(reused.capacity(), CELL as usize);
+    assert!(reused.is_empty());
+    assert_eq!(s.shortage.deny, 1);
+    assert_eq!(s.spare.len(), 3);
+
+    // Shortage eviction drops pooled blocks instead of holding onto them.
+    s.make_room(0);
+    assert!(s.spare.is_empty());
+    let _ = next;
+}
