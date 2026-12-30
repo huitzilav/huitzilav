@@ -748,7 +748,7 @@ fn parse_sample_entry(box_version: u8, fourcc: FourCc, data: &[u8]) -> Option<Co
         CodecId::H264 | CodecId::Hevc | CodecId::Av1 | CodecId::Vp9 => {
             parse_visual_sample_entry(codec, fourcc, data)
         }
-        // Too short to describe a picture: at least keep its name.
+        // Too short to describe a picture, or another codec in an `mp4v` entry: at least keep its name.
         CodecId::Mpeg4Visual | CodecId::Vc1 => parse_visual_sample_entry(codec, fourcc, data)
             .or_else(|| Some(unknown(CodecId::Unknown(fourcc)))),
         CodecId::Dts
@@ -817,11 +817,12 @@ fn parse_visual_sample_entry(
             }
             b"esds" if codec == CodecId::Mpeg4Visual => {
                 let (oti, dsi) = parse_esds(bd);
+                // MP4-D57
                 codec = match oti {
+                    Some(0x20) | None => CodecId::Mpeg4Visual,
                     Some(0x60..=0x65) => CodecId::Mpeg2Video,
                     Some(0x6A) => CodecId::Mpeg1Video,
-                    Some(0xA3) => CodecId::Vc1,
-                    _ => CodecId::Mpeg4Visual,
+                    Some(_) => return None,
                 };
                 if let Some(d) = dsi {
                     extradata = d.to_vec();
@@ -1720,6 +1721,41 @@ fn mp4a_object_types() {
                 vec![]
             }
         );
+    }
+}
+
+/// MP4-D57. MJPEG and PNG come in `mp4v` entries too.
+#[test]
+fn mp4v_object_types() {
+    let parse = |boxes: &[u8]| {
+        let mut entry = vec![0; 78];
+        entry.extend(boxes);
+        parse_sample_entry(0, *b"mp4v", &entry).unwrap()
+    };
+    let unknown = CodecId::Unknown(*b"mp4v");
+    assert_eq!(parse(&[]).codec, CodecId::Mpeg4Visual);
+    for (oti, expected) in [
+        (0x20, CodecId::Mpeg4Visual),
+        (0x21, unknown),
+        (0x60, CodecId::Mpeg2Video),
+        (0x61, CodecId::Mpeg2Video),
+        (0x65, CodecId::Mpeg2Video),
+        (0x6a, CodecId::Mpeg1Video),
+        (0x6c, unknown),
+        (0x6d, unknown),
+        (0xa3, unknown),
+        (0xff, unknown),
+    ] {
+        let mut esds = vec![0, 0, 0, 0, 3, 22, 0, 1, 0, 4, 17, oti, 0x11];
+        esds.resize(24, 0);
+        esds.extend([5, 2, 1, 2]);
+        let mut boxes = Vec::new();
+        append_box(&mut boxes, *b"esds", &esds);
+        let cfg = parse(&boxes);
+        assert_eq!(cfg.codec, expected, "{oti:#x}");
+        let known = expected != unknown;
+        assert_eq!(cfg.video.is_some(), known);
+        assert_eq!(cfg.extradata.is_empty(), !known);
     }
 }
 
