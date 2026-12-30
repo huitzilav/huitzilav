@@ -6,6 +6,7 @@
 //! Refuses dynamic/live manifests, multi-Period manifests, `SegmentTemplate`/`SegmentList`,
 //! and encrypted (`ContentProtection` / `encv` / `enca`) representations with typed errors.
 use crate::uri::resolve_uri;
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 /// Maximum accepted MPD manifest size (8 MiB).
@@ -141,16 +142,16 @@ pub fn parse_static_mpd(
     let before_period = &body[mpd_open_end + 1..body.find("<Period").unwrap_or(body.len())];
     let mpd_base_tag = first_text_element(before_period, "BaseURL");
     let mpd_base = match (manifest_url, mpd_base_tag) {
-        (Some(murl), Some(b)) => resolve_http_url(Some(murl), b)?,
+        (Some(murl), Some(b)) => resolve_http_url(Some(murl), &b)?,
         (Some(murl), None) => resolve_http_url(None, murl)?,
-        (None, Some(b)) => resolve_http_url(None, b)?,
+        (None, Some(b)) => resolve_http_url(None, &b)?,
         (None, None) => return Err(DashError::InvalidBaseUrl),
     };
     let cred_origin = manifest_url.unwrap_or(&mpd_base);
 
     let period_inner = periods[0].1;
     let period_base = if let Some(b) = first_direct_base_url(period_inner, "AdaptationSet") {
-        resolve_http_url(Some(&mpd_base), b)?
+        resolve_http_url(Some(&mpd_base), &b)?
     } else {
         mpd_base.clone()
     };
@@ -159,13 +160,13 @@ pub fn parse_static_mpd(
     let mut audio_tracks: Vec<DashTrack> = Vec::new();
 
     for (aset_attrs, aset_inner) in extract_elements(period_inner, "AdaptationSet") {
-        let aset_mime = attr(aset_attrs, "mimeType").unwrap_or("");
-        let aset_ctype = attr(aset_attrs, "contentType").unwrap_or("");
+        let aset_mime = attr(aset_attrs, "mimeType").unwrap_or_default();
+        let aset_ctype = attr(aset_attrs, "contentType").unwrap_or_default();
         let aset_lang = attr(aset_attrs, "lang")
-            .and_then(huitzil_core::lang::parse_language)
+            .and_then(|l| huitzil_core::lang::parse_language(&l))
             .map(|t| t.base);
         let aset_base = if let Some(b) = first_direct_base_url(aset_inner, "Representation") {
-            resolve_http_url(Some(&period_base), b)?
+            resolve_http_url(Some(&period_base), &b)?
         } else {
             period_base.clone()
         };
@@ -173,7 +174,7 @@ pub fn parse_static_mpd(
         let mut best_aset_audio: Option<DashTrack> = None;
 
         for (rep_attrs, rep_inner) in extract_elements(aset_inner, "Representation") {
-            let mime = attr(rep_attrs, "mimeType").unwrap_or(aset_mime);
+            let mime = attr(rep_attrs, "mimeType").unwrap_or_else(|| aset_mime.clone());
             let is_video = aset_ctype.eq_ignore_ascii_case("video") || mime.starts_with("video/");
             let is_audio = aset_ctype.eq_ignore_ascii_case("audio") || mime.starts_with("audio/");
             if !is_video && !is_audio {
@@ -181,7 +182,7 @@ pub fn parse_static_mpd(
             }
             let codecs = attr(rep_attrs, "codecs")
                 .or_else(|| attr(aset_attrs, "codecs"))
-                .map(str::to_owned);
+                .map(Cow::into_owned);
             if codecs
                 .as_deref()
                 .is_some_and(|c| c.contains("encv") || c.contains("enca"))
@@ -189,7 +190,7 @@ pub fn parse_static_mpd(
                 return Err(DashError::EncryptionNotSupported);
             }
             let rep_base = if let Some(b) = first_text_element(rep_inner, "BaseURL") {
-                resolve_http_url(Some(&aset_base), b)?
+                resolve_http_url(Some(&aset_base), &b)?
             } else {
                 aset_base.clone()
             };
@@ -200,11 +201,11 @@ pub fn parse_static_mpd(
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(0);
             let track = DashTrack {
-                id: attr(rep_attrs, "id").unwrap_or("").to_owned(),
+                id: attr(rep_attrs, "id").unwrap_or_default().into_owned(),
                 same_origin_credentials: same_origin(cred_origin, &rep_base),
                 url: rep_base,
                 language: aset_lang.clone(),
-                mime_type: mime.to_owned(),
+                mime_type: mime.into_owned(),
                 codecs,
                 bandwidth,
                 width: attr(rep_attrs, "width").and_then(|v| v.parse().ok()),
@@ -253,13 +254,13 @@ fn parse_segment_base(rep_inner: &str) -> Result<Option<SegmentBaseRanges>, Dash
     let Some(idx_str) = attr(sb_attrs, "indexRange") else {
         return Ok(None);
     };
-    let index_range = parse_byte_range(idx_str)?;
+    let index_range = parse_byte_range(&idx_str)?;
     let init_tag = find_tag_attrs(sb_inner, "Initialization").ok_or(DashError::InvalidRange)?;
     if attr(init_tag, "sourceURL").is_some() {
         return Err(DashError::SegmentAddressingNotSupported);
     }
     let init_str = attr(init_tag, "range").ok_or(DashError::InvalidRange)?;
-    let init_range = parse_byte_range(init_str)?;
+    let init_range = parse_byte_range(&init_str)?;
     Ok(Some((init_range, index_range)))
 }
 
@@ -331,7 +332,7 @@ fn skip_xml_prolog(mut s: &str) -> &str {
     }
 }
 
-fn first_direct_base_url<'a>(xml: &'a str, stop_before_tag: &str) -> Option<&'a str> {
+fn first_direct_base_url<'a>(xml: &'a str, stop_before_tag: &str) -> Option<Cow<'a, str>> {
     let stop_needle = format!("<{stop_before_tag}");
     let prefix = match xml.find(&stop_needle) {
         Some(i) => &xml[..i],
@@ -340,7 +341,7 @@ fn first_direct_base_url<'a>(xml: &'a str, stop_before_tag: &str) -> Option<&'a 
     first_text_element(prefix, "BaseURL")
 }
 
-fn first_text_element<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+fn first_text_element<'a>(xml: &'a str, tag: &str) -> Option<Cow<'a, str>> {
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
     let start = xml.find(&open)?;
@@ -348,7 +349,7 @@ fn first_text_element<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let gt = after.find('>')?;
     let body = &after[gt + 1..];
     let end = body.find(&close)?;
-    Some(body[..end].trim())
+    Some(decode_references(body[..end].trim()))
 }
 
 fn find_tag_attrs<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
@@ -395,7 +396,7 @@ fn extract_elements<'a>(xml: &'a str, tag: &str) -> Vec<(&'a str, &'a str)> {
     out
 }
 
-fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+fn attr<'a>(attrs: &'a str, name: &str) -> Option<Cow<'a, str>> {
     let needle = format!("{name}=");
     let mut pos = 0usize;
     while let Some(rel) = attrs[pos..].find(&needle) {
@@ -412,9 +413,65 @@ fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
         }
         let val_rest = &rest[1..];
         let end = val_rest.find(quote as char)?;
-        return Some(&val_rest[..end]);
+        return Some(decode_references(&val_rest[..end]));
     }
     None
+}
+
+/// HLS-D49: replaces character references and the five names that XML 1.0 (4.6) defines. What isn't
+/// one of them stays as it is.
+fn decode_references(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        // Another `&` before the `;` means that this one stands for itself.
+        let end = rest[1..].find([';', '&']).map_or(rest.len(), |i| 1 + i);
+        let known = rest[end..]
+            .starts_with(';')
+            .then(|| referenced_char(&rest[1..end]));
+        match known.flatten() {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// The character that `&name;` stands for.
+fn referenced_char(name: &str) -> Option<char> {
+    let Some(number) = name.strip_prefix('#') else {
+        return Some(match name {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => return None,
+        });
+    };
+    let (digits, radix) = match number.strip_prefix('x') {
+        Some(hex) => (hex, 16),
+        None => (number, 10),
+    };
+    // `from_str_radix` alone would accept a sign.
+    if !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    let c = char::from_u32(u32::from_str_radix(digits, radix).ok()?)?;
+    // XML 1.0 (2.2) allows only these of the first 32.
+    (c >= ' ' || matches!(c, '\t' | '\n' | '\r')).then_some(c)
 }
 
 #[cfg(test)]
@@ -473,6 +530,28 @@ mod tests {
         assert!(plan.audio[0].same_origin_credentials);
         assert_eq!(plan.audio[1].language.as_deref(), Some("deu"));
         assert!(!plan.audio[1].same_origin_credentials);
+    }
+
+    /// HLS-D49: addresses and attributes are written with character references.
+    #[test]
+    fn character_references_are_decoded() {
+        let mpd = SAMPLE_MPD
+            .replace("media/</BaseURL>", "media/</BaseURL><!-- a &amp; b -->")
+            .replace(
+                "video_1080.mp4",
+                "video_1080.mp4?a=1&amp;b=&#50;&#x26;c=&unknown;&amp;lt;&",
+            )
+            .replace(
+                "id=\"v2\"",
+                "id=\"&lt;v&#x32;&gt;&quot;&apos;&#0;&#xD800;\"",
+            );
+        let url = Some("https://cdn.example.com/app.mpd");
+        let plan = parse_static_mpd(mpd.as_bytes(), url).unwrap();
+        assert_eq!(
+            plan.video.url,
+            "https://cdn.example.com/media/video_1080.mp4?a=1&b=2&c=&unknown;&lt;&"
+        );
+        assert_eq!(plan.video.id, "<v2>\"'&#0;&#xD800;");
     }
 
     #[test]

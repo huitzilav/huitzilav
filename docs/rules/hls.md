@@ -242,3 +242,10 @@ setup segment was read, when the first byte of the first media segment came, and
 segment for example. Only the first run of each step counts, so a later skip changes nothing.
 
 Tests: times_of_the_opening
+
+## HLS-D49 — Character references in a DASH manifest (XML 1.0 §§2.2, 4.1, 4.6)
+
+Addresses and attributes of a manifest are decoded before use: `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` and decimal and hexadecimal character references. A name
+that isn't one of the five, and a number that is no XML character, stay as they are.
+
+Tests: `dash::tests::character_references_are_decoded`
