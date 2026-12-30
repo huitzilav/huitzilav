@@ -111,7 +111,8 @@ Test: `final_url_after_relative_redirect`.
 
 ## HTTP-D104 — Related downloads
 
-`SharedReader::part` shares the HTTP/1.1 pool and the original login generation.
+`SharedReader::part` shares the client's connections and the original login generation: those over HTTP/2 and HTTP/3 (HTTP-D107)
+and otherwise the HTTP/1.1 pool.
 Apply HTTP-D50 on the first request too. A foreign hop also disables login and origin
 headers for references supplied by that part. User-Agent follows every request. Parts have separate cancellation and counters
 before open. Test: `shared_part_follows_origin_policy`.
@@ -126,8 +127,14 @@ init segment often won, and the first picture came one to two round trips later 
 `ConnectionTurn::pair` orders the two: the second request waits until the first has taken an idle connection or is about to open one.
 It waits at most 20 ms, so a partner that never starts does no harm. Any number of idle connections
 works: the first request takes the best, the second the next. Redirects and retries don't wait again.
+Over HTTP/2 and HTTP/3 both requests share one connection (HTTP-D107), and nobody waits. The order counts once they go over HTTP/1.1.
 Tests: `idle::tests::{a_later_first_request_gets_the_open_connection,a_turn_does_not_outlast_its_partner}`,
 `first_segment_gets_the_open_connection` in the C interface.
+
+## HTTP-D106 — After an outage
+
+An error that a connection left while nobody was reading doesn't fail the next read. The read asks again, because the network may be back, and only
+reports what fails while it waits. Test: `retry_after_sequential_failure`.
 
 ## HTTP-D107 — Playlists and segments over shared connections
 
@@ -191,3 +198,13 @@ the first failure of its kind in a row, the 60 s from the first failure of all. 
 502. Without these limits (`RetryPolicy::default`) only the overall one counts.
 
 Tests: `retry::tests::{another_kind_of_failure_gets_its_own_time,differentiated_live_retry_budgets}`
+
+## HTTP-D113 — Refills and skips with several connections
+
+Once everything that may be loaded ahead is there, except for what the film has used lately (a quarter of it, at most 2 MiB), nobody needs the next bytes soon.
+Then one request at a time brings the refill, up to the longest piece, instead of small pieces on every connection. The line could do more, so this says
+nothing about its speed.
+
+After a skip the connection that is warm is asked for at least the first 512 KiB, so that the first picture doesn't wait for connections that have rested.
+
+Tests: `own::multiplex::tests::{one_request_tops_up_a_full_buffer,a_skip_with_several_connections_asks_at_least_first}`
