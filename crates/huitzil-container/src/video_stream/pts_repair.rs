@@ -22,6 +22,7 @@ pub enum PocConfig {
         poc_lsb_bits: u8,
         dependent_slice_segments_enabled: bool,
         num_extra_slice_header_bits: u8,
+        output_flag_present: bool,
     },
 }
 
@@ -30,6 +31,8 @@ pub enum PocConfig {
 pub struct SamplePoc {
     pub poc_lsb: u32,
     pub is_idr: bool,
+    /// Whether the picture has a B slice. For HEVC only the first slice is looked at.
+    pub has_b_slice: bool,
 }
 
 /// One sample in coding order passed to [`repair_coding_order_pts`].
@@ -82,12 +85,7 @@ impl PocConfig {
             let _bit_depth_chroma = b.ue()?;
             b.skip(1)?; // qpprime_y_zero_transform_bypass_flag
             if b.flag()? {
-                let count = if chroma_format_idc == 3 { 12 } else { 8 };
-                for i in 0..count {
-                    if b.flag()? {
-                        skip_h264_scaling_list(&mut b, if i < 6 { 16 } else { 64 })?;
-                    }
-                }
+                super::skip_scaling_lists(&mut b, chroma_format_idc)?;
             }
         }
         let log2_max_frame_num_minus4 = b.ue()?;
@@ -157,31 +155,35 @@ impl PocConfig {
         if max_num_reorder_pics == 0 {
             return None;
         }
-        let (dependent_slice_segments_enabled, num_extra_slice_header_bits) =
+        let (dependent_slice_segments_enabled, output_flag_present, num_extra_slice_header_bits) =
             if let Some(pps) = pps_nal {
                 parse_hevc_pps_slice_flags(pps)?
             } else {
-                (false, 0)
+                (false, false, 0)
             };
         Some(Self::Hevc {
             poc_lsb_bits: (log2_max_poc_lsb_minus4 + 4) as u8,
             dependent_slice_segments_enabled,
             num_extra_slice_header_bits,
+            output_flag_present,
         })
     }
 
-    /// Extracts `SamplePoc` from the first slice NAL of an access unit.
+    /// Extracts `SamplePoc` from the first slice NAL of an access unit. An H.264 picture may
+    /// have its B slices behind that one.
     #[must_use]
     pub fn parse_sample_poc(
         self,
         nal_format: Option<NalFormat>,
         sample: &[u8],
     ) -> Option<SamplePoc> {
-        let mut found = None;
-        super::visit_nals(nal_format, sample, |nal| {
-            if found.is_none() {
-                found = self.parse_nal_poc(nal);
+        let mut found: Option<SamplePoc> = None;
+        super::visit_nals(nal_format, sample, |nal| match &mut found {
+            None => found = self.parse_nal_poc(nal),
+            Some(poc) if !poc.has_b_slice && matches!(self, Self::H264 { .. }) => {
+                poc.has_b_slice = is_h264_b_slice(nal);
             }
+            Some(_) => {}
         });
         found
     }
@@ -221,12 +223,17 @@ impl PocConfig {
                     let _idr_pic_id = b.ue()?;
                 }
                 let poc_lsb = b.read_bits(usize::from(poc_lsb_bits))?;
-                Some(SamplePoc { poc_lsb, is_idr })
+                Some(SamplePoc {
+                    poc_lsb,
+                    is_idr,
+                    has_b_slice: slice_type % 5 == 1,
+                })
             }
             Self::Hevc {
                 poc_lsb_bits,
                 dependent_slice_segments_enabled: _,
                 num_extra_slice_header_bits,
+                output_flag_present,
             } => {
                 if nal.len() < 3 {
                     return None;
@@ -239,6 +246,7 @@ impl PocConfig {
                     return Some(SamplePoc {
                         poc_lsb: 0,
                         is_idr: true,
+                        has_b_slice: false,
                     });
                 }
                 let mut rbsp = [0u8; 32];
@@ -258,10 +266,14 @@ impl PocConfig {
                 if slice_type > 2 {
                     return None;
                 }
+                if output_flag_present {
+                    b.skip(1)?; // pic_output_flag
+                }
                 let poc_lsb = b.read_bits(usize::from(poc_lsb_bits))?;
                 Some(SamplePoc {
                     poc_lsb,
                     is_idr: false,
+                    has_b_slice: slice_type == 0,
                 })
             }
         }
@@ -277,17 +289,19 @@ impl PocConfig {
 /// Repairs coding-order presentation timestamps using slice-header POC display rank.
 ///
 /// Fail-closed: returns `None` if:
-/// - fewer than 3 samples are given,
+/// - fewer than 2 samples are given,
 /// - input timestamps already reorder (`pts[i] < pts[i - 1]`),
 /// - any sample fails POC parsing, or
-/// - POC never reorders inside any GOP (no B-frame reordering present).
+/// - POC never reorders inside any GOP, or
+/// - no picture has a B slice (MP4-D56): P pictures are shown in coding order, so a drop of the
+///   POC only says that two parts were joined there.
 #[must_use]
 pub fn repair_coding_order_pts(
     cfg: PocConfig,
     nal_format: Option<NalFormat>,
     samples: &[PtsSample<'_>],
 ) -> Option<Vec<i64>> {
-    if samples.len() < 3 {
+    if samples.len() < 2 {
         return None;
     }
     // If input PTS already reorders, composition offsets are already present.
@@ -302,10 +316,12 @@ pub fn repair_coding_order_pts(
     let mut prev_msb = 0i64;
     let mut prev_lsb = 0i64;
     let mut any_reordered = false;
+    let mut any_b_slice = false;
     let mut prev_unwrapped: Option<i64> = None;
 
     for s in samples {
         let sp = cfg.parse_sample_poc(nal_format, s.data)?;
+        any_b_slice |= sp.has_b_slice;
         let lsb = i64::from(sp.poc_lsb);
         let unwrapped = if sp.is_idr {
             prev_msb = 0;
@@ -332,7 +348,7 @@ pub fn repair_coding_order_pts(
         parsed.push((unwrapped, sp.is_idr));
     }
 
-    if !any_reordered {
+    if !any_reordered || !any_b_slice {
         return None;
     }
 
@@ -360,7 +376,7 @@ pub fn repair_coding_order_pts(
 ///
 /// Buffers up to `MAX_WINDOW` frames (16, the H.264/HEVC DPB reorder limit), flushes on every
 /// IDR boundary or at the last anchor boundary when full, and passes timestamps through untouched
-/// if no POC reordering is detected or if any slice header fails to parse.
+/// if no POC reordering is detected, no picture has a B slice or any slice header fails to parse.
 pub struct PtsRepairer {
     cfg: PocConfig,
     nal_format: Option<NalFormat>,
@@ -471,21 +487,18 @@ impl PtsRepairer {
         self.ready.push_back(pkt);
     }
 
-    /// Finds the start of the last incomplete mini-GOP (last frame that set a new maximum POC),
-    /// so we don't split a trailing B-frame group across window flushes.
+    /// Finds the last picture that set a new maximum POC: the B pictures in front of it may still
+    /// come. Without one the whole window goes, so that never more than `MAX_WINDOW` are held.
     fn anchor_split_index(&self) -> usize {
         let mut max_poc = self.pending[0].1;
         let mut last_new_max = 0usize;
-        let mut saw_reorder = false;
         for (i, &(_, poc)) in self.pending.iter().enumerate().skip(1) {
             if poc > max_poc {
                 max_poc = poc;
                 last_new_max = i;
-            } else if poc < max_poc {
-                saw_reorder = true;
             }
         }
-        if saw_reorder && last_new_max >= 3 {
+        if last_new_max > 0 {
             last_new_max
         } else {
             self.pending.len()
@@ -497,7 +510,7 @@ impl PtsRepairer {
             return;
         }
         let n = count.min(self.pending.len());
-        if n >= 3 {
+        if n >= 2 {
             let samples: Vec<PtsSample<'_>> = self.pending[..n]
                 .iter()
                 .map(|(p, _)| PtsSample {
@@ -581,35 +594,26 @@ fn first_hvcc_nal(extradata: &[u8], wanted_type: u8) -> Option<&[u8]> {
     None
 }
 
-fn parse_hevc_pps_slice_flags(pps_nal: &[u8]) -> Option<(bool, u8)> {
+/// `dependent_slice_segments_enabled_flag`, `output_flag_present_flag`, `num_extra_slice_header_bits`.
+fn parse_hevc_pps_slice_flags(pps_nal: &[u8]) -> Option<(bool, bool, u8)> {
     let rbsp = super::unescape(pps_nal.get(2..)?);
     let mut b = BitReader::new(&rbsp);
     let _pps_id = b.ue()?;
     let _sps_id = b.ue()?;
     let dependent = b.flag()?;
-    b.skip(1)?; // output_flag_present_flag
+    let output_flag = b.flag()?;
     let extra_bits = b.read_bits(3)? as u8;
-    Some((dependent, extra_bits))
+    Some((dependent, output_flag, extra_bits))
 }
 
-fn skip_h264_scaling_list(b: &mut BitReader<'_>, size: usize) -> Option<()> {
-    let mut last_scale = 8i32;
-    let mut next_scale = 8i32;
-    for _ in 0..size {
-        if next_scale != 0 {
-            let code = b.ue()?;
-            let delta = if code & 1 == 1 {
-                code.div_ceil(2) as i32
-            } else {
-                -((code / 2) as i32)
-            };
-            next_scale = (last_scale + delta + 256) % 256;
-        }
-        if next_scale != 0 {
-            last_scale = next_scale;
-        }
-    }
-    Some(())
+fn is_h264_b_slice(nal: &[u8]) -> bool {
+    let Some((1, rest)) = nal.split_first().map(|(h, rest)| (h & 0x1f, rest)) else {
+        return false;
+    };
+    let mut rbsp = [0u8; 16];
+    let len = super::unescape_into(rest, &mut rbsp);
+    let mut b = BitReader::new(&rbsp[..len]);
+    b.ue().is_some() && b.ue().is_some_and(|slice_type| slice_type % 5 == 1)
 }
 
 fn skip_hevc_profile_tier_level(b: &mut BitReader<'_>, max_sub_layers_minus1: u32) -> Option<()> {
@@ -686,10 +690,11 @@ mod tests {
         }
     }
 
-    fn make_h264_slice(is_idr: bool, frame_num: u32, poc_lsb: u32) -> Vec<u8> {
+    /// A picture whose slices all have the type I, P or B.
+    fn make_h264_slice(is_idr: bool, frame_num: u32, poc_lsb: u32, kind: char) -> Vec<u8> {
         let mut w = BitWriter::new();
         w.put_ue(0); // first_mb_in_slice
-        w.put_ue(if is_idr { 7 } else { 0 }); // slice_type
+        w.put_ue("PBI".find(kind).unwrap() as u32 + 5); // slice_type
         w.put_ue(0); // pps_id
         w.put_bits(frame_num, 4);
         if is_idr {
@@ -701,6 +706,29 @@ mod tests {
         lp4(&nal)
     }
 
+    /// Main profile, POC of 8 bits.
+    fn hevc_sps(reordered: u32) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.put_bits(0x4201, 16); // NAL header
+        w.put_bits(1, 8); // VPS 0, one layer, nested
+        w.put_bits(u32::MAX, 32);
+        w.put_bits(u32::MAX, 32);
+        w.put_bits(u32::MAX, 32); // profile and level
+        for v in [0, 1, 64, 64] {
+            w.put_ue(v); // SPS 0, 4:2:0, size
+        }
+        w.put_bits(0, 1); // no window
+        for v in [0, 0, 4] {
+            w.put_ue(v); // depths, POC of 8 bits
+        }
+        w.put_bits(1, 1);
+        for v in [4, reordered, 0] {
+            w.put_ue(v);
+        }
+        w.put_bits(1, 1);
+        w.finish()
+    }
+
     /// MP4-D56. What the header says about the order decides whether there is anything to do.
     #[test]
     fn header_without_reordering_needs_no_repair() {
@@ -708,24 +736,7 @@ mod tests {
             for (reordered, wanted) in [(0, false), (2, true)] {
                 let mut w = BitWriter::new();
                 if hevc {
-                    w.put_bits(0x4201, 16); // NAL header
-                    w.put_bits(1, 8); // VPS 0, one layer, nested
-                    w.put_bits(u32::MAX, 32);
-                    w.put_bits(u32::MAX, 32);
-                    w.put_bits(u32::MAX, 32); // profile and level
-                    for v in [0, 1, 64, 64] {
-                        w.put_ue(v); // SPS 0, 4:2:0, size
-                    }
-                    w.put_bits(0, 1); // no window
-                    for v in [0, 0, 4] {
-                        w.put_ue(v); // depths, POC of 8 bits
-                    }
-                    w.put_bits(1, 1);
-                    for v in [4, reordered, 0] {
-                        w.put_ue(v);
-                    }
-                    w.put_bits(1, 1);
-                    let cfg = PocConfig::from_hevc_sps_pps(&w.finish(), None);
+                    let cfg = PocConfig::from_hevc_sps_pps(&hevc_sps(reordered), None);
                     assert_eq!(cfg.is_some(), wanted, "HEVC {reordered}");
                 } else {
                     w.put_bits(0x67, 8); // NAL header
@@ -758,10 +769,10 @@ mod tests {
             separate_colour_plane: false,
         };
         // Coding order: I(poc=0), P(poc=6), B(poc=2), B(poc=4) with coding-order PTS 0, 100, 200, 300.
-        let s0 = make_h264_slice(true, 0, 0);
-        let s1 = make_h264_slice(false, 1, 6);
-        let s2 = make_h264_slice(false, 2, 2);
-        let s3 = make_h264_slice(false, 2, 4);
+        let s0 = make_h264_slice(true, 0, 0, 'I');
+        let s1 = make_h264_slice(false, 1, 6, 'P');
+        let s2 = make_h264_slice(false, 2, 2, 'B');
+        let s3 = make_h264_slice(false, 2, 4, 'B');
         let samples = [
             PtsSample { pts: 0, data: &s0 },
             PtsSample {
@@ -790,9 +801,9 @@ mod tests {
             frame_mbs_only: true,
             separate_colour_plane: false,
         };
-        let s0 = make_h264_slice(true, 0, 0);
-        let s1 = make_h264_slice(false, 1, 2);
-        let s2 = make_h264_slice(false, 2, 4);
+        let s0 = make_h264_slice(true, 0, 0, 'I');
+        let s1 = make_h264_slice(false, 1, 2, 'P');
+        let s2 = make_h264_slice(false, 2, 4, 'P');
         // No B-frame reordering -> None.
         let monotonic = [
             PtsSample { pts: 0, data: &s0 },
@@ -826,48 +837,155 @@ mod tests {
         );
     }
 
-    #[test]
-    fn streaming_pts_repairer_repairs_across_gops() {
-        let cfg = PocConfig::H264 {
-            frame_num_bits: 4,
-            poc_lsb_bits: 4,
-            frame_mbs_only: true,
-            separate_colour_plane: false,
-        };
-        let mut repairer = PtsRepairer::new(cfg, Some(NalFormat::LengthPrefixed(4)));
+    const H264: PocConfig = PocConfig::H264 {
+        frame_num_bits: 4,
+        poc_lsb_bits: 4,
+        frame_mbs_only: true,
+        separate_colour_plane: false,
+    };
 
-        // GOP 1: I(0), P(4), B(2) -> coding-order PTS 0, 1000, 2000 -> repaired 0, 2000, 1000
-        // GOP 2: I(0), P(4), B(2) -> coding-order PTS 3000, 4000, 5000 -> repaired 3000, 5000, 4000
-        let specs = [
-            (0, true, 0),
-            (4, false, 1000),
-            (2, false, 2000),
-            (0, true, 3000),
-            (4, false, 4000),
-            (2, false, 5000),
-        ];
+    /// Pushes pictures of one tick each and gives back their times. Never are more than 16 held.
+    fn repaired(cfg: PocConfig, pictures: Vec<Vec<u8>>) -> Vec<i64> {
+        let mut repairer = PtsRepairer::new(cfg, Some(NalFormat::LengthPrefixed(4)));
         let mut out = Vec::new();
-        for (i, (poc, idr, pts)) in specs.into_iter().enumerate() {
+        for (i, data) in pictures.into_iter().enumerate() {
+            let time = Some(i as i64);
             repairer.push(Packet {
                 track_id: 1,
-                pts: Some(pts),
-                dts: Some(pts),
-                duration: 1000,
-                data: huitzil_core::PacketBuf::Vec(make_h264_slice(idr, (i as u32) % 3, poc)),
+                pts: time,
+                dts: time,
+                duration: 1,
+                data: huitzil_core::PacketBuf::Vec(data),
                 side_data: Vec::new(),
-                keyframe: idr,
+                keyframe: i == 0,
                 pos: 0,
                 trim_start_samples: 0,
                 trim_end_samples: 0,
             });
-            while let Some(p) = repairer.pop_ready() {
-                out.push(p.pts.unwrap());
-            }
+            out.extend(std::iter::from_fn(|| repairer.pop_ready()));
+            assert!(i + 1 - out.len() <= 16);
         }
         repairer.finish();
-        while let Some(p) = repairer.pop_ready() {
-            out.push(p.pts.unwrap());
+        out.extend(std::iter::from_fn(|| repairer.pop_ready()));
+        assert!(out.iter().zip(0..).all(|(p, i)| p.dts == Some(i)));
+        out.into_iter().map(|p| p.pts.unwrap()).collect()
+    }
+
+    /// One H.264 picture for each order and type. The first one is an IDR picture.
+    fn h264(pictures: &[(u32, char)]) -> Vec<Vec<u8>> {
+        let picture = |(i, &(order, kind)): (usize, &(u32, char))| {
+            make_h264_slice(i == 0, i as u32 % 16, order % 16, kind)
+        };
+        pictures.iter().enumerate().map(picture).collect()
+    }
+
+    #[test]
+    fn repairs_each_group_of_an_h264_film() {
+        // I, P, B and again.
+        let mut film = h264(&[(0, 'I'), (4, 'P'), (2, 'B')]);
+        film.extend(film.clone());
+        assert_eq!(repaired(H264, film), [0, 2, 1, 3, 5, 4]);
+    }
+
+    /// MP4-D56. Two parts joined at a picture that isn't an IDR picture: the order drops there,
+    /// but P pictures are never shown out of order.
+    #[test]
+    fn a_join_without_b_pictures_keeps_its_times() {
+        let mut film: Vec<_> = (0..40).map(|i| (i * 2, 'P')).collect();
+        film.extend((0..40).map(|i| (i * 2 + 10, 'P')));
+        film[0].1 = 'I';
+        assert_eq!(repaired(H264, h264(&film)), Vec::from_iter(0..80));
+    }
+
+    /// MP4-D56. The 16th picture is a P whose B pictures have yet to come.
+    #[test]
+    fn a_full_window_keeps_the_last_p() {
+        let mut film: Vec<_> = (0..15).map(|i| (i * 2, 'P')).collect();
+        for (p, b) in [(34, [30, 32]), (40, [36, 38])] {
+            film.extend([(p, 'P'), (b[0], 'B'), (b[1], 'B')]);
         }
-        assert_eq!(out, vec![0, 2000, 1000, 3000, 5000, 4000]);
+        let times = repaired(H264, h264(&film));
+        assert_eq!(times[..15], Vec::from_iter(0..15));
+        assert_eq!(times[15..], [17, 15, 16, 20, 18, 19]);
+        // Also if the film ends with a single B picture.
+        for groups in 1..40 {
+            let mut film = vec![(0, 'I')];
+            let mut expected = vec![0];
+            for g in 0..groups {
+                film.extend([(g * 4 + 4, 'P'), (g * 4 + 2, 'B')]);
+                expected.extend([i64::from(g) * 2 + 2, i64::from(g) * 2 + 1]);
+            }
+            assert_eq!(repaired(H264, h264(&film)), expected, "{groups} groups");
+        }
+    }
+
+    /// The first slice of a picture may be a P slice and the next one a B slice.
+    #[test]
+    fn a_b_slice_behind_a_p_slice_counts() {
+        let mut film = h264(&[(0, 'I'), (4, 'P'), (2, 'P')]);
+        assert_eq!(repaired(H264, film.clone()), [0, 1, 2]);
+        film[2].extend(make_h264_slice(false, 2, 2, 'B'));
+        assert_eq!(repaired(H264, film), [0, 2, 1]);
+    }
+
+    /// H.265 7.3.6.1. `pic_output_flag` stands before the picture order if the PPS says so.
+    #[test]
+    fn hevc_picture_order_behind_the_output_flag() {
+        for output_flag in [0, 1] {
+            let mut pps = BitWriter::new();
+            pps.put_bits(0x4401, 16);
+            pps.put_ue(0);
+            pps.put_ue(0);
+            pps.put_bits(output_flag << 3, 5); // no dependent slices, the flag, no extra bits
+            pps.put_bits(1, 1);
+            let cfg = PocConfig::from_hevc_sps_pps(&hevc_sps(2), Some(&pps.finish())).unwrap();
+            let picture = |&(order, kind): &(u32, u32)| {
+                let mut w = BitWriter::new();
+                let idr = kind == 2;
+                w.put_bits(if idr { 0x2601 } else { 0x0201 }, 16);
+                w.put_bits(1, 1); // first slice
+                if idr {
+                    w.put_bits(0, 1);
+                }
+                w.put_ue(0);
+                w.put_ue(kind);
+                if output_flag == 1 {
+                    w.put_bits(1, 1);
+                }
+                if !idr {
+                    w.put_bits(order, 8);
+                }
+                w.put_bits(1, 1);
+                lp4(&w.finish())
+            };
+            let film = [(0, 2), (4, 1), (2, 0), (1, 0), (3, 0)];
+            let times = repaired(cfg, film.iter().map(picture).collect());
+            assert_eq!(times, [0, 4, 2, 1, 3], "{output_flag}");
+        }
+    }
+
+    /// The first step in a scaling list can be as long as the field allows.
+    #[test]
+    fn scaling_list_with_the_longest_step() {
+        let mut w = BitWriter::new();
+        w.put_bits(0x67, 8);
+        w.put_bits(0x64_0028, 24); // High
+        for v in [0, 1, 0, 0] {
+            w.put_ue(v); // SPS 0, 4:2:0, depths
+        }
+        w.put_bits(0b011, 3); // lists, and the first one follows
+        w.put_ue(4_294_967_293);
+        for _ in 0..15 {
+            w.put_ue(0);
+        }
+        w.put_bits(0, 7);
+        for v in [0, 0, 0, 2] {
+            w.put_ue(v); // frame_num and POC of 4 bits, references
+        }
+        w.put_bits(0, 1);
+        w.put_ue(3);
+        w.put_ue(3); // size
+        w.put_bits(0b1100_1000, 8); // frames only, direct, no crop, no VUI, end
+        assert_eq!(PocConfig::from_h264_sps(&w.finish()), Some(H264));
     }
 }

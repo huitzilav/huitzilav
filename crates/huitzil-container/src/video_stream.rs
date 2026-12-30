@@ -97,6 +97,28 @@ fn chroma_units(c: u32) -> Option<(u32, u32)> {
 }
 
 // H.264 §7.3.2.1.1. Signed Exp-Golomb values occupy the same bits as ue(v).
+/// H.264 7.3.2.1.1.1. Skips the lists behind `seq_scaling_matrix_present_flag`.
+fn skip_scaling_lists(b: &mut BitReader<'_>, chroma_format: u32) -> Option<()> {
+    for i in 0..if chroma_format == 3 { 12 } else { 8 } {
+        if b.flag()? {
+            let mut scale = 8i64;
+            for _ in 0..if i < 6 { 16 } else { 64 } {
+                let code = i64::from(b.ue()?);
+                let delta = if code % 2 == 1 {
+                    (code + 1) / 2
+                } else {
+                    -code / 2
+                };
+                scale = (scale + delta).rem_euclid(256);
+                if scale == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    Some(())
+}
+
 fn avc_sps(b: &mut BitReader<'_>, order: &mut Option<FieldOrder>) -> Option<(u16, u16)> {
     let profile = b.read_bits(8)?;
     b.skip(16)?;
@@ -117,23 +139,7 @@ fn avc_sps(b: &mut BitReader<'_>, order: &mut Option<FieldOrder>) -> Option<(u16
         }
         b.skip(1)?;
         if b.flag()? {
-            for i in 0..if chroma == 3 { 12 } else { 8 } {
-                if b.flag()? {
-                    let mut scale = 8i64;
-                    for _ in 0..if i < 6 { 16 } else { 64 } {
-                        let code = i64::from(b.ue()?);
-                        let delta = if code % 2 == 1 {
-                            (code + 1) / 2
-                        } else {
-                            -code / 2
-                        };
-                        scale = (scale + delta).rem_euclid(256);
-                        if scale == 0 {
-                            break;
-                        }
-                    }
-                }
-            }
+            skip_scaling_lists(b, chroma)?;
         }
     }
     let (x, y) = chroma_units(chroma)?;
