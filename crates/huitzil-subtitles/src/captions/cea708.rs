@@ -176,6 +176,7 @@ fn push_styled(spans: &mut Vec<Span>, style: SpanStyle, ch: char) {
     text.push(ch);
     spans.push(Span {
         hidden: false,
+        reveal_at: None,
         style,
         text,
     });

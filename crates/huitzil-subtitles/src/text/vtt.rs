@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! WebVTT cue settings and cue text parser per <https://www.w3.org/TR/webvtt1/>.
-use super::{Placement, Span, SpanStyle, push_span};
+use super::{Placement, Span, SpanStyle, push_span_at};
 use std::collections::HashMap;
 
 /// Style overrides parsed from a WebVTT `STYLE` block (`::cue(.class) { ... }`).
@@ -390,11 +390,51 @@ fn stack_style(stack: &[Node]) -> SpanStyle {
     style
 }
 
-/// Parses WebVTT cue text per §6.4.
+/// Parses a WebVTT inline cue timestamp (`MM:SS.mmm` or `HH:MM:SS.mmm`) into microseconds.
+fn parse_vtt_timestamp_us(tag: &str) -> Option<i64> {
+    let (hms, ms_str) = tag.trim().split_once('.')?;
+    if ms_str.len() != 3 || !ms_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ms: i64 = ms_str.parse().ok()?;
+    let mut parts = hms.split(':');
+    let a = parts.next()?;
+    let b = parts.next()?;
+    let (h, m, s) = match parts.next() {
+        None => {
+            if a.len() < 2 || b.len() != 2 {
+                return None;
+            }
+            (0i64, a.parse::<i64>().ok()?, b.parse::<i64>().ok()?)
+        }
+        Some(c) => {
+            if parts.next().is_some() || a.len() < 2 || b.len() != 2 || c.len() != 2 {
+                return None;
+            }
+            (
+                a.parse::<i64>().ok()?,
+                b.parse::<i64>().ok()?,
+                c.parse::<i64>().ok()?,
+            )
+        }
+    };
+    if h < 0 || !(0..60).contains(&s) || (h > 0 && !(0..60).contains(&m)) || m < 0 {
+        return None;
+    }
+    let total_ms = h
+        .checked_mul(3_600_000)?
+        .checked_add(m.checked_mul(60_000)?)?
+        .checked_add(s * 1_000)?
+        .checked_add(ms)?;
+    total_ms.checked_mul(1_000)
+}
+
+/// Parses WebVTT cue text per §6.4, including inline `<MM:SS.mmm>` / `<HH:MM:SS.mmm>` reveal tags.
 fn parse_cue_text(mut input: &str, styles: &HashMap<String, ClassStyle>) -> Vec<Span> {
     let mut stack: Vec<Node> = Vec::new();
     let mut spans: Vec<Span> = Vec::new();
     let mut text = String::new();
+    let mut reveal_at: Option<i64> = None;
 
     while !input.is_empty() {
         let next = input.find(['<', '&']).unwrap_or(input.len());
@@ -427,8 +467,13 @@ fn parse_cue_text(mut input: &str, styles: &HashMap<String, ClassStyle>) -> Vec<
         if tag_body.is_empty() {
             continue;
         }
-        // TXT-D10: timestamp tags `<00:01.000>` start with an ASCII digit and are ignored.
+        // Inline WebVTT cue timestamp `<MM:SS.mmm>` / `<HH:MM:SS.mmm>` (karaoke / word reveal).
         if tag_body.as_bytes()[0].is_ascii_digit() {
+            if let Some(ts_us) = parse_vtt_timestamp_us(tag_body) {
+                push_span_at(&mut spans, stack_style(&stack), &text, reveal_at);
+                text.clear();
+                reveal_at = Some(ts_us);
+            }
             continue;
         }
 
@@ -442,12 +487,12 @@ fn parse_cue_text(mut input: &str, styles: &HashMap<String, ClassStyle>) -> Vec<
                     if kind == TagKind::Rt {
                         text.push(')');
                     }
-                    push_span(&mut spans, stack_style(&stack), &text);
+                    push_span_at(&mut spans, stack_style(&stack), &text, reveal_at);
                     text.clear();
                     stack.pop();
                 } else if kind == TagKind::Ruby && top.kind == TagKind::Rt {
                     text.push(')');
-                    push_span(&mut spans, stack_style(&stack), &text);
+                    push_span_at(&mut spans, stack_style(&stack), &text, reveal_at);
                     text.clear();
                     stack.pop();
                     stack.pop();
@@ -502,7 +547,7 @@ fn parse_cue_text(mut input: &str, styles: &HashMap<String, ClassStyle>) -> Vec<
             }
         }
 
-        push_span(&mut spans, stack_style(&stack), &text);
+        push_span_at(&mut spans, stack_style(&stack), &text, reveal_at);
         text.clear();
         stack.push(Node {
             kind,
@@ -521,7 +566,7 @@ fn parse_cue_text(mut input: &str, styles: &HashMap<String, ClassStyle>) -> Vec<
     if stack.iter().any(|n| n.kind == TagKind::Rt) {
         text.push(')');
     }
-    push_span(&mut spans, stack_style(&stack), &text);
+    push_span_at(&mut spans, stack_style(&stack), &text, reveal_at);
     spans
 }
 

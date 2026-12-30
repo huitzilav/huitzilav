@@ -80,6 +80,7 @@ pub(super) fn cues(screen: &Screen, time: i64, height: u32, font: f32) -> (Vec<C
             spans.push(Span {
                 style: run[0].style,
                 hidden: flash && time.rem_euclid(1_000_000) >= 500_000,
+                reveal_at: None,
                 text: run.iter().map(|c| c.ch).collect(),
             });
         }

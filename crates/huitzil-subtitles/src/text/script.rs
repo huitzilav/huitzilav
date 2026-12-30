@@ -352,10 +352,10 @@ fn write_spans(out: &mut String, spans: &[Span], base: EmittedStyle) {
             current = target;
         }
 
-        hidden = span.hidden;
-        if hidden {
+        if span.hidden && !hidden {
             out.push_str(r"{\alpha&HFF&}");
         }
+        hidden = span.hidden;
 
         // TXT-D05: escape literal characters so subtitle text cannot inject overrides or events.
         let mut chars = span.text.chars().peekable();

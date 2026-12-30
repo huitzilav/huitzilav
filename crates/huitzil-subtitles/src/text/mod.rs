@@ -84,6 +84,7 @@ pub(crate) struct SpanStyle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Span {
     pub hidden: bool,
+    pub reveal_at: Option<i64>,
     pub style: SpanStyle,
     pub text: String,
 }
@@ -257,7 +258,28 @@ impl Format for Text {
             self.generation = self.generation.wrapping_add(1);
         }
 
-        let until = self.cues.iter().map(|c| c.end).min();
+        for cue in &mut self.cues {
+            for span in &mut cue.spans {
+                if let Some(t) = span.reveal_at {
+                    let should_hide = t > time;
+                    if span.hidden != should_hide {
+                        span.hidden = should_hide;
+                        self.generation = self.generation.wrapping_add(1);
+                    }
+                }
+            }
+        }
+
+        let next_reveal = self
+            .cues
+            .iter()
+            .flat_map(|c| c.spans.iter())
+            .filter_map(|s| s.reveal_at.filter(|&t| t > time))
+            .min();
+        let until = match (self.cues.iter().map(|c| c.end).min(), next_reveal) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
 
         // TXT-D03: nothing to draw if there are no active cues or the picture is empty.
         if self.cues.is_empty() || size.0 == 0 || size.1 == 0 {
@@ -322,17 +344,24 @@ fn truncate_utf8(bytes: &[u8], max: usize) -> Cow<'_, str> {
 
 /// Appends text to `spans`, coalescing consecutive spans with the same style.
 fn push_span(spans: &mut Vec<Span>, style: SpanStyle, text: &str) {
+    push_span_at(spans, style, text, None);
+}
+
+/// Appends text to `spans` with an optional inline reveal timestamp (WebVTT karaoke).
+fn push_span_at(spans: &mut Vec<Span>, style: SpanStyle, text: &str, reveal_at: Option<i64>) {
     if text.is_empty() {
         return;
     }
     if let Some(last) = spans.last_mut()
         && last.style == style
+        && last.reveal_at == reveal_at
     {
         last.text.push_str(text);
         return;
     }
     spans.push(Span {
         hidden: false,
+        reveal_at,
         style,
         text: text.to_owned(),
     });

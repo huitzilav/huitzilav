@@ -382,12 +382,50 @@ fn txt_d10_vtt_tags_ruby_and_timestamps() {
     ))
     .unwrap();
     subs.draw(0, (1920, 1080)).unwrap();
-    let lines = dialogue_lines(&rec.lock().unwrap().scripts[0]);
+    let lines0 = dialogue_lines(&rec.lock().unwrap().scripts[0]);
     assert_eq!(
-        lines[0],
+        lines0[0],
+        "Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,\
+         {\\b1}bold{\\b0} {\\i1}it{\\i0} {\\u1}un{\\u0} 漢(かん) {\\alpha&HFF&}after ok"
+    );
+    assert_eq!(subs.next_change(), Some(1_234_000));
+
+    subs.draw(1_234_000, (1920, 1080)).unwrap();
+    let lines1 = dialogue_lines(&rec.lock().unwrap().scripts[1]);
+    assert_eq!(
+        lines1[0],
         "Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,\
          {\\b1}bold{\\b0} {\\i1}it{\\i0} {\\u1}un{\\u0} 漢(かん) after ok"
     );
+}
+
+#[test]
+fn vtt_inline_timestamps_reveal_words_in_sequence() {
+    let (r, rec) = fake_renderer();
+    let mut subs = Subtitles::text(&track(CodecId::WebVtt), r, TextStyle::default()).unwrap();
+    subs.push(&pkt(1000, 4000, b"One <00:02.000>two <00:00:03.500>three"))
+        .unwrap();
+
+    subs.draw(1_500_000, (1920, 1080)).unwrap();
+    assert_eq!(
+        dialogue_lines(&rec.lock().unwrap().scripts[0])[0],
+        "Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,One {\\alpha&HFF&}two three"
+    );
+    assert_eq!(subs.next_change(), Some(2_000_000));
+
+    subs.draw(2_000_000, (1920, 1080)).unwrap();
+    assert_eq!(
+        dialogue_lines(&rec.lock().unwrap().scripts[1])[0],
+        "Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,One two {\\alpha&HFF&}three"
+    );
+    assert_eq!(subs.next_change(), Some(3_500_000));
+
+    subs.draw(3_500_000, (1920, 1080)).unwrap();
+    assert_eq!(
+        dialogue_lines(&rec.lock().unwrap().scripts[2])[0],
+        "Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,One two three"
+    );
+    assert_eq!(subs.next_change(), Some(5_000_000));
 }
 
 #[test]
