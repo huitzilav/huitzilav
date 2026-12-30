@@ -339,8 +339,10 @@ fn jump_cancels_speculation_but_keeps_pin() {
         assert_eq!(src.read_at(8 * M as u64, &mut [0]).unwrap(), 1);
         if !pin {
             socket.set_nonblocking(true).unwrap();
-            wait_for_cache(|| {
-                matches!(socket.peek(&mut [0]), Ok(0)) || socket.take_error().unwrap().is_some()
+            // Closed with a reset if something was still unread. Windows says so each time, and only here.
+            wait_for_cache(|| match socket.peek(&mut [0]) {
+                Ok(n) => n == 0,
+                Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
             });
         }
         gate.store(true, Ordering::Release);
