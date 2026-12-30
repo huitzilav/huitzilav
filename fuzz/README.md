@@ -33,6 +33,7 @@ workspace: normal builds never see it.
 | `sup` | PGS subtitle files |
 | `audio` | PCM and FLAC packets, settings changes, cuts and resets |
 | `audio_alac` | ALAC settings, packets, settings changes, cuts and resets |
+| `audio_convert` | Changes of speakers and rate between any formats, in any cuts, with resets and the app's own table. Every sample is finite, and as many come out as there should be |
 | `audio_mp3` | MPEG audio packets for all three layers with resets |
 | `audio_profile` | `dts_profile`, `truehd_profile`, `eac3_profile` on the input, and `audio_profile` with the codec chosen by the first byte |
 | `audio_opus` | The Opus decoder of `huitzil-audio`, with the same steps as `audio_vorbis` |

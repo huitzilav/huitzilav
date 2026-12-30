@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 huitzil-audio = { path = "../crates/huitzil-audio" }
+huitzil-audio-convert = { path = "../crates/huitzil-audio-convert" }
 huitzil-packet-source = { path = "../crates/huitzil-packet-source", default-features = false }
 huitzil = { package = "huitzil-capi", path = "../crates/huitzil-capi", features = ["fuzzing"] }
 libfuzzer-sys = "0.4"
@@ -180,6 +181,13 @@ bench = false
 [[bin]]
 name = "audio"
 path = "fuzz_targets/audio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audio_convert"
+path = "fuzz_targets/audio_convert.rs"
 test = false
 doc = false
 bench = false

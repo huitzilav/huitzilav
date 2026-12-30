@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 container=$repo/crates/huitzil-container/tests/fixtures
 hls=$repo/crates/huitzil-hls/tests/fixtures
 
-for t in audio audio_alac audio_mp3 audio_opus audio_vorbis mp4 ts mkv capi client_saved file_source hls_playlist hls_demux hls_live http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup subtitle_images subtitle_text captions; do
+for t in audio audio_convert audio_alac audio_mp3 audio_opus audio_vorbis mp4 ts mkv capi client_saved file_source hls_playlist hls_demux hls_live http_parse http_answer http_plan http_pieces http_alt_svc http3_answer audio_profile rawaudio flac ogg wav avi subtitles sup subtitle_images subtitle_text captions; do
     mkdir -p "$FUZZ_DIR/$t/seeds" "$FUZZ_DIR/$t/corpus" "$FUZZ_DIR/$t/artifacts"
 done
 
