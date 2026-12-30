@@ -11,6 +11,27 @@ mod psi;
 mod video;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct IntHasher(u64);
+impl Hasher for IntHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x517cc1b727220a95) ^ u64::from(b);
+        }
+    }
+    fn write_u16(&mut self, i: u16) {
+        self.0 = u64::from(i).wrapping_mul(0x517cc1b727220a95);
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.0 = u64::from(i).wrapping_mul(0x517cc1b727220a95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+type IntMap<K, V> = HashMap<K, V, BuildHasherDefault<IntHasher>>;
 use std::fmt;
 
 use huitzil_core::{
@@ -555,9 +576,9 @@ pub struct TsDemuxer<S, A> {
     format: TsFormat,
     /// Exposed tracks in PAT/PMT order (frozen at end of `open`, TS-D08, TS-D09).
     tracks: Vec<Track>,
-    track_states: HashMap<u32, TrackState>,
+    track_states: IntMap<u32, TrackState>,
     /// PID -> primary track_id.
-    pid_to_track: HashMap<u16, u32>,
+    pid_to_track: IntMap<u16, u32>,
     /// PIDs that have a companion AC-3 core track (`0x1_0000 | pid`).
     truehd_core_pids: HashSet<u16>,
     /// TS-D35 live assembly bytes, excluding completed output.
@@ -643,8 +664,8 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             limits,
             format,
             tracks: Vec::new(),
-            track_states: HashMap::new(),
-            pid_to_track: HashMap::new(),
+            track_states: IntMap::default(),
+            pid_to_track: IntMap::default(),
             truehd_core_pids: HashSet::new(),
             assembly_bytes: 0,
             pes_states: Vec::new(),
