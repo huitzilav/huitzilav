@@ -14,6 +14,7 @@ pub struct Media {
     pub(crate) fields: Track,
     pub(crate) extra: Vec<u8>,
     pub(crate) dv: Vec<u8>,
+    pub(crate) first_keyframe: Vec<u8>,
 }
 impl Media {
     pub fn descriptor(&self) -> Track {
@@ -23,6 +24,10 @@ impl Media {
         }
         if !self.dv.is_empty() {
             t.dolby_vision = self.dv.as_ptr()
+        }
+        if !self.first_keyframe.is_empty() {
+            t.first_keyframe = self.first_keyframe.as_ptr();
+            t.first_keyframe_size = self.first_keyframe.len() as _;
         }
         t
     }
@@ -117,6 +122,7 @@ pub fn discover(e: &Engine) -> Result<Vec<Media>, i32> {
             fields,
             extra,
             dv,
+            first_keyframe: Vec::new(),
         })
     }
     if !tracks.iter().any(|m| m.fields.kind == HUITZIL_VIDEO) {

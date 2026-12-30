@@ -34,7 +34,7 @@ fn refused_tracks() {
         assert_eq!(describe(t, 0, None, None, false).err(), Some(UNSUPPORTED))
     };
     let v = &tracks[0];
-    for codec in [C::Av1, C::Vp9, C::Unknown(*b"encv")] {
+    for codec in [C::Vp8, C::Theora, C::Unknown(*b"encv")] {
         let mut t = v.clone();
         t.codec.codec = codec;
         check(&t);

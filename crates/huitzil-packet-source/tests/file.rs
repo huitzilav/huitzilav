@@ -22,6 +22,7 @@ const HDR_IN_PICTURE: &[u8] =
     include_bytes!("../../huitzil-container/tests/fixtures/mkv/hdr_in_picture.mkv");
 const SUB: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_subs_attach.mkv");
 const LINES: &[u8] = include_bytes!("../../../test-media/open/lines.mkv");
+const MPEG2: &[u8] = include_bytes!("../../../test-media/open/mpeg2-tff.mkv");
 
 #[derive(Default)]
 struct Control {
@@ -681,4 +682,33 @@ fn progressive_non_seekable_fmp4_reports_unknown_duration_and_plays() {
     cut.1.fail.store(cut.1.calls.load(SeqCst) + 1, SeqCst);
     while cut.read().is_ok() {}
     assert_eq!(cut.read(), Err(NETWORK));
+}
+
+#[test]
+fn step4_mpeg2_primes_first_keyframe_and_delivers_all_packets() {
+    let s = Session::new(MPEG2, 0, 0, 0);
+    s.open().unwrap();
+    let mut t = Track::new();
+    // SAFETY: s owns a live reference, t is initialized.
+    assert_eq!(unsafe { ((*api()).track)(s.0, 0, &mut t) }, OK);
+    assert_eq!(t.codec, 5);
+    assert_eq!(t.packaging, 0);
+    assert_ne!(t.valid & 16384, 0);
+    assert!(!t.first_keyframe.is_null() && t.first_keyframe_size > 0);
+    // SAFETY: first_keyframe points to first_keyframe_size valid bytes until release.
+    let primed = unsafe {
+        std::slice::from_raw_parts(t.first_keyframe, t.first_keyframe_size as usize).to_vec()
+    };
+
+    // First delivered video packet matches the primed first_keyframe bytes verbatim.
+    let mut p = Packet::new();
+    // SAFETY: s owns a live reference, p is initialized.
+    assert_eq!(unsafe { ((*api()).read)(s.0, &mut p) }, OK);
+    assert_eq!(p.track, 0);
+    assert_ne!(p.flags & 1, 0);
+    // SAFETY: p.data points to p.size valid bytes until free_packet.
+    let first_pkt = unsafe { std::slice::from_raw_parts(p.data, p.size as usize).to_vec() };
+    // SAFETY: token came from read.
+    unsafe { ((*api()).free_packet)(p.token) };
+    assert_eq!(first_pkt, primed);
 }

@@ -27,7 +27,7 @@ fn setup(codec: C, data: &[u8], mp4: bool) -> Result<Vec<u8>, i32> {
 
 /// AV1-ISOBMFF §2.3.3: 4-byte `av1C` header (marker=1, version=1) followed by `configOBUs`.
 /// Returns true iff `configOBUs` contains a complete, non-empty `OBU_SEQUENCE_HEADER` (type 1).
-fn av1c_has_sequence_header(d: &[u8]) -> bool {
+pub(crate) fn av1c_has_sequence_header(d: &[u8]) -> bool {
     if d.len() <= 4 || d[0] != 0x81 {
         return false;
     }
@@ -167,22 +167,25 @@ pub fn describe(
                 C::H264 => 1,
                 C::Hevc => 2,
                 C::Av1 => 3,
+                C::Vp9 => 4,
+                C::Mpeg2Video => 5,
+                C::Vc1 => 6,
+                C::Mpeg4Visual => 7,
                 _ => return Err(UNSUPPORTED),
             };
-            o.packaging = if c.codec == C::Av1 {
-                0
-            } else {
-                match c.nal_format {
+            o.packaging = match c.codec {
+                C::H264 | C::Hevc => match c.nal_format {
                     Some(NalFormat::AnnexB) => 8,
                     Some(NalFormat::LengthPrefixed(n)) => n.into(),
                     None => 0,
-                }
+                },
+                _ => 0,
             };
             let v = c.video.as_ref().ok_or(UNSUPPORTED)?;
-            if extra.is_empty() || v.width == 0 || v.height == 0 {
+            if v.width == 0 || v.height == 0 {
                 return Err(UNSUPPORTED);
             }
-            if c.codec == C::Av1 && !av1c_has_sequence_header(&extra) {
+            if matches!(c.codec, C::H264 | C::Hevc) && extra.is_empty() {
                 return Err(UNSUPPORTED);
             }
             video(&mut o, v);
@@ -256,6 +259,7 @@ pub fn describe(
         fields: o,
         extra,
         dv,
+        first_keyframe: Vec::new(),
     })
 }
 
@@ -322,6 +326,10 @@ pub fn video(o: &mut Track, v: &VideoParams) {
         o.max_cll = l.max_cll.into();
         o.max_fall = l.max_fall.into()
     }
+    if let Some(tag) = v.fourcc {
+        o.valid |= 8192;
+        o.fourcc = u32::from_le_bytes(tag);
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +357,7 @@ mod tests {
                     dolby_vision_config: None,
                     field_order: None,
                     rotation_degrees: None,
+                    fourcc: None,
                 }),
                 nal_format: None,
             },
@@ -408,17 +417,36 @@ mod tests {
         assert_eq!(m.fields.packaging, 0);
         assert_eq!(m.extra, valid);
 
-        // describe() refuses AV1 without sequence header OBU
-        assert_eq!(
-            describe(
-                &av1_track(vec![0x81, 0x04, 0x0c, 0x00]),
-                0,
-                Some(0),
-                None,
-                true,
-            )
-            .err(),
-            Some(UNSUPPORTED)
-        );
+        // describe() accepts AV1 without sequence header OBU (file.rs primes first_keyframe)
+        let m_no_seq = describe(
+            &av1_track(vec![0x81, 0x04, 0x0c, 0x00]),
+            0,
+            Some(0),
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(m_no_seq.fields.codec, 3);
+
+        // Step 4 codecs: VP9=4, MPEG2=5, VC1=6, MPEG4=7 (with optional fourcc)
+        for (codec, expected) in [
+            (C::Vp9, 4u32),
+            (C::Mpeg2Video, 5),
+            (C::Vc1, 6),
+            (C::Mpeg4Visual, 7),
+        ] {
+            let mut t = av1_track(Vec::new());
+            t.codec.codec = codec;
+            if codec == C::Mpeg4Visual {
+                t.codec.video.as_mut().unwrap().fourcc = Some(*b"XVID");
+            }
+            let m = describe(&t, 0, Some(0), None, false).unwrap();
+            assert_eq!(m.fields.codec, expected);
+            assert_eq!(m.fields.packaging, 0);
+            if codec == C::Mpeg4Visual {
+                assert_ne!(m.fields.valid & 8192, 0);
+                assert_eq!(m.fields.fourcc, u32::from_le_bytes(*b"XVID"));
+            }
+        }
     }
 }

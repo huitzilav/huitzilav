@@ -90,7 +90,8 @@ typedef struct huitzil_pks_state {                              /* short lock on
 } huitzil_pks_state;
 
 enum {
-    HUITZIL_PKS_VIDEO=1, HUITZIL_PKS_AUDIO=2, HUITZIL_PKS_H264=1, HUITZIL_PKS_HEVC=2, HUITZIL_PKS_AV1=3, HUITZIL_PKS_AAC=16,
+    HUITZIL_PKS_VIDEO=1, HUITZIL_PKS_AUDIO=2, HUITZIL_PKS_H264=1, HUITZIL_PKS_HEVC=2, HUITZIL_PKS_AV1=3,
+    HUITZIL_PKS_VP9=4, HUITZIL_PKS_MPEG2=5, HUITZIL_PKS_VC1=6, HUITZIL_PKS_MPEG4=7, HUITZIL_PKS_AAC=16,
     HUITZIL_PKS_AC3=17, HUITZIL_PKS_EAC3=18, HUITZIL_PKS_DTS=19, HUITZIL_PKS_TRUEHD=20, HUITZIL_PKS_FLAC=21,
     HUITZIL_PKS_OPUS=22, HUITZIL_PKS_VORBIS=23, HUITZIL_PKS_MP3=24, HUITZIL_PKS_MP2=25, HUITZIL_PKS_ALAC=26,
     HUITZIL_PKS_PCM=27, HUITZIL_PKS_DVD_SUB=48, HUITZIL_PKS_DVB_SUB=49, HUITZIL_PKS_PGS=50,
@@ -111,10 +112,11 @@ enum { HUITZIL_PKS_PROGRESSIVE=1, HUITZIL_PKS_TOP_FIRST, HUITZIL_PKS_BOTTOM_FIRS
 enum {
     HUITZIL_PKS_WIDTH=1, HUITZIL_PKS_HEIGHT=2, HUITZIL_PKS_FPS=4, HUITZIL_PKS_SAR=8, HUITZIL_PKS_FIELD_ORDER=16,
     HUITZIL_PKS_ROTATION=32, HUITZIL_PKS_COLOR=64, HUITZIL_PKS_FULL_RANGE=128, HUITZIL_PKS_MASTERING=256,
-    HUITZIL_PKS_LIGHT=512, HUITZIL_PKS_SAMPLE_RATE=1024, HUITZIL_PKS_CHANNELS=2048, HUITZIL_PKS_BITS=4096
+    HUITZIL_PKS_LIGHT=512, HUITZIL_PKS_SAMPLE_RATE=1024, HUITZIL_PKS_CHANNELS=2048, HUITZIL_PKS_BITS=4096,
+    HUITZIL_PKS_FOURCC=8192, HUITZIL_PKS_FIRST_KEYFRAME=16384
 };
 
-/* Video uses HUITZIL_PKS_NONE (AV1), a 1, 2 or 4 byte length prefix or Annex B (8).
+/* Video uses HUITZIL_PKS_NONE (AV1, VP9, MPEG-2, VC-1, MPEG-4), a 1, 2 or 4 byte length prefix or Annex B (8).
  * HUITZIL_PKS_ADTS means every AAC packet includes its ADTS header.
  * For ADTS, extradata is NULL and extradata_size is zero. Other audio uses HUITZIL_PKS_NONE.
  * File extradata is STREAMINFO (34 bytes) for FLAC, a complete alac box for ALAC,
@@ -137,8 +139,9 @@ typedef struct huitzil_pks_track {
     const uint8_t *dolby_vision; /* raw container record */
     uint64_t dolby_vision_size;
     uint32_t sample_rate, channels; /* for HE-AAC the output rate */
-    uint32_t bits_per_sample, pcm, flags, reserved32; /* bits: lossless sound only, 0 = lossy or not known */
-    uint64_t reserved[2];
+    uint32_t bits_per_sample, pcm, flags, fourcc; /* bits: lossless sound only; fourcc: LE 4-byte tag (HUITZIL_PKS_FOURCC) */
+    const uint8_t *first_keyframe; /* first video keyframe payload when primed (HUITZIL_PKS_FIRST_KEYFRAME) */
+    uint64_t first_keyframe_size;
 } huitzil_pks_track;
 
 typedef struct huitzil_pks_packet {
