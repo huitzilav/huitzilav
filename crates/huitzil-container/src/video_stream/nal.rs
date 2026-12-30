@@ -71,6 +71,10 @@ pub fn sanitize_length_prefixed(
     if valid_count == 0 {
         return None;
     }
+    // Start codes instead of lengths. Cutting would leave a few bytes of the picture.
+    if truncated_end.is_some() && matches!(sample, [0, 0, 1, ..] | [0, 0, 0, 1, ..]) {
+        return Some(Cow::Borrowed(sample));
+    }
 
     // H.264: drop a malformed leading IDR slice (type 5) if immediately followed by a real IDR.
     let drop_leading_idr = !hevc && valid_count >= 2 && {
@@ -161,6 +165,28 @@ mod tests {
         let res = sanitize_length_prefixed(CodecId::H264, 4, &sample).unwrap();
         assert!(matches!(res, Cow::Borrowed(_)));
         assert_eq!(res.as_ref(), sample.as_slice());
+    }
+
+    /// Start codes in a track that announces length fields: `00 00 00 01` reads as a unit of one byte.
+    #[test]
+    fn start_codes_are_left_alone() {
+        for code in [&[0u8, 0, 0, 1][..], &[0, 0, 1]] {
+            let h264 = [
+                code,
+                &[0x67, 0x64, 0, 0x28],
+                code,
+                &[0x65, 0x88, 0x84, 0x21],
+            ]
+            .concat();
+            let hevc = [code, &[0x40, 1, 0x0c, 1], code, &[0x26, 1, 0xaf, 0]].concat();
+            for (codec, sample) in [(CodecId::H264, h264), (CodecId::Hevc, hevc)] {
+                let res = sanitize_length_prefixed(codec, 4, &sample);
+                assert!(
+                    res.is_none_or(|r| r.as_ref() == sample),
+                    "{codec:?} {code:?}"
+                );
+            }
+        }
     }
 
     #[test]

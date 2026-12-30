@@ -166,6 +166,7 @@ pub(crate) struct PendingKeyframes {
     watched: Vec<VideoTrackWatch>,
     /// Tracks whose first picture in the film was looked at and says nothing more.
     looked: Vec<u32>,
+    packets_sanitized: u64,
 }
 
 #[cfg(any(feature = "isobmff", feature = "matroska"))]
@@ -174,6 +175,7 @@ impl PendingKeyframes {
         use huitzil_core::{CodecId, NalFormat, TrackKind};
         Self {
             looked: Vec::new(),
+            packets_sanitized: 0,
             watched: tracks
                 .iter()
                 .enumerate()
@@ -234,6 +236,10 @@ impl PendingKeyframes {
         }
     }
 
+    pub(crate) fn packets_sanitized(&self) -> u64 {
+        self.packets_sanitized
+    }
+
     pub(crate) fn observe(
         &mut self,
         tracks: &mut [huitzil_core::Track],
@@ -252,6 +258,7 @@ impl PendingKeyframes {
         match super::nal::sanitize_length_prefixed(w.codec, w.nal_len, packet.data.as_slice()) {
             Some(std::borrow::Cow::Borrowed(trimmed)) if trimmed.len() < orig_len => {
                 let new_len = trimmed.len();
+                self.packets_sanitized += 1;
                 match &mut packet.data {
                     huitzil_core::PacketBuf::Vec(v) => v.truncate(new_len),
                     huitzil_core::PacketBuf::Host(_) => {
@@ -261,6 +268,7 @@ impl PendingKeyframes {
                 }
             }
             Some(std::borrow::Cow::Owned(cleaned)) => {
+                self.packets_sanitized += 1;
                 packet.data = huitzil_core::PacketBuf::from_vec(cleaned);
             }
             _ => {}

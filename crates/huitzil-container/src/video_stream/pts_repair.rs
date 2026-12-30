@@ -42,8 +42,9 @@ pub struct PtsSample<'a> {
 impl PocConfig {
     /// Extracts POC parsing parameters from an `avcC` (H.264) or `hvcC` (HEVC) record.
     ///
-    /// Returns `None` fail-closed if the config is unsupported (e.g. H.264 `pic_order_cnt_type != 0`,
-    /// or HEVC with `dependent_slice_segments_enabled` / extra slice header bits where PPS is needed).
+    /// Returns `None` if the config is unsupported (e.g. H.264 `pic_order_cnt_type != 0`) and, MP4-D56,
+    /// if the header says that no picture is ever shown out of coding order: nothing to repair then,
+    /// and no reason to hold pictures back.
     #[must_use]
     pub fn from_extradata(codec: CodecId, extradata: &[u8]) -> Option<Self> {
         match codec {
@@ -106,6 +107,9 @@ impl PocConfig {
         let _pic_width_in_mbs_minus1 = b.ue()?;
         let _pic_height_in_map_units_minus1 = b.ue()?;
         let frame_mbs_only = b.flag()?;
+        if h264_reorder_frames(&mut b, frame_mbs_only) == Some(0) {
+            return None;
+        }
         Some(Self::H264 {
             frame_num_bits: (log2_max_frame_num_minus4 + 4) as u8,
             poc_lsb_bits: (log2_max_poc_lsb_minus4 + 4) as u8,
@@ -140,6 +144,17 @@ impl PocConfig {
         let _bit_depth_chroma = b.ue()?;
         let log2_max_poc_lsb_minus4 = b.ue()?;
         if log2_max_poc_lsb_minus4 > 12 {
+            return None;
+        }
+        // The last entry is the one for the whole stream.
+        let first = if b.flag()? { 0 } else { max_sub_layers_minus1 };
+        let mut max_num_reorder_pics = 0;
+        for _ in first..=max_sub_layers_minus1 {
+            let _max_dec_pic_buffering_minus1 = b.ue()?;
+            max_num_reorder_pics = b.ue()?;
+            let _max_latency_increase_plus1 = b.ue()?;
+        }
+        if max_num_reorder_pics == 0 {
             return None;
         }
         let (dependent_slice_segments_enabled, num_extra_slice_header_bits) =
@@ -353,6 +368,7 @@ pub struct PtsRepairer {
     ready: VecDeque<Packet>,
     prev_msb: i64,
     prev_lsb: i64,
+    repaired_count: u64,
     disabled: bool,
 }
 
@@ -369,8 +385,15 @@ impl PtsRepairer {
             ready: VecDeque::new(),
             prev_msb: 0,
             prev_lsb: 0,
+            repaired_count: 0,
             disabled: false,
         }
+    }
+
+    /// Number of packets whose PTS was actually changed by POC repair.
+    #[must_use]
+    pub fn repaired_count(&self) -> u64 {
+        self.repaired_count
     }
 
     /// Resets buffered state (call on seek).
@@ -484,6 +507,9 @@ impl PtsRepairer {
                 .collect();
             if let Some(repaired) = repair_coding_order_pts(self.cfg, self.nal_format, &samples) {
                 for ((p, _), new_pts) in self.pending[..n].iter_mut().zip(repaired) {
+                    if p.pts != Some(new_pts) {
+                        self.repaired_count += 1;
+                    }
                     p.pts = Some(new_pts);
                 }
             }
@@ -492,6 +518,30 @@ impl PtsRepairer {
             self.ready.push_back(p);
         }
     }
+}
+
+/// H.264 E.1.1 `max_num_reorder_frames`, read on from behind `frame_mbs_only_flag`. `None` if the header doesn't say.
+fn h264_reorder_frames(b: &mut BitReader<'_>, frame_mbs_only: bool) -> Option<u32> {
+    b.skip(if frame_mbs_only { 1 } else { 2 })?; // mb_adaptive_frame_field, direct_8x8_inference
+    if b.flag()? {
+        for _ in 0..4 {
+            b.ue()?; // frame cropping
+        }
+    }
+    if !b.clone().flag()? {
+        return None;
+    }
+    // Both leave the reader behind their fields, whatever they find there.
+    let _rate = super::vui(b, false, &mut super::Vui::default(), &[]);
+    let _delay = super::pic_struct_delay(b);
+    if !b.flag()? {
+        return None;
+    }
+    b.skip(1)?; // motion_vectors_over_pic_boundaries_flag
+    for _ in 0..4 {
+        b.ue()?; // sizes and motion vector lengths
+    }
+    b.ue()
 }
 
 fn first_avcc_sps(extradata: &[u8]) -> Option<&[u8]> {
@@ -649,6 +699,54 @@ mod tests {
         let mut nal = vec![if is_idr { 0x65 } else { 0x41 }];
         nal.extend(w.finish());
         lp4(&nal)
+    }
+
+    /// MP4-D56. What the header says about the order decides whether there is anything to do.
+    #[test]
+    fn header_without_reordering_needs_no_repair() {
+        for hevc in [false, true] {
+            for (reordered, wanted) in [(0, false), (2, true)] {
+                let mut w = BitWriter::new();
+                if hevc {
+                    w.put_bits(0x4201, 16); // NAL header
+                    w.put_bits(1, 8); // VPS 0, one layer, nested
+                    w.put_bits(u32::MAX, 32);
+                    w.put_bits(u32::MAX, 32);
+                    w.put_bits(u32::MAX, 32); // profile and level
+                    for v in [0, 1, 64, 64] {
+                        w.put_ue(v); // SPS 0, 4:2:0, size
+                    }
+                    w.put_bits(0, 1); // no window
+                    for v in [0, 0, 4] {
+                        w.put_ue(v); // depths, POC of 8 bits
+                    }
+                    w.put_bits(1, 1);
+                    for v in [4, reordered, 0] {
+                        w.put_ue(v);
+                    }
+                    w.put_bits(1, 1);
+                    let cfg = PocConfig::from_hevc_sps_pps(&w.finish(), None);
+                    assert_eq!(cfg.is_some(), wanted, "HEVC {reordered}");
+                } else {
+                    w.put_bits(0x67, 8); // NAL header
+                    w.put_bits(0x4d_4028, 24); // Main
+                    for v in [0, 0, 0, 0, 2] {
+                        w.put_ue(v); // SPS 0, frame_num and POC of 4 bits, references
+                    }
+                    w.put_bits(0, 1);
+                    w.put_ue(3);
+                    w.put_ue(3); // size
+                    w.put_bits(0b1101_0000_0000, 12); // frames only, direct, no crop, VUI with nothing up to the restriction
+                    w.put_bits(0b11, 2); // restriction, vectors over the edge
+                    for v in [0, 0, 10, 10, reordered, 4] {
+                        w.put_ue(v);
+                    }
+                    w.put_bits(1, 1);
+                    let cfg = PocConfig::from_h264_sps(&w.finish());
+                    assert_eq!(cfg.is_some(), wanted, "H.264 {reordered}");
+                }
+            }
+        }
     }
 
     #[test]

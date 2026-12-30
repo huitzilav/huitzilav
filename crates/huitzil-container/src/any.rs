@@ -216,6 +216,22 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
             _ => {}
         }
     }
+    /// Counts of automatic packet/timestamp repairs performed so far.
+    #[must_use]
+    pub fn repair_stats(&self) -> crate::RepairStats {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "matroska")]
+            Self::Mkv(d) => crate::RepairStats {
+                packets_sanitized: d.pending_keyframes.packets_sanitized(),
+                pts_repaired: 0,
+            },
+            #[cfg(feature = "isobmff")]
+            Self::Mp4(d) => d.repair_stats(),
+            _ => crate::RepairStats::default(),
+        }
+    }
+
     /// Return None at EOF or (for MKV and MP4) if the next payload exceeds the remaining budget.
     pub fn read_bounded(&mut self, _budget: usize) -> Result<Option<Packet>, Error> {
         #[allow(unreachable_patterns)]

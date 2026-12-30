@@ -17,6 +17,15 @@ pub use video_stream::nal::sanitize_length_prefixed;
 pub use video_stream::pts_repair::{
     PocConfig, PtsRepairer, PtsSample, SamplePoc, repair_coding_order_pts,
 };
+
+/// Counts of automatic bitstream/timestamp repairs performed while reading a container.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RepairStats {
+    /// Video packets whose length-prefixed NAL chain was trimmed or sanitized.
+    pub packets_sanitized: u64,
+    /// Video packets whose presentation timestamp was rebuilt from slice-header POC.
+    pub pts_repaired: u64,
+}
 /// Result of a demuxer `seek` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeekOutcome {

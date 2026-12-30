@@ -2092,6 +2092,19 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         }
     }
 
+    /// Returns counts of automatic packet/timestamp repairs performed so far.
+    #[must_use]
+    pub fn repair_stats(&self) -> crate::RepairStats {
+        crate::RepairStats {
+            packets_sanitized: self.pending_keyframes.packets_sanitized(),
+            pts_repaired: self
+                .pts_repairers
+                .iter()
+                .map(|(_, r)| r.repaired_count())
+                .sum(),
+        }
+    }
+
     /// Reads the next packet. Within each track, packets are always emitted in decode order.
     /// Returns `Ok(None)` at end of stream.
     pub fn read_packet(&mut self) -> Result<Option<Packet>, Error> {

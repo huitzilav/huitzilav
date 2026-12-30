@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+#[derive(Clone)]
 pub(super) struct BitReader<'a> {
     data: &'a [u8],
     bit_pos: usize,
