@@ -66,6 +66,7 @@ Some sources name files that are not in this repository: `10_fragments.mp4`, `21
 | `MP4-D57` | Registered object types (mp4ra.org) | The object type in the `esds` of an `mp4v` entry names the codec: 0x20 or no `esds` MPEG-4 Visual, 0x60 to 0x65 MPEG-2, 0x6A MPEG-1. All others (MJPEG, PNG) are unknown and keep the name of the entry. | `mp4v_object_types` |
 | `MP4-D58` | Own choice (waiting packets) | A seek drops the pictures that wait for their times (MP4-D56), and a sample to be read again, only once its new place is certain. A seek by the sample tables that fails or is interrupted loses none. `resume` drops them when it takes over the new source. | `a_failed_seek_loses_no_waiting_picture`, `a_new_connection_gives_every_picture_once` |
 | `MP4-D59` | Own choice (budget) | `read_bounded` also keeps to its budget with a picture that has waited for its time. | `waiting_pictures_keep_to_the_budget` |
+| `MP4-D60` | Own choice (last slice) | If cutting at a broken length (MP4-D56) would leave no slice, the packet stays as it is and isn't counted. | `a_picture_never_loses_its_only_slice` |
 
 ### MP4-D40 — Decoder configuration at open
 

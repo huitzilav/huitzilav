@@ -2,7 +2,7 @@
 //! Fail-closed sanitization for length-prefixed H.264/HEVC NAL chains.
 //!
 //! Guards hardware decoders against:
-//! - Overrunning NAL length chains (truncated cleanly at the last complete NAL).
+//! - Overrunning NAL length chains (truncated cleanly at the last complete NAL, if a slice is left).
 //! - Incomplete 1-byte HEVC NAL headers (dropped while keeping valid NALs).
 //! - Malformed leading H.264 IDR slices immediately followed by a valid IDR slice.
 use crate::bits::BitReader;
@@ -13,6 +13,7 @@ use std::borrow::Cow;
 ///
 /// - Returns `Some(Cow::Borrowed(sample))` with zero allocation when every NAL is well-formed.
 /// - Returns `Some(Cow::Borrowed(&sample[..end]))` when only a trailing overrun was trimmed.
+///   A picture whose only slice would be trimmed stays as it is.
 /// - Returns `Some(Cow::Owned(cleaned))` when an interior incomplete HEVC NAL or bogus leading
 ///   H.264 IDR unit was removed.
 /// - Returns `None` when no valid NAL remains (caller may drop the sample).
@@ -76,6 +77,14 @@ pub fn sanitize_length_prefixed(
         return Some(Cow::Borrowed(sample));
     }
 
+    // MP4-D60. The picture is in the part that would go. Its decoder may still find it there.
+    if let Some(end) = truncated_end
+        && sample.len() - end > n
+        && !has_slice(hevc, nal_length_size, &sample[..end])
+    {
+        return Some(Cow::Borrowed(sample));
+    }
+
     // H.264: drop a malformed leading IDR slice (type 5) if immediately followed by a real IDR.
     let drop_leading_idr = !hevc && valid_count >= 2 && {
         let first_nal = &sample[first_two[0].0 + n..first_two[0].1];
@@ -119,6 +128,19 @@ pub fn sanitize_length_prefixed(
         return None;
     }
     Some(Cow::Owned(out))
+}
+
+fn has_slice(hevc: bool, nal_length_size: u8, units: &[u8]) -> bool {
+    let mut found = false;
+    let format = Some(huitzil_core::NalFormat::LengthPrefixed(nal_length_size));
+    super::visit_nals(format, units, |nal| {
+        found |= match nal.first() {
+            Some(h) if hevc => nal.len() > 1 && h >> 1 & 63 <= 31,
+            Some(h) => matches!(h & 31, 1..=5),
+            None => false,
+        }
+    });
+    found
 }
 
 /// Checks the first few Exp-Golomb fields of an H.264 slice header:

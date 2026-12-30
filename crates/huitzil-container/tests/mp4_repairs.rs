@@ -114,27 +114,48 @@ fn waiting_pictures_keep_to_the_budget() {
     assert_eq!(d.read_packet().unwrap(), None);
 }
 
+/// The first picture of the film: a unit with the encoder's settings, then one slice.
+fn first_picture() -> (Packet, usize) {
+    let (packets, _) = read(REORDERED);
+    let first = packets.into_iter().find(|p| p.track_id == 1).unwrap();
+    let slice = 4 + u32::from_be_bytes(first.data[..4].try_into().unwrap()) as usize;
+    assert!(slice < first.data.len());
+    (first, slice)
+}
+
+/// Reads the film with other bytes in its first picture.
+fn read_patched(patches: &[(usize, &[u8])]) -> (Packet, RepairStats) {
+    let (first, _) = first_picture();
+    let mut film = REORDERED.to_vec();
+    for (at, bytes) in patches {
+        film[first.pos as usize + at..][..bytes.len()].copy_from_slice(bytes);
+    }
+    let (packets, stats) = read(&film);
+    let picture = packets.into_iter().find(|p| p.track_id == 1).unwrap();
+    (picture, stats)
+}
+
 #[test]
 fn a_broken_length_is_cut_off_and_counted() {
-    let (packets, _) = read(REORDERED);
-    let film = |at: u64, bytes: [u8; 4]| {
-        let mut film = REORDERED.to_vec();
-        film[at as usize..][..4].copy_from_slice(&bytes);
-        film
-    };
-    // The first packet holds a unit with the encoder's settings and the picture.
-    let first = packets.iter().find(|p| p.track_id == 1).unwrap();
-    let length =
-        |at: usize| u32::from_be_bytes(first.data[at..at + 4].try_into().unwrap()) as usize;
-    let second = 4 + length(0);
-    assert!(second < first.data.len());
-    let (cut, stats) = read(&film(first.pos + second as u64, [0, 0xff, 0xff, 0xff]));
+    let (first, slice) = first_picture();
+    // The slice ends early, and what follows has no sensible length.
+    let short = first.data.len() - slice - 4 - 20;
+    let (cut, stats) = read_patched(&[
+        (slice, &(short as u32).to_be_bytes()),
+        (slice + 4 + short, &[0, 0xff, 0xff, 0xff]),
+    ]);
     assert_eq!(stats.packets_sanitized, 1);
-    let cut = cut.iter().find(|p| p.track_id == 1).unwrap();
-    assert_eq!(&cut.data[..], &first.data[..second]);
-    // Nothing readable is left: the packet stays as it is, whoever decodes it may know more.
-    let (kept, stats) = read(&film(first.pos, [0, 0xff, 0xff, 0xff]));
-    assert_eq!(stats.packets_sanitized, 0);
-    let kept = kept.iter().find(|p| p.track_id == 1).unwrap();
-    assert_eq!(kept.data.len(), first.data.len());
+    assert_eq!(cut.data.len(), slice + 4 + short);
+    assert_eq!(cut.data[slice + 4..], first.data[slice + 4..][..short]);
+}
+
+/// MP4-D60. Whoever decodes the packet may know more about it than its lengths say.
+#[test]
+fn a_picture_never_loses_its_only_slice() {
+    let (first, slice) = first_picture();
+    for at in [0, slice] {
+        let (kept, stats) = read_patched(&[(at, &[0, 0xff, 0xff, 0xff])]);
+        assert_eq!(stats.packets_sanitized, 0);
+        assert_eq!(kept.data.len(), first.data.len());
+    }
 }

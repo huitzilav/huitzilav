@@ -37,7 +37,11 @@ fn repairs_are_counted() {
     let first = segment.windows(4).position(|w| w == b"mdat").unwrap() + 4;
     let length = u32::from_be_bytes(segment[first..first + 4].try_into().unwrap());
     let second = first + 4 + length as usize;
-    segment[second..second + 4].copy_from_slice(&[0, 0xff, 0xff, 0xff]);
+    let length = u32::from_be_bytes(segment[second..second + 4].try_into().unwrap());
+    // The image ends early, and what follows has no sensible length.
+    segment[second..second + 4].copy_from_slice(&(length - 24).to_be_bytes());
+    let rest = second + 4 + length as usize - 24;
+    segment[rest..rest + 4].copy_from_slice(&[0, 0xff, 0xff, 0xff]);
     let s = Session::new(script, Config::new());
     s.info().unwrap();
     assert_eq!(s.drain().1, END);
