@@ -32,12 +32,12 @@ impl InitCache {
         }
     }
 
-    fn finish(&mut self, map: &Arc<SegmentMap>, size: Option<u64>) {
+    /// `read` is how much came from a source of `size`, which is more than was kept if encrypted.
+    fn finish(&mut self, map: &Arc<SegmentMap>, size: Option<u64>, read: u64) {
         if let Self::Loading(bytes) = self {
-            let len = bytes.len() as u64;
-            if len > 0
-                && size.is_none_or(|n| n == len)
-                && map.byte_range.is_none_or(|(_, n)| n == len)
+            if !bytes.is_empty()
+                && size.is_none_or(|n| n == read)
+                && map.byte_range.is_none_or(|(_, n)| n == read)
             {
                 *self = Self::Ready(map.clone(), std::mem::take(bytes));
             } else {
@@ -55,10 +55,16 @@ impl<F: SegmentFetcher> SharedChain<F> {
             buf[..n].copy_from_slice(&rest[..n]);
             return Ok(n);
         }
-        let Some(map) = &self.run_map else {
+        let Some(map) = self.run_map.clone() else {
             return Ok(0);
         };
         if self.init_source.is_none() {
+            // The order of requests is the key first, then the setup segment with its first segment.
+            // `check_encryption` made sure that there is an IV.
+            self.init_decrypt = match &map.key {
+                Some(key) => Some((self.decryptor(key, 0)?, 0)),
+                None => None,
+            };
             let init = SegmentRequest {
                 uri: &map.uri,
                 byte_range: map.byte_range,
@@ -79,15 +85,33 @@ impl<F: SegmentFetcher> SharedChain<F> {
             } else {
                 self.fetcher.open(&init)?
             };
-            if self.init_pos > 0 && !src.seekable() {
+            if let Some((decrypt, pos)) = &mut self.init_decrypt {
+                // Decrypting starts again at the front.
+                let mut left = self.init_pos;
+                let mut skipped = [0; 4096];
+                while left > 0 {
+                    let n = left.min(skipped.len() as u64) as usize;
+                    match read_decrypted(&mut src, decrypt, pos, &mut skipped[..n]) {
+                        Ok(0) => break,
+                        Ok(n) => left -= n as u64,
+                        Err(e) => return Err(self.signal(e)),
+                    }
+                }
+            } else if self.init_pos > 0 && !src.seekable() {
                 skip_forward_bytes(&mut src, self.init_pos)?;
             }
             self.init_source = Some(src);
         }
         let src = self.init_source.as_mut().unwrap();
-        match src.read_at(self.init_pos, buf) {
+        let read = match &mut self.init_decrypt {
+            Some((decrypt, pos)) => read_decrypted(src, decrypt, pos, buf),
+            None => src.read_at(self.init_pos, buf).map_err(Error::Io),
+        };
+        match read {
             Ok(0) => {
-                self.init_cache.finish(map, src.size());
+                let read = self.init_decrypt.as_ref().map(|(_, pos)| *pos);
+                self.init_cache
+                    .finish(&map, src.size(), read.unwrap_or(self.init_pos));
                 Ok(0)
             }
             Ok(n) => {
@@ -98,9 +122,28 @@ impl<F: SegmentFetcher> SharedChain<F> {
                 // HLS-D17: resume at init_pos but never publish a spliced map.
                 self.init_cache = InitCache::Disabled;
                 self.init_source = None;
-                Err(e)
+                Err(self.signal(e))
             }
         }
+    }
+}
+
+/// Reads on in an encrypted setup segment, of which `pos` bytes were read.
+fn read_decrypted(
+    src: &mut impl ByteSource,
+    decrypt: &mut SegDecrypt,
+    pos: &mut u64,
+    buf: &mut [u8],
+) -> Result<usize, Error> {
+    let mut encrypted = [0; 4096];
+    loop {
+        let n = decrypt.take(buf);
+        if n > 0 || decrypt.eof {
+            return Ok(n);
+        }
+        let n = src.read_at(*pos, &mut encrypted)?;
+        *pos += n as u64;
+        decrypt.feed(&encrypted[..n])?;
     }
 }
 
@@ -109,21 +152,22 @@ fn incomplete_or_large_map_never_becomes_ready() {
     let map = Arc::new(SegmentMap {
         uri: "init".into(),
         byte_range: None,
+        key: None,
     });
     let mut cache = InitCache::default();
     cache.begin(&map);
     cache.append(b"ab", 4);
-    cache.finish(&map, Some(3));
+    cache.finish(&map, Some(3), 2);
     assert!(matches!(cache, InitCache::Disabled));
     cache.begin(&map);
     cache.append(b"ab", 4);
     cache.append(b"cde", 4);
-    cache.finish(&map, None);
+    cache.finish(&map, None, 5);
     assert!(matches!(cache, InitCache::Disabled));
     cache.begin(&map);
     cache.append(b"ab", 4);
     cache.begin(&map); // abandoned mid-read
     cache.append(b"cd", 4);
-    cache.finish(&map, None);
+    cache.finish(&map, None, 2);
     assert!(matches!(cache, InitCache::Ready(_, bytes) if bytes == b"cd"));
 }

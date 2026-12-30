@@ -9,7 +9,7 @@ Every behaviour, recovery, or design choice in `huitzil-hls` is recorded here an
 | `HLS-D03` | draft-pantos-hls-rfc8216bis-22 §4.4.3.8 | `EXT-X-DEFINE` supports `NAME`/`VALUE`, `QUERYPARAM` (extracted from the playlist URI's query string), and `IMPORT` (from an optional parent multivariant playlist define map). `{$name}` references are substituted in URIs and quoted attribute strings. | `crates/huitzil-hls/src/playlist.rs::tests::define_name_queryparam_and_import` |
 | `HLS-D04` | RFC 3986 §5.2 | Segment, `EXT-X-MAP`, and variant URIs are resolved against the playlist URI using RFC 3986 §5.2 reference resolution and dot-segment removal. | `crates/huitzil-hls/src/uri.rs::tests::resolve_rfc3986_cases` |
 | `HLS-D05` | Own choice (credential hygiene) | Playlist and segment URIs and query strings are never included in `Error` messages or `Diagnostic` records; errors carry at most the segment sequence number. | `crates/huitzil-hls/tests/hls_tests.rs::error_messages_never_leak_uri_or_query` |
-| `HLS-D06` | Own choice (encryption out of scope) | If any `EXT-X-KEY` has a `METHOD` other than `NONE`, `HlsDemuxer::open` returns `Error::Unsupported("encrypted HLS stream")`. | `crates/huitzil-hls/tests/hls_tests.rs::encrypted_playlist_returns_unsupported` |
+| `HLS-D06` | RFC 8216 §4.3.2.4 and own choice (which encryption) | Segments with `METHOD=AES-128` and the identity key format are decrypted, with the sequence number as IV if the tag has none (RFC 8216 §5.2). Any other `METHOD` than `NONE` and any other `KEYFORMAT` give `Error::Unsupported("encrypted HLS stream")`, at the open and when a reload brings one. The C interface opens no encrypted list at all. | `crates/huitzil-hls/tests/hls_tests.rs::{encrypted_playlist_returns_unsupported,aes128_like_the_plain_segments,aes128_goes_on_after_a_failed_skip}` |
 | `HLS-D07` | Own choice (segment format sniffing) | Segment format is detected per run: `EXT-X-MAP` selects fMP4; otherwise the first bytes are sniffed for MPEG-TS (`0x47` every 188 bytes) or ISOBMFF boxes (`ftyp`/`styp`/`moov`/`moof`/`sidx`). Packed audio (ID3/ADTS) or unknown formats return `Error::Unsupported`. | `crates/huitzil-hls/tests/hls_tests.rs::parity_ts_and_fmp4_fixtures` |
 | `HLS-D08` | Own choice (forward-only segment chaining) | Segments within a continuous run are chained into a single forward-only (`seekable() == false`) `ByteSource` (with the `EXT-X-MAP` init segment prepended for fMP4) and fed to `Mp4Demuxer` or `TsDemuxer`. The last complete init segment is reusable by resolved URI and byte range up to the smaller of 1 MiB and `Limits::max_box_size`. Failed or interrupted reads and lengths inconsistent with the source or range are never cached. Crossing a segment boundary opens the next segment on demand. Opening a TS run first asks for a few packets only, or a run of tiny segments would be fetched up to 64 KiB before the first one is looked at. | `crates/huitzil-hls/tests/hls_tests.rs::parity_ts_and_fmp4_fixtures`, `live/tiny.rs::skips_ask_only_for_segments_they_need` |
 | `HLS-D09` | Own choice (bounded look-ahead) | At most one segment ahead of the active segment is announced via `SegmentFetcher::upcoming` when the current segment is opened. An uncached init may announce the run’s first requested media segment before reading the init. During the open and during seeks, including step-backs, further segments are opened on demand and the successor of the active segment is announced only afterwards, so that it doesn't compete for bandwidth. Older hints are superseded and media opens remain authoritative; the adapter never prefetches further ahead to avoid restarting server-side transcodes. | `crates/huitzil-hls/tests/hls_tests.rs::upcoming_is_at_most_one_ahead`, `growing.rs::open_announces_the_next_segment_last` |
@@ -242,6 +242,14 @@ setup segment was read, when the first byte of the first media segment came, and
 segment for example. Only the first run of each step counts, so a later skip changes nothing.
 
 Tests: times_of_the_opening
+
+## HLS-D47 — Encrypted setup segments (RFC 8216 §4.3.2.5)
+
+With `EXT-X-KEY:METHOD=AES-128` before an `EXT-X-MAP`, the setup segment is encrypted as a whole. `SegmentMap::key` keeps that key, because the segments after it can
+have another one. So the same address after a change of key counts as another setup segment. The IV has to be in the tag: without one the list is refused with
+`Error::Unsupported`. After a lost connection decrypting starts again at the front, and what was handed out already is skipped.
+
+Tests: `aes128_setup_segments_with_changing_keys`
 
 ## HLS-D49 — Character references in a DASH manifest (XML 1.0 §§2.2, 4.1, 4.6)
 

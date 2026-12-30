@@ -79,14 +79,7 @@ impl Listed {
 
     // HLS-D36. Only a consecutive series of older snapshots means a restart.
     pub(super) fn merge(&mut self, mut p: MediaPlaylist, cursor: usize) -> Result<bool, Error> {
-        if p.segments.iter().any(|s| {
-            s.key
-                .as_ref()
-                .is_some_and(|k| k.is_unsupported_encryption())
-        }) {
-            self.stale = 0;
-            return Err(Error::Unsupported("encrypted HLS stream"));
-        }
+        check_encryption(&p.segments).inspect_err(|_| self.stale = 0)?;
         if p.segments.is_empty() {
             let changed = p.end_list && !self.end_list;
             self.end_list |= p.end_list;

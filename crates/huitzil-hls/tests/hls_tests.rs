@@ -501,9 +501,8 @@ fn encrypted_playlist_returns_unsupported() {
 
 type Files = std::collections::HashMap<String, Vec<u8>>;
 
-/// The segments of `ts_vod` as they are and encrypted, each with a list of its own.
-fn encrypted_vod() -> (Files, [MediaPlaylist; 2]) {
-    // Minimal FIPS 197 AES-128-CBC + PKCS#7 encryptor for test fixture encryption.
+/// Minimal FIPS 197 AES-128-CBC + PKCS#7 encryptor for test fixture encryption.
+fn encrypt_cbc(key: [u8; 16], mut iv: [u8; 16], plain: &[u8]) -> Vec<u8> {
     const SBOX: [u8; 256] = [
         0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab,
         0x76, 0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4,
@@ -526,73 +525,81 @@ fn encrypted_vod() -> (Files, [MediaPlaylist; 2]) {
     ];
     const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
     let xtime = |x: u8| (x << 1) ^ (((x >> 7) & 1) * 0x1b);
-    let encrypt_cbc = |key: [u8; 16], mut iv: [u8; 16], plain: &[u8]| -> Vec<u8> {
-        let mut rk = [[0u8; 16]; 11];
-        rk[0] = key;
-        for r in 1..=10 {
-            let p = rk[r - 1];
-            let mut t = [
-                SBOX[usize::from(p[13])] ^ RCON[r - 1],
-                SBOX[usize::from(p[14])],
-                SBOX[usize::from(p[15])],
-                SBOX[usize::from(p[12])],
-            ];
+    let mut rk = [[0u8; 16]; 11];
+    rk[0] = key;
+    for r in 1..=10 {
+        let p = rk[r - 1];
+        let mut t = [
+            SBOX[usize::from(p[13])] ^ RCON[r - 1],
+            SBOX[usize::from(p[14])],
+            SBOX[usize::from(p[15])],
+            SBOX[usize::from(p[12])],
+        ];
+        for i in 0..4 {
+            t[i] ^= p[i];
+        }
+        rk[r][0..4].copy_from_slice(&t);
+        for w in 1..4 {
             for i in 0..4 {
-                t[i] ^= p[i];
-            }
-            rk[r][0..4].copy_from_slice(&t);
-            for w in 1..4 {
-                for i in 0..4 {
-                    rk[r][w * 4 + i] = rk[r][(w - 1) * 4 + i] ^ p[w * 4 + i];
-                }
+                rk[r][w * 4 + i] = rk[r][(w - 1) * 4 + i] ^ p[w * 4 + i];
             }
         }
-        let pad = 16 - (plain.len() % 16);
-        let mut padded = plain.to_vec();
-        padded.resize(plain.len() + pad, pad as u8);
-        let mut out = Vec::with_capacity(padded.len());
-        for &chunk in padded.as_chunks::<16>().0 {
-            let mut s = chunk;
-            for i in 0..16 {
-                s[i] ^= iv[i] ^ rk[0][i];
-            }
-            for (r, round_key) in rk.iter().enumerate().skip(1) {
-                for b in &mut s {
-                    *b = SBOX[usize::from(*b)];
-                }
-                // ShiftRows
-                let t = s[1];
-                s[1] = s[5];
-                s[5] = s[9];
-                s[9] = s[13];
-                s[13] = t;
-                s.swap(2, 10);
-                s.swap(6, 14);
-                let t = s[15];
-                s[15] = s[11];
-                s[11] = s[7];
-                s[7] = s[3];
-                s[3] = t;
-                if r < 10 {
-                    for col in s.as_chunks_mut::<4>().0 {
-                        let (a0, a1, a2, a3) = (col[0], col[1], col[2], col[3]);
-                        let tmp = a0 ^ a1 ^ a2 ^ a3;
-                        col[0] ^= tmp ^ xtime(a0 ^ a1);
-                        col[1] ^= tmp ^ xtime(a1 ^ a2);
-                        col[2] ^= tmp ^ xtime(a2 ^ a3);
-                        col[3] ^= tmp ^ xtime(a3 ^ a0);
-                    }
-                }
-                for (b, &k) in s.iter_mut().zip(round_key.iter()) {
-                    *b ^= k;
-                }
-            }
-            iv = s;
-            out.extend_from_slice(&s);
+    }
+    let pad = 16 - (plain.len() % 16);
+    let mut padded = plain.to_vec();
+    padded.resize(plain.len() + pad, pad as u8);
+    let mut out = Vec::with_capacity(padded.len());
+    for &chunk in padded.as_chunks::<16>().0 {
+        let mut s = chunk;
+        for i in 0..16 {
+            s[i] ^= iv[i] ^ rk[0][i];
         }
-        out
-    };
+        for (r, round_key) in rk.iter().enumerate().skip(1) {
+            for b in &mut s {
+                *b = SBOX[usize::from(*b)];
+            }
+            // ShiftRows
+            let t = s[1];
+            s[1] = s[5];
+            s[5] = s[9];
+            s[9] = s[13];
+            s[13] = t;
+            s.swap(2, 10);
+            s.swap(6, 14);
+            let t = s[15];
+            s[15] = s[11];
+            s[11] = s[7];
+            s[7] = s[3];
+            s[3] = t;
+            if r < 10 {
+                for col in s.as_chunks_mut::<4>().0 {
+                    let (a0, a1, a2, a3) = (col[0], col[1], col[2], col[3]);
+                    let tmp = a0 ^ a1 ^ a2 ^ a3;
+                    col[0] ^= tmp ^ xtime(a0 ^ a1);
+                    col[1] ^= tmp ^ xtime(a1 ^ a2);
+                    col[2] ^= tmp ^ xtime(a2 ^ a3);
+                    col[3] ^= tmp ^ xtime(a3 ^ a0);
+                }
+            }
+            for (b, &k) in s.iter_mut().zip(round_key.iter()) {
+                *b ^= k;
+            }
+        }
+        iv = s;
+        out.extend_from_slice(&s);
+    }
+    out
+}
 
+fn list(text: &str, address: &str) -> MediaPlaylist {
+    let Playlist::Media(list) = parse(text.as_bytes(), address).unwrap() else {
+        panic!("expected media");
+    };
+    list
+}
+
+/// The segments of `ts_vod` as they are and encrypted, each with a list of its own.
+fn encrypted_vod() -> (Files, [MediaPlaylist; 2]) {
     let ts_dir = fixtures_dir().join("ts_vod");
     let plain_m3u8 = fs::read(ts_dir.join("index.m3u8")).unwrap();
     let Playlist::Media(plain_pl) =
@@ -621,12 +628,6 @@ fn encrypted_vod() -> (Files, [MediaPlaylist; 2]) {
     enc_m3u8.push_str("#EXT-X-ENDLIST\n");
 
     let plain = enc_m3u8.replace("#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n", "");
-    let list = |text: &str, address| {
-        let Playlist::Media(list) = parse(text.as_bytes(), address).unwrap() else {
-            panic!("expected media");
-        };
-        list
-    };
     let lists = [
         list(&plain, "https://example.test/plain/index.m3u8"),
         list(&enc_m3u8, "https://example.test/index.m3u8"),
@@ -634,6 +635,8 @@ fn encrypted_vod() -> (Files, [MediaPlaylist; 2]) {
     (files, lists)
 }
 
+/// Stands for the setup segment in `MemState::fail`.
+const SETUP: u64 = u64::MAX;
 /// Forward only. `fail` cuts one segment once, `closed` refuses one as long as it is set.
 #[derive(Clone, Default)]
 struct MemFetcher(std::rc::Rc<MemState>);
@@ -666,16 +669,18 @@ impl SegmentFetcher for MemFetcher {
     type Source = MemSrc;
     fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Self::Source, IoError> {
         let mut cut = None;
-        if let RequestKind::Media { sequence } = req.kind {
-            if self.0.closed.get() == Some(sequence) {
-                return Err(IoError::Other("refused".into()));
-            }
-            if let Some((n, at)) = self.0.fail.get()
-                && n == sequence
-            {
-                self.0.fail.set(None);
-                cut = Some(at);
-            }
+        let sequence = match req.kind {
+            RequestKind::Media { sequence } => Some(sequence),
+            RequestKind::Init => req.uri.ends_with(".mp4").then_some(SETUP),
+        };
+        if sequence.is_some() && self.0.closed.get() == sequence {
+            return Err(IoError::Other("refused".into()));
+        }
+        if let Some((n, at)) = self.0.fail.get()
+            && Some(n) == sequence
+        {
+            self.0.fail.set(None);
+            cut = Some(at);
         }
         let data = self.0.files.get(req.uri).expect("known address").clone();
         Ok(MemSrc(data, cut))
@@ -721,6 +726,95 @@ fn aes128_like_the_plain_segments() {
             encrypted.len()
         );
     }
+}
+
+/// HLS-D47: `fmp4_vod` with a setup segment of its own for the last segment and another key there.
+#[test]
+fn aes128_setup_segments_with_changing_keys() {
+    let dir = fixtures_dir().join("fmp4_vod");
+    let keys = [*b"HuitzilAes128Key", *b"TheKeyAfterThat!"];
+    let iv = |n: u8| std::array::from_fn(|i| n + i as u8);
+    let mut files = Files::new();
+    for (file, name, key, n) in [
+        ("init.mp4", "init0.mp4", 0, 1),
+        ("seg0.m4s", "seg0.m4s", 0, 1),
+        ("seg1.m4s", "seg1.m4s", 0, 1),
+        ("init.mp4", "init1.mp4", 1, 7),
+        ("seg2.m4s", "seg2.m4s", 1, 7),
+    ] {
+        let raw = fs::read(dir.join(file)).unwrap();
+        let encrypted = encrypt_cbc(keys[key], iv(n), &raw);
+        files.insert(format!("https://example.test/{name}"), encrypted);
+        files.insert(format!("https://example.test/plain/{name}"), raw);
+    }
+    for (i, key) in keys.iter().enumerate() {
+        files.insert(format!("https://example.test/key{i}"), key.to_vec());
+    }
+    let tag = |i: usize, n| {
+        let iv: String = iv(n).iter().map(|b: &u8| format!("{b:02x}")).collect();
+        format!("#EXT-X-KEY:METHOD=AES-128,URI=\"key{i}\",IV=0x{iv}\n")
+    };
+    let text = |first: &str, second: &str| {
+        format!(
+            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n\
+             {first}#EXT-X-MAP:URI=\"init0.mp4\"\n#EXTINF:2,\nseg0.m4s\n#EXTINF:2,\nseg1.m4s\n\
+             {second}#EXT-X-MAP:URI=\"init1.mp4\"\n#EXTINF:2,\nseg2.m4s\n#EXT-X-ENDLIST\n"
+        )
+    };
+    let lists = [
+        list(&text("", ""), "https://example.test/plain/index.m3u8"),
+        list(
+            &text(&tag(0, 1), &tag(1, 7)),
+            "https://example.test/index.m3u8",
+        ),
+    ];
+    // Whole, then with the setup segment cut in the middle of a block and before its first byte.
+    for fail in [None, Some((SETUP, 1003)), Some((SETUP, 0))] {
+        let [plain, encrypted] = lists.clone().map(|list| {
+            let net = MemFetcher(std::rc::Rc::new(MemState {
+                files: files.clone(),
+                ..Default::default()
+            }));
+            let state = net.0.clone();
+            let mut d =
+                HlsDemuxer::open(net, HeapAllocator, Limits::default(), list).expect("opens");
+            state.fail.set(fail);
+            shapes(&mut d, usize::MAX)
+        });
+        assert!(plain.0.len() > 100);
+        assert_eq!(plain.1, usize::from(fail.is_some()));
+        assert!(plain == encrypted, "{fail:?}");
+    }
+
+    // Only a key that comes before the setup segment is for it.
+    let clear = text("", "").replace(
+        "#EXTINF:2,\nseg0",
+        &format!("{}#EXTINF:2,\nseg0", tag(0, 1)),
+    );
+    let mut mixed = list(&clear, "https://example.test/index.m3u8");
+    mixed.segments.truncate(2);
+    let raw = files["https://example.test/plain/init0.mp4"].clone();
+    files.insert("https://example.test/init0.mp4".into(), raw);
+    let net = MemFetcher(std::rc::Rc::new(MemState {
+        files,
+        ..Default::default()
+    }));
+    let mut d = HlsDemuxer::open(net, HeapAllocator, Limits::default(), mixed).expect("opens");
+    assert!(shapes(&mut d, usize::MAX).0.len() > 100);
+
+    // Without an IV there is no sequence number to take instead.
+    let no_iv = text(
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"key0\"\n",
+        "#EXT-X-KEY:METHOD=NONE\n",
+    );
+    let list = list(&no_iv, "https://example.test/index.m3u8");
+    let opened = HlsDemuxer::open(
+        MemFetcher::default(),
+        HeapAllocator,
+        Limits::default(),
+        list,
+    );
+    assert!(matches!(opened, Err(Error::Unsupported(_))));
 }
 
 #[test]

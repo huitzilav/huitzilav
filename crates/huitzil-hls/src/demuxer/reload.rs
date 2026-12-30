@@ -83,7 +83,9 @@ impl<F: SegmentFetcher> SharedChain<F> {
 
     // HLS-D37. Only a missing segment outside the window changes HLS-D17.
     pub(super) fn segment_error(&mut self, error: IoError) -> IoError {
-        if matches!(error, IoError::Interrupted | IoError::Aborted) {
+        // What is wrong with the segment itself stays so with a newer list.
+        if matches!(error, IoError::Interrupted | IoError::Aborted) || self.pending_event.is_some()
+        {
             return error;
         }
         if self.seg_idx >= self.playlist.first() && self.playlist.rolling() {

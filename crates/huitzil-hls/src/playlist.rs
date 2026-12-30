@@ -47,6 +47,9 @@ pub struct SegmentMap {
     pub uri: String,
     /// Optional byte range `(offset, length)`.
     pub byte_range: Option<(u64, u64)>,
+    /// The `EXT-X-KEY` before this tag, if its `METHOD` is `AES-128`. The setup segment is then
+    /// encrypted with it as a whole, whatever key the segments after it have (`HLS-D47`).
+    pub key: Option<Arc<KeyInfo>>,
 }
 
 /// `EXT-X-KEY` or `EXT-X-SESSION-KEY` encryption metadata.
@@ -85,6 +88,25 @@ impl KeyInfo {
     pub fn is_unsupported_encryption(&self) -> bool {
         self.is_encrypted() && !self.is_aes128()
     }
+}
+
+/// `HLS-D06`, `HLS-D47`: whether all of these segments and their setup segments can be decrypted.
+pub(crate) fn check_encryption(segments: &[MediaSegment]) -> Result<(), Error> {
+    for s in segments {
+        let map_key = s.map.as_ref().and_then(|m| m.key.as_ref());
+        if [s.key.as_ref(), map_key]
+            .into_iter()
+            .flatten()
+            .any(|k| k.is_unsupported_encryption())
+        {
+            return Err(Error::Unsupported("encrypted HLS stream"));
+        }
+        // A setup segment has no sequence number that could stand in.
+        if map_key.is_some_and(|k| k.iv.is_none()) {
+            return Err(Error::Unsupported("encrypted setup segment without an IV"));
+        }
+    }
+    Ok(())
 }
 
 /// A single media segment in a [`MediaPlaylist`].
@@ -486,6 +508,9 @@ pub fn parse_with_options(
                     let new_map = SegmentMap {
                         uri: resolved,
                         byte_range,
+                        key: current_key
+                            .clone()
+                            .filter(|k| k.method.eq_ignore_ascii_case("AES-128")),
                     };
                     if current_map.as_deref() != Some(&new_map) {
                         current_map = Some(Arc::new(new_map));
@@ -1035,7 +1060,8 @@ seg2.m4s\r\n\
             m.segments[0].map.as_deref(),
             Some(&SegmentMap {
                 uri: "https://example.com/hls/init.mp4".to_string(),
-                byte_range: Some((0, 512))
+                byte_range: Some((0, 512)),
+                key: None,
             })
         );
         assert_eq!(
