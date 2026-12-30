@@ -301,6 +301,7 @@ fn probe(o: &Options) -> Result<()> {
             Mode::Auto
         },
         totals: totals.clone(),
+        client: Default::default(),
     };
     let mut src = fetch.open_input(&o.input)?;
     let format = match o.format.as_deref() {

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 use huitzil_core::{ByteSource, IoError, Limits, TransportHint};
 use huitzil_hls::{Playlist, SegmentFetcher, SegmentRequest};
-use huitzil_transport_http::{HttpConfig, HttpSource, Mode, TransportMonitor, TransportStats};
+use huitzil_transport_http::{
+    HttpClient, HttpClientConfig, HttpConfig, HttpErrorKind, HttpSource, Mode, SharedReader,
+    TransportMonitor, TransportStats,
+};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub type Totals = Arc<Mutex<TransportStats>>;
 #[derive(Clone)]
@@ -15,6 +18,7 @@ pub struct Fetcher<'a> {
     pub mode: Mode,
     pub timeout_ms: u32,
     pub totals: Totals,
+    pub client: Arc<OnceLock<HttpClient>>,
 }
 
 struct Local(File, u64);
@@ -31,26 +35,38 @@ impl ByteSource for Local {
     }
 }
 
+enum Monitor {
+    Source(TransportMonitor),
+    Shared(Arc<SharedReader>),
+}
+
 pub struct Source {
     inner: Box<dyn ByteSource>,
     range: Option<(u64, u64)>,
     prefix: Vec<u8>,
-    monitor: Option<(TransportMonitor, Totals)>,
+    monitor: Option<(Monitor, Totals)>,
 }
 // Fold completed segments immediately, even on long playlists.
 impl Drop for Source {
     fn drop(&mut self) {
-        if let Some((monitor, total)) = &self.monitor
-            && let Ok(mut t) = total.lock()
-        {
-            let s = monitor.stats();
-            t.requests += s.requests;
-            t.bytes_received += s.bytes_received;
-            t.cache_hits += s.cache_hits;
-            t.cache_misses += s.cache_misses;
-            t.retries += s.retries;
-            t.reconnects += s.reconnects;
-            t.interrupted_bytes += s.interrupted_bytes;
+        if let Some((monitor, total)) = &self.monitor {
+            let s = match monitor {
+                Monitor::Source(m) => m.stats(),
+                Monitor::Shared(r) => {
+                    let s = r.stats();
+                    r.close();
+                    s
+                }
+            };
+            if let Ok(mut t) = total.lock() {
+                t.requests += s.requests;
+                t.bytes_received += s.bytes_received;
+                t.cache_hits += s.cache_hits;
+                t.cache_misses += s.cache_misses;
+                t.retries += s.retries;
+                t.reconnects += s.reconnects;
+                t.interrupted_bytes += s.interrupted_bytes;
+            }
         }
     }
 }
@@ -129,9 +145,40 @@ impl Fetcher<'_> {
             if Some(host) == origin(self.input) {
                 cfg.headers = self.headers.to_vec()
             }
-            let http = HttpSource::open(cfg, self.mode)?;
-            monitor = Some((http.monitor(), self.totals.clone()));
-            Box::new(http)
+            if self.mode == Mode::Auto && self.proxy.is_none() {
+                let mut h3_cfg = cfg.clone();
+                h3_cfg.own_connections = true;
+                h3_cfg.http2 = true;
+                h3_cfg.http3 = true;
+                let client = self.client.get_or_init(|| {
+                    let client_cfg = HttpClientConfig {
+                        connect_timeout_ms: h3_cfg.connect_timeout_ms,
+                        ..Default::default()
+                    };
+                    HttpClient::new(&client_cfg).expect("HTTP client")
+                });
+                let reader = Arc::new(SharedReader::new(client, h3_cfg));
+                match reader.open() {
+                    Ok(_) => {
+                        monitor = Some((Monitor::Shared(reader.clone()), self.totals.clone()));
+                        Box::new(reader.view(0))
+                    }
+                    Err(HttpErrorKind::NoLength) => {
+                        reader.close();
+                        let http = HttpSource::open(cfg, Mode::Progressive)?;
+                        monitor = Some((Monitor::Source(http.monitor()), self.totals.clone()));
+                        Box::new(http)
+                    }
+                    Err(_) => {
+                        reader.close();
+                        return Err(IoError::Aborted);
+                    }
+                }
+            } else {
+                let http = HttpSource::open(cfg, self.mode)?;
+                monitor = Some((Monitor::Source(http.monitor()), self.totals.clone()));
+                Box::new(http)
+            }
         } else {
             if origin(self.input).is_some() {
                 return Err(IoError::Aborted);

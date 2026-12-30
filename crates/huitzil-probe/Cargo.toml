@@ -10,5 +10,5 @@ publish.workspace = true
 huitzil-audio = { path = "../huitzil-audio" }
 huitzil-core = { path = "../huitzil-core" }
 huitzil-container = { path = "../huitzil-container" }
-huitzil-transport-http = { path = "../huitzil-transport-http" }
+huitzil-transport-http = { path = "../huitzil-transport-http", features = ["http3"] }
 huitzil-hls = { path = "../huitzil-hls" }
