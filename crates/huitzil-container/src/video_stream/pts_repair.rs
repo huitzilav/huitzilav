@@ -1,0 +1,623 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Fail-closed PTS repair for MP4 tracks missing `ctts` (`PTS == DTS`) and Matroska tracks
+//! whose presentation slots were written in coding order rather than display order.
+//!
+//! Rebuilds display-order presentation timestamps from H.264 / HEVC slice-header Picture Order
+//! Count (POC) LSB values, assigning the stream's own sorted timestamp slots by display rank
+//! inside each IDR-bounded GOP.
+use crate::bits::BitReader;
+use huitzil_core::{CodecId, NalFormat};
+
+/// Minimum SPS parameters needed to parse `pic_order_cnt_lsb` from slice headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PocConfig {
+    H264 {
+        frame_num_bits: u8,
+        poc_lsb_bits: u8,
+        frame_mbs_only: bool,
+        separate_colour_plane: bool,
+    },
+    Hevc {
+        poc_lsb_bits: u8,
+        dependent_slice_segments_enabled: bool,
+        num_extra_slice_header_bits: u8,
+    },
+}
+
+/// Parsed POC metadata for one coded access unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SamplePoc {
+    pub poc_lsb: u32,
+    pub is_idr: bool,
+}
+
+/// One sample in coding order passed to [`repair_coding_order_pts`].
+#[derive(Debug, Clone, Copy)]
+pub struct PtsSample<'a> {
+    pub pts: i64,
+    pub data: &'a [u8],
+}
+
+impl PocConfig {
+    /// Extracts POC parsing parameters from an `avcC` (H.264) or `hvcC` (HEVC) record.
+    ///
+    /// Returns `None` fail-closed if the config is unsupported (e.g. H.264 `pic_order_cnt_type != 0`,
+    /// or HEVC with `dependent_slice_segments_enabled` / extra slice header bits where PPS is needed).
+    #[must_use]
+    pub fn from_extradata(codec: CodecId, extradata: &[u8]) -> Option<Self> {
+        match codec {
+            CodecId::H264 => {
+                let sps = first_avcc_sps(extradata)?;
+                Self::from_h264_sps(sps)
+            }
+            CodecId::Hevc => {
+                let sps = first_hvcc_nal(extradata, 33)?;
+                let pps = first_hvcc_nal(extradata, 34);
+                Self::from_hevc_sps_pps(sps, pps)
+            }
+            _ => None,
+        }
+    }
+
+    /// Parses H.264 SPS NAL (including 1-byte NAL header) for `pic_order_cnt_type == 0`.
+    #[must_use]
+    pub fn from_h264_sps(sps_nal: &[u8]) -> Option<Self> {
+        let rbsp = super::unescape(sps_nal.get(1..)?);
+        let mut b = BitReader::new(&rbsp);
+        let profile_idc = b.read_bits(8)?;
+        b.skip(16)?; // constraint flags + level_idc
+        let _sps_id = b.ue()?;
+        let mut separate_colour_plane = false;
+        if matches!(
+            profile_idc,
+            100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+        ) {
+            let chroma_format_idc = b.ue()?;
+            if chroma_format_idc == 3 {
+                separate_colour_plane = b.flag()?;
+            }
+            let _bit_depth_luma = b.ue()?;
+            let _bit_depth_chroma = b.ue()?;
+            b.skip(1)?; // qpprime_y_zero_transform_bypass_flag
+            if b.flag()? {
+                let count = if chroma_format_idc == 3 { 12 } else { 8 };
+                for i in 0..count {
+                    if b.flag()? {
+                        skip_h264_scaling_list(&mut b, if i < 6 { 16 } else { 64 })?;
+                    }
+                }
+            }
+        }
+        let log2_max_frame_num_minus4 = b.ue()?;
+        if log2_max_frame_num_minus4 > 12 {
+            return None;
+        }
+        let poc_type = b.ue()?;
+        if poc_type != 0 {
+            return None;
+        }
+        let log2_max_poc_lsb_minus4 = b.ue()?;
+        if log2_max_poc_lsb_minus4 > 12 {
+            return None;
+        }
+        let _max_num_ref_frames = b.ue()?;
+        b.skip(1)?; // gaps_in_frame_num_value_allowed_flag
+        let _pic_width_in_mbs_minus1 = b.ue()?;
+        let _pic_height_in_map_units_minus1 = b.ue()?;
+        let frame_mbs_only = b.flag()?;
+        Some(Self::H264 {
+            frame_num_bits: (log2_max_frame_num_minus4 + 4) as u8,
+            poc_lsb_bits: (log2_max_poc_lsb_minus4 + 4) as u8,
+            frame_mbs_only,
+            separate_colour_plane,
+        })
+    }
+
+    /// Parses HEVC SPS NAL (including 2-byte NAL header) and optional PPS NAL.
+    #[must_use]
+    pub fn from_hevc_sps_pps(sps_nal: &[u8], pps_nal: Option<&[u8]>) -> Option<Self> {
+        let rbsp = super::unescape(sps_nal.get(2..)?);
+        let mut b = BitReader::new(&rbsp);
+        b.skip(4)?; // sps_video_parameter_set_id
+        let max_sub_layers_minus1 = b.read_bits(3)?;
+        b.skip(1)?; // sps_temporal_id_nesting_flag
+        skip_hevc_profile_tier_level(&mut b, max_sub_layers_minus1)?;
+        let _sps_id = b.ue()?;
+        let chroma_format_idc = b.ue()?;
+        if chroma_format_idc == 3 {
+            b.skip(1)?; // separate_colour_plane_flag
+        }
+        let _pic_w = b.ue()?;
+        let _pic_h = b.ue()?;
+        if b.flag()? {
+            // conformance_window_flag
+            for _ in 0..4 {
+                let _ = b.ue()?;
+            }
+        }
+        let _bit_depth_luma = b.ue()?;
+        let _bit_depth_chroma = b.ue()?;
+        let log2_max_poc_lsb_minus4 = b.ue()?;
+        if log2_max_poc_lsb_minus4 > 12 {
+            return None;
+        }
+        let (dependent_slice_segments_enabled, num_extra_slice_header_bits) =
+            if let Some(pps) = pps_nal {
+                parse_hevc_pps_slice_flags(pps)?
+            } else {
+                (false, 0)
+            };
+        Some(Self::Hevc {
+            poc_lsb_bits: (log2_max_poc_lsb_minus4 + 4) as u8,
+            dependent_slice_segments_enabled,
+            num_extra_slice_header_bits,
+        })
+    }
+
+    /// Extracts `SamplePoc` from the first slice NAL of an access unit.
+    #[must_use]
+    pub fn parse_sample_poc(
+        self,
+        nal_format: Option<NalFormat>,
+        sample: &[u8],
+    ) -> Option<SamplePoc> {
+        let mut found = None;
+        visit_nals(nal_format, sample, |nal| {
+            if found.is_none() {
+                found = self.parse_nal_poc(nal);
+            }
+        });
+        found
+    }
+
+    fn parse_nal_poc(self, nal: &[u8]) -> Option<SamplePoc> {
+        match self {
+            Self::H264 {
+                frame_num_bits,
+                poc_lsb_bits,
+                frame_mbs_only,
+                separate_colour_plane,
+            } => {
+                let &h = nal.first()?;
+                let nal_type = h & 0x1f;
+                if !matches!(nal_type, 1 | 5) {
+                    return None;
+                }
+                let rbsp = super::unescape(&nal[1..nal.len().min(32)]);
+                let mut b = BitReader::new(&rbsp);
+                let _first_mb = b.ue()?;
+                let slice_type = b.ue()?;
+                if slice_type > 9 {
+                    return None;
+                }
+                let _pps_id = b.ue()?;
+                if separate_colour_plane {
+                    b.skip(2)?;
+                }
+                let _frame_num = b.read_bits(usize::from(frame_num_bits))?;
+                if !frame_mbs_only && b.flag()? {
+                    // field_pic_flag -> bottom_field_flag
+                    b.skip(1)?;
+                }
+                let is_idr = nal_type == 5;
+                if is_idr {
+                    let _idr_pic_id = b.ue()?;
+                }
+                let poc_lsb = b.read_bits(usize::from(poc_lsb_bits))?;
+                Some(SamplePoc { poc_lsb, is_idr })
+            }
+            Self::Hevc {
+                poc_lsb_bits,
+                dependent_slice_segments_enabled: _,
+                num_extra_slice_header_bits,
+            } => {
+                if nal.len() < 3 {
+                    return None;
+                }
+                let nal_type = (nal[0] >> 1) & 63;
+                if nal_type > 21 {
+                    return None;
+                }
+                if matches!(nal_type, 19 | 20) {
+                    return Some(SamplePoc {
+                        poc_lsb: 0,
+                        is_idr: true,
+                    });
+                }
+                let rbsp = super::unescape(&nal[2..nal.len().min(32)]);
+                let mut b = BitReader::new(&rbsp);
+                if !b.flag()? {
+                    return None;
+                }
+                if (16..=23).contains(&nal_type) {
+                    b.skip(1)?; // no_output_of_prior_pics_flag
+                }
+                let _pps_id = b.ue()?;
+                if num_extra_slice_header_bits > 0 {
+                    b.skip(usize::from(num_extra_slice_header_bits))?;
+                }
+                let slice_type = b.ue()?;
+                if slice_type > 2 {
+                    return None;
+                }
+                let poc_lsb = b.read_bits(usize::from(poc_lsb_bits))?;
+                Some(SamplePoc {
+                    poc_lsb,
+                    is_idr: false,
+                })
+            }
+        }
+    }
+
+    fn poc_lsb_bits(self) -> u8 {
+        match self {
+            Self::H264 { poc_lsb_bits, .. } | Self::Hevc { poc_lsb_bits, .. } => poc_lsb_bits,
+        }
+    }
+}
+
+/// Repairs coding-order presentation timestamps using slice-header POC display rank.
+///
+/// Fail-closed: returns `None` if:
+/// - fewer than 3 samples are given,
+/// - input timestamps already reorder (`pts[i] < pts[i - 1]`),
+/// - any sample fails POC parsing, or
+/// - POC never reorders inside any GOP (no B-frame reordering present).
+#[must_use]
+pub fn repair_coding_order_pts(
+    cfg: PocConfig,
+    nal_format: Option<NalFormat>,
+    samples: &[PtsSample<'_>],
+) -> Option<Vec<i64>> {
+    if samples.len() < 3 {
+        return None;
+    }
+    // If input PTS already reorders, composition offsets are already present.
+    if samples.windows(2).any(|w| w[1].pts < w[0].pts) {
+        return None;
+    }
+
+    let max_poc_lsb = 1i64 << cfg.poc_lsb_bits();
+    let half_poc_lsb = max_poc_lsb / 2;
+
+    let mut parsed = Vec::with_capacity(samples.len());
+    let mut prev_msb = 0i64;
+    let mut prev_lsb = 0i64;
+    let mut any_reordered = false;
+    let mut prev_unwrapped: Option<i64> = None;
+
+    for s in samples {
+        let sp = cfg.parse_sample_poc(nal_format, s.data)?;
+        let lsb = i64::from(sp.poc_lsb);
+        let unwrapped = if sp.is_idr {
+            prev_msb = 0;
+            prev_lsb = lsb;
+            prev_unwrapped = Some(lsb);
+            lsb
+        } else {
+            let msb = if lsb < prev_lsb && (prev_lsb - lsb) >= half_poc_lsb {
+                prev_msb + max_poc_lsb
+            } else if lsb > prev_lsb && (lsb - prev_lsb) > half_poc_lsb {
+                prev_msb - max_poc_lsb
+            } else {
+                prev_msb
+            };
+            let poc = msb + lsb;
+            if prev_unwrapped.is_some_and(|p| poc < p) {
+                any_reordered = true;
+            }
+            prev_msb = msb;
+            prev_lsb = lsb;
+            prev_unwrapped = Some(poc);
+            poc
+        };
+        parsed.push((unwrapped, sp.is_idr));
+    }
+
+    if !any_reordered {
+        return None;
+    }
+
+    let mut repaired = vec![0i64; samples.len()];
+    let mut gop_start = 0usize;
+    while gop_start < samples.len() {
+        let mut gop_end = gop_start + 1;
+        while gop_end < samples.len() && !parsed[gop_end].1 {
+            gop_end += 1;
+        }
+        let mut slots: Vec<i64> = samples[gop_start..gop_end].iter().map(|s| s.pts).collect();
+        slots.sort_unstable();
+        let mut order: Vec<usize> = (gop_start..gop_end).collect();
+        order.sort_by_key(|&i| (parsed[i].0, i));
+        for (rank, &idx) in order.iter().enumerate() {
+            repaired[idx] = slots[rank];
+        }
+        gop_start = gop_end;
+    }
+
+    Some(repaired)
+}
+
+fn first_avcc_sps(extradata: &[u8]) -> Option<&[u8]> {
+    // avcC: 5 header bytes, numOfSPS (low 5 bits), then 2-byte length + SPS NAL.
+    let num_sps = *extradata.get(5)? & 0x1f;
+    if num_sps == 0 {
+        return None;
+    }
+    let len = usize::from(u16::from_be_bytes([*extradata.get(6)?, *extradata.get(7)?]));
+    extradata.get(8..8 + len)
+}
+
+fn first_hvcc_nal(extradata: &[u8], wanted_type: u8) -> Option<&[u8]> {
+    // hvcC: 22 header bytes, numOfArrays at byte 22.
+    let num_arrays = *extradata.get(22)?;
+    let mut pos = 23usize;
+    for _ in 0..num_arrays {
+        let nal_type = *extradata.get(pos)? & 0x3f;
+        let num_nals = usize::from(u16::from_be_bytes([
+            *extradata.get(pos + 1)?,
+            *extradata.get(pos + 2)?,
+        ]));
+        pos += 3;
+        for _ in 0..num_nals {
+            let len = usize::from(u16::from_be_bytes([
+                *extradata.get(pos)?,
+                *extradata.get(pos + 1)?,
+            ]));
+            pos += 2;
+            let nal = extradata.get(pos..pos + len)?;
+            if nal_type == wanted_type {
+                return Some(nal);
+            }
+            pos += len;
+        }
+    }
+    None
+}
+
+fn parse_hevc_pps_slice_flags(pps_nal: &[u8]) -> Option<(bool, u8)> {
+    let rbsp = super::unescape(pps_nal.get(2..)?);
+    let mut b = BitReader::new(&rbsp);
+    let _pps_id = b.ue()?;
+    let _sps_id = b.ue()?;
+    let dependent = b.flag()?;
+    b.skip(1)?; // output_flag_present_flag
+    let extra_bits = b.read_bits(3)? as u8;
+    Some((dependent, extra_bits))
+}
+
+fn skip_h264_scaling_list(b: &mut BitReader<'_>, size: usize) -> Option<()> {
+    let mut last_scale = 8i32;
+    let mut next_scale = 8i32;
+    for _ in 0..size {
+        if next_scale != 0 {
+            let code = b.ue()?;
+            let delta = if code & 1 == 1 {
+                code.div_ceil(2) as i32
+            } else {
+                -((code / 2) as i32)
+            };
+            next_scale = (last_scale + delta + 256) % 256;
+        }
+        if next_scale != 0 {
+            last_scale = next_scale;
+        }
+    }
+    Some(())
+}
+
+fn skip_hevc_profile_tier_level(b: &mut BitReader<'_>, max_sub_layers_minus1: u32) -> Option<()> {
+    b.skip(88)?; // general profile + flags + constraints
+    b.skip(8)?; // general_level_idc
+    let mut sub_profile = [false; 8];
+    let mut sub_level = [false; 8];
+    let n = (max_sub_layers_minus1 as usize).min(7);
+    for i in 0..n {
+        sub_profile[i] = b.flag()?;
+        sub_level[i] = b.flag()?;
+    }
+    if max_sub_layers_minus1 > 0 {
+        for _ in n..8 {
+            b.skip(2)?;
+        }
+    }
+    for i in 0..n {
+        if sub_profile[i] {
+            b.skip(88)?;
+        }
+        if sub_level[i] {
+            b.skip(8)?;
+        }
+    }
+    Some(())
+}
+
+fn visit_nals(nal_format: Option<NalFormat>, packet: &[u8], mut f: impl FnMut(&[u8])) {
+    match nal_format {
+        Some(NalFormat::LengthPrefixed(n @ 1..=4)) => {
+            let n = usize::from(n);
+            let mut pos = 0usize;
+            while let Some(size_bytes) = packet.get(pos..pos + n) {
+                let len = size_bytes
+                    .iter()
+                    .fold(0usize, |v, &b| (v << 8) | usize::from(b));
+                let Some(end) = pos.checked_add(n).and_then(|s| s.checked_add(len)) else {
+                    break;
+                };
+                if end > packet.len() {
+                    break;
+                }
+                f(&packet[pos + n..end]);
+                pos = end;
+            }
+        }
+        _ => {
+            let mut i = 0usize;
+            let mut nal_start: Option<usize> = None;
+            while i < packet.len() {
+                let sc = if packet.get(i..i + 4) == Some(&[0, 0, 0, 1]) {
+                    Some(4)
+                } else if packet.get(i..i + 3) == Some(&[0, 0, 1]) {
+                    Some(3)
+                } else {
+                    None
+                };
+                if let Some(sc_len) = sc {
+                    if let Some(s) = nal_start {
+                        f(&packet[s..i]);
+                    }
+                    i += sc_len;
+                    nal_start = Some(i);
+                } else {
+                    i += 1;
+                }
+            }
+            if let Some(s) = nal_start
+                && s < packet.len()
+            {
+                f(&packet[s..]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lp4(nal: &[u8]) -> Vec<u8> {
+        let mut out = (nal.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(nal);
+        out
+    }
+
+    struct BitWriter {
+        bytes: Vec<u8>,
+        cur: u8,
+        bits: u8,
+    }
+    impl BitWriter {
+        fn new() -> Self {
+            Self {
+                bytes: Vec::new(),
+                cur: 0,
+                bits: 0,
+            }
+        }
+        fn put_bits(&mut self, val: u32, n: u8) {
+            for i in (0..n).rev() {
+                self.cur = (self.cur << 1) | (((val >> i) & 1) as u8);
+                self.bits += 1;
+                if self.bits == 8 {
+                    self.bytes.push(self.cur);
+                    self.cur = 0;
+                    self.bits = 0;
+                }
+            }
+        }
+        fn put_ue(&mut self, val: u32) {
+            let code = val + 1;
+            let len = 32 - code.leading_zeros() as u8;
+            self.put_bits(0, len - 1);
+            self.put_bits(code, len);
+        }
+        fn finish(mut self) -> Vec<u8> {
+            if self.bits > 0 {
+                self.bytes.push(self.cur << (8 - self.bits));
+            }
+            self.bytes
+        }
+    }
+
+    fn make_h264_slice(is_idr: bool, frame_num: u32, poc_lsb: u32) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.put_ue(0); // first_mb_in_slice
+        w.put_ue(if is_idr { 7 } else { 0 }); // slice_type
+        w.put_ue(0); // pps_id
+        w.put_bits(frame_num, 4);
+        if is_idr {
+            w.put_ue(0); // idr_pic_id
+        }
+        w.put_bits(poc_lsb, 4);
+        let mut nal = vec![if is_idr { 0x65 } else { 0x41 }];
+        nal.extend(w.finish());
+        lp4(&nal)
+    }
+
+    #[test]
+    fn repairs_b_frame_reordering_from_h264_poc() {
+        let cfg = PocConfig::H264 {
+            frame_num_bits: 4,
+            poc_lsb_bits: 4,
+            frame_mbs_only: true,
+            separate_colour_plane: false,
+        };
+        // Coding order: I(poc=0), P(poc=6), B(poc=2), B(poc=4) with coding-order PTS 0, 100, 200, 300.
+        let s0 = make_h264_slice(true, 0, 0);
+        let s1 = make_h264_slice(false, 1, 6);
+        let s2 = make_h264_slice(false, 2, 2);
+        let s3 = make_h264_slice(false, 2, 4);
+        let samples = [
+            PtsSample { pts: 0, data: &s0 },
+            PtsSample {
+                pts: 100,
+                data: &s1,
+            },
+            PtsSample {
+                pts: 200,
+                data: &s2,
+            },
+            PtsSample {
+                pts: 300,
+                data: &s3,
+            },
+        ];
+        let repaired =
+            repair_coding_order_pts(cfg, Some(NalFormat::LengthPrefixed(4)), &samples).unwrap();
+        assert_eq!(repaired, vec![0, 300, 100, 200]);
+    }
+
+    #[test]
+    fn fail_closed_when_pts_already_reorders_or_no_b_frames() {
+        let cfg = PocConfig::H264 {
+            frame_num_bits: 4,
+            poc_lsb_bits: 4,
+            frame_mbs_only: true,
+            separate_colour_plane: false,
+        };
+        let s0 = make_h264_slice(true, 0, 0);
+        let s1 = make_h264_slice(false, 1, 2);
+        let s2 = make_h264_slice(false, 2, 4);
+        // No B-frame reordering -> None.
+        let monotonic = [
+            PtsSample { pts: 0, data: &s0 },
+            PtsSample {
+                pts: 100,
+                data: &s1,
+            },
+            PtsSample {
+                pts: 200,
+                data: &s2,
+            },
+        ];
+        assert!(
+            repair_coding_order_pts(cfg, Some(NalFormat::LengthPrefixed(4)), &monotonic).is_none()
+        );
+
+        // Already has composition offsets (pts reorders) -> None.
+        let already_ok = [
+            PtsSample { pts: 0, data: &s0 },
+            PtsSample {
+                pts: 200,
+                data: &s1,
+            },
+            PtsSample {
+                pts: 100,
+                data: &s2,
+            },
+        ];
+        assert!(
+            repair_coding_order_pts(cfg, Some(NalFormat::LengthPrefixed(4)), &already_ok).is_none()
+        );
+    }
+}

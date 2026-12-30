@@ -13,6 +13,8 @@ pub use video_stream::dynamic_hdr::{
 };
 #[cfg(any(feature = "matroska", feature = "isobmff", feature = "mpegts"))]
 pub use video_stream::nal::sanitize_length_prefixed;
+#[cfg(any(feature = "matroska", feature = "isobmff", feature = "mpegts"))]
+pub use video_stream::pts_repair::{PocConfig, PtsSample, SamplePoc, repair_coding_order_pts};
 /// Result of a demuxer `seek` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeekOutcome {
