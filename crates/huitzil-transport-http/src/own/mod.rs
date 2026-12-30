@@ -548,7 +548,7 @@ impl Pipe {
                 self.socket(i).take();
             }
         }
-        s.cells = HashMap::new();
+        s.cells = Default::default();
         s.announced = Default::default();
         s.extra = None;
         self.count(&s);

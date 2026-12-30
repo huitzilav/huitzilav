@@ -3,6 +3,24 @@ use super::announced::Announced;
 use super::burst::Burst;
 use super::speed::{Owed, Recovery, Second, Speed};
 use super::*;
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+pub(super) struct CellHasher(u64);
+impl Hasher for CellHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x517cc1b727220a95) ^ u64::from(b);
+        }
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i.wrapping_mul(0x517cc1b727220a95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+pub(super) type Cells = HashMap<u64, Cell, BuildHasherDefault<CellHasher>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Index {
     Page,
@@ -30,7 +48,7 @@ impl Cell {
 }
 
 /// The cell that has the byte at `at` or will get it. For a byte in its gap there is none.
-pub(super) fn cell_for(cells: &HashMap<u64, Cell>, at: u64) -> Option<&Cell> {
+pub(super) fn cell_for(cells: &Cells, at: u64) -> Option<&Cell> {
     cells.get(&(at / CELL)).filter(|c| c.from <= at % CELL)
 }
 
@@ -130,7 +148,7 @@ pub(super) struct State {
     pub(super) size: u64,
     pub(super) ahead: u64,
     pub(super) shortage: memory::Shortage,
-    pub(super) cells: HashMap<u64, Cell>,
+    pub(super) cells: Cells,
     /// Recycled `CELL`-sized buffers from normal eviction, cleared on shortage or resize.
     pub(super) spare: Vec<Vec<u8>>,
     /// Scratch list for `make_room`.
@@ -225,7 +243,7 @@ pub(super) fn split_at(pos: u64, n: u64) -> u64 {
 
 impl Run {
     /// Looks how far the cells reach from here.
-    pub(super) fn advance(&mut self, cells: &HashMap<u64, Cell>) {
+    pub(super) fn advance(&mut self, cells: &Cells) {
         let cell = |k: u64| cell_for(cells, self.pos.max(k.saturating_mul(CELL)));
         self.ready = self.ready.max(self.pos / CELL);
         while cell(self.ready).is_some_and(|c| !c.flying) {
