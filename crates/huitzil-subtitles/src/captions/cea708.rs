@@ -57,6 +57,12 @@ impl DtvccAssembler {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Cell {
+    ch: char,
+    style: SpanStyle,
+}
+
 #[derive(Clone)]
 struct Window {
     visible: bool,
@@ -64,7 +70,8 @@ struct Window {
     row_count: usize,
     pen_row: usize,
     pen_col: usize,
-    rows: Vec<Vec<char>>,
+    pen_style: SpanStyle,
+    rows: Vec<Vec<Cell>>,
 }
 
 impl Window {
@@ -76,6 +83,7 @@ impl Window {
             row_count: rows_n,
             pen_row: 0,
             pen_col: 0,
+            pen_style: SpanStyle::default(),
             rows: vec![Vec::new(); rows_n],
         }
     }
@@ -86,19 +94,28 @@ impl Window {
         }
         self.pen_row = 0;
         self.pen_col = 0;
+        self.pen_style = SpanStyle::default();
     }
 
     fn put_char(&mut self, ch: char) {
         let r = self.pen_row.min(self.rows.len().saturating_sub(1));
         let row = &mut self.rows[r];
+        let cell = Cell {
+            ch,
+            style: self.pen_style,
+        };
         if self.pen_col < row.len() {
-            row[self.pen_col] = ch;
+            row[self.pen_col] = cell;
         } else if row.len() < MAX_ROW_CHARS {
+            let space = Cell {
+                ch: ' ',
+                style: self.pen_style,
+            };
             while row.len() < self.pen_col && row.len() < MAX_ROW_CHARS {
-                row.push(' ');
+                row.push(space);
             }
             if row.len() < MAX_ROW_CHARS {
-                row.push(ch);
+                row.push(cell);
             }
         }
         self.pen_col = (self.pen_col + 1).min(MAX_ROW_CHARS);
@@ -109,7 +126,7 @@ impl Window {
             self.pen_col -= 1;
             let r = self.pen_row.min(self.rows.len().saturating_sub(1));
             if self.pen_col < self.rows[r].len() {
-                self.rows[r][self.pen_col] = ' ';
+                self.rows[r][self.pen_col].ch = ' ';
             }
         }
     }
@@ -126,21 +143,47 @@ impl Window {
         }
     }
 
-    fn text(&self) -> String {
-        let mut out = String::new();
+    fn push_spans(&self, out: &mut Vec<Span>) -> bool {
+        let mut wrote_any = false;
         for row in &self.rows {
-            let line: String = row.iter().collect();
-            let trimmed = line.trim_end();
-            if trimmed.is_empty() {
+            let end = row
+                .iter()
+                .rposition(|c| !c.ch.is_whitespace())
+                .map_or(0, |i| i + 1);
+            if end == 0 {
                 continue;
             }
-            if !out.is_empty() {
-                out.push('\n');
+            if wrote_any {
+                push_styled(out, SpanStyle::default(), '\n');
             }
-            out.push_str(trimmed);
+            for cell in &row[..end] {
+                push_styled(out, cell.style, cell.ch);
+            }
+            wrote_any = true;
         }
-        out
+        wrote_any
     }
+}
+
+fn push_styled(spans: &mut Vec<Span>, style: SpanStyle, ch: char) {
+    if let Some(last) = spans.last_mut()
+        && last.style == style
+    {
+        last.text.push(ch);
+        return;
+    }
+    let mut text = String::new();
+    text.push(ch);
+    spans.push(Span {
+        hidden: false,
+        style,
+        text,
+    });
+}
+
+fn color_708(byte: u8) -> [u8; 3] {
+    let ch = |bits: u8| bits * 85;
+    [ch((byte >> 4) & 3), ch((byte >> 2) & 3), ch(byte & 3)]
 }
 
 /// Decodes one CEA-708 service (1..=63) into visible window text.
@@ -318,8 +361,41 @@ impl Decoder {
                 0x8D => i = (i + 1).min(d.len()), // DLY
                 0x8E => {}                        // DLC
                 0x8F => self.reset(),             // RST
-                0x90 => i = (i + 2).min(d.len()), // SPA
-                0x91 => i = (i + 3).min(d.len()), // SPC
+                0x90 => {
+                    // SPA: SetPenAttributes (2 bytes): p1 bit 7 = italics, bit 6 = underline.
+                    if let Some(&[_p0, p1]) = d.get(i..i + 2).and_then(|s| s.first_chunk::<2>()) {
+                        i += 2;
+                        if let Some(w) = self.windows[self.current].as_mut() {
+                            w.pen_style.italic = (p1 & 0x80) != 0;
+                            w.pen_style.underline = (p1 & 0x40) != 0;
+                        }
+                    } else {
+                        i = d.len();
+                    }
+                }
+                0x91 => {
+                    // SPC: SetPenColor (3 bytes: fg, bg, edge).
+                    if let Some(&[fg, bg, _edge]) =
+                        d.get(i..i + 3).and_then(|s| s.first_chunk::<3>())
+                    {
+                        i += 3;
+                        if let Some(w) = self.windows[self.current].as_mut() {
+                            w.pen_style.color = if (fg >> 6) == 3 {
+                                None
+                            } else {
+                                Some(color_708(fg))
+                            };
+                            let [r, g, b] = color_708(bg);
+                            w.pen_style.background = match bg >> 6 {
+                                0 | 1 => Some([r, g, b, 255]),
+                                2 => Some([r, g, b, 128]),
+                                _ => None,
+                            };
+                        }
+                    } else {
+                        i = d.len();
+                    }
+                }
                 0x92 => {
                     if let Some(&[r, c]) = d.get(i..i + 2).and_then(|s| s.first_chunk::<2>()) {
                         i += 2;
@@ -360,34 +436,43 @@ impl Decoder {
 
     /// Builds a single cue combining all visible windows ordered top-to-bottom.
     pub(super) fn cues(&self) -> Vec<Cue> {
-        let mut vis: Vec<(u8, String)> = self
+        let mut vis: Vec<&Window> = self
             .windows
             .iter()
             .filter_map(|w| w.as_ref())
             .filter(|w| w.visible)
-            .filter_map(|w| {
-                let t = w.text();
-                (!t.is_empty()).then_some((w.anchor_v, t))
-            })
             .collect();
         if vis.is_empty() {
             return Vec::new();
         }
-        vis.sort_by_key(|(v, _)| *v);
-        let combined = vis
-            .into_iter()
-            .map(|(_, t)| t)
-            .collect::<Vec<_>>()
-            .join("\n");
+        vis.sort_by_key(|w| w.anchor_v);
+        let mut spans = Vec::new();
+        for w in vis {
+            let had_prev = !spans.is_empty();
+            let mut win_spans = Vec::new();
+            if w.push_spans(&mut win_spans) {
+                if had_prev {
+                    push_styled(&mut spans, SpanStyle::default(), '\n');
+                }
+                for sp in win_spans {
+                    if let Some(last) = spans.last_mut()
+                        && last.style == sp.style
+                    {
+                        last.text.push_str(&sp.text);
+                    } else {
+                        spans.push(sp);
+                    }
+                }
+            }
+        }
+        if spans.is_empty() {
+            return Vec::new();
+        }
         vec![Cue {
             start: 0,
             end: i64::MAX,
             placement: Placement::Default(Some(2)),
-            spans: vec![Span {
-                hidden: false,
-                style: SpanStyle::default(),
-                text: combined,
-            }],
+            spans,
         }]
     }
 }
@@ -451,5 +536,27 @@ mod tests {
         let cues = dec.cues();
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].spans[0].text, "Hi!");
+    }
+
+    #[test]
+    fn decodes_pen_attributes_and_colors() {
+        let mut dec = Decoder::new(1);
+        // DF0 (visible), SPA (italics+underline = 0xC0), SPC (fg=solid red 0x30, bg=translucent blue 0x83), "Go"
+        let block = [
+            0x98, 0x20, 80, 0, 0x01, 0, 0, // DF0
+            0x90, 0x00, 0xC0, // SPA: italic + underline
+            0x91, 0x30, 0x83, 0x00, // SPC: solid red fg, translucent blue bg
+            b'G', b'o',
+        ];
+        let mut pkt = vec![(1 << 5) | (block.len() as u8)];
+        pkt.extend_from_slice(&block);
+        dec.feed_packet(&pkt);
+        let cues = dec.cues();
+        assert_eq!(cues.len(), 1);
+        let sp = &cues[0].spans[0];
+        assert_eq!(sp.text, "Go");
+        assert!(sp.style.italic && sp.style.underline);
+        assert_eq!(sp.style.color, Some([255, 0, 0]));
+        assert_eq!(sp.style.background, Some([0, 0, 255, 128]));
     }
 }

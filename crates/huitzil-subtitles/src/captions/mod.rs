@@ -103,6 +103,7 @@ impl Subtitles {
                 framing: track.codec.nal_format,
                 assembler: cea708::DtvccAssembler::default(),
                 decoder: cea708::Decoder::new(service),
+                times: Times::default(),
                 renderer,
                 style,
                 script: String::new(),
@@ -267,6 +268,7 @@ struct Captions708 {
     framing: Option<NalFormat>,
     assembler: cea708::DtvccAssembler,
     decoder: cea708::Decoder,
+    times: Times,
     renderer: Box<dyn TextRenderer>,
     style: TextStyle,
     script: String,
@@ -300,6 +302,22 @@ impl Format for Captions708 {
             data,
             side_data: Vec::new(),
         }])
+    }
+
+    fn accepted(&mut self, pts: Option<i64>, dts: Option<i64>, _end: Option<i64>) {
+        let t = &mut self.times;
+        t.previous = pts.or(t.previous);
+        if pts > t.latest {
+            if dts.is_none() {
+                t.complete = t.complete.max(t.latest);
+            }
+            t.latest = pts;
+        }
+        t.complete = t.complete.max(dts);
+    }
+
+    fn complete(&self, time: i64) -> bool {
+        Some(time) <= self.times.complete
     }
 
     fn read(&mut self, data: &[u8], _: &[SideData], _: i64, _: Option<i64>) -> Result<(), Error> {
@@ -344,6 +362,7 @@ impl Format for Captions708 {
     fn reset(&mut self) {
         self.assembler.reset();
         self.decoder.reset();
+        self.times = Times::default();
         self.script.clear();
         self.images.clear();
     }
