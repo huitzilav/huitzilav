@@ -99,8 +99,7 @@ pub struct Image {
 }
 
 impl Image {
-    /// From premultiplied pixels, without transparent edges. None if nothing is left.
-    fn trimmed(x: i32, y: i32, width: usize, pixels: Vec<[u8; 4]>, forced: bool) -> Option<Self> {
+    fn bounds(width: usize, pixels: &[[u8; 4]]) -> Option<(usize, usize, usize, usize)> {
         // IMG-D03
         let ink = |p: &[u8; 4]| p[3] != 0;
         let first = pixels.iter().position(ink)?;
@@ -112,6 +111,13 @@ impl Image {
             left = row[..left].iter().position(ink).unwrap_or(left);
             right += row[right..].iter().rposition(ink).map_or(0, |i| i + 1);
         }
+        Some((top, bottom, left, right))
+    }
+
+    /// From premultiplied pixels, without transparent edges. None if nothing is left.
+    fn trimmed(x: i32, y: i32, width: usize, pixels: Vec<[u8; 4]>, forced: bool) -> Option<Self> {
+        let (top, bottom, left, right) = Self::bounds(width, &pixels)?;
+        let rows = &pixels[top * width..bottom * width];
         let out_width = right - left;
         let out_height = bottom - top;
         let pixels = if out_width == width && rows.len() == pixels.len() {
@@ -129,6 +135,32 @@ impl Image {
             width: out_width as u32,
             height: out_height as u32,
             pixels: Pixels::Rgba(Arc::new(pixels)),
+            forced,
+        })
+    }
+
+    /// Like [`Self::trimmed`], borrowing a reusable scratch pixel buffer.
+    fn trimmed_slice(
+        x: i32,
+        y: i32,
+        width: usize,
+        pixels: &[[u8; 4]],
+        forced: bool,
+    ) -> Option<Self> {
+        let (top, bottom, left, right) = Self::bounds(width, pixels)?;
+        let rows = &pixels[top * width..bottom * width];
+        let out_width = right - left;
+        let out_height = bottom - top;
+        let mut out = Vec::with_capacity(out_width * out_height * 4);
+        for row in rows.chunks_exact(width) {
+            out.extend_from_slice(row[left..right].as_flattened());
+        }
+        Some(Self {
+            x: x + left as i32,
+            y: y + top as i32,
+            width: out_width as u32,
+            height: out_height as u32,
+            pixels: Pixels::Rgba(Arc::new(out)),
             forced,
         })
     }

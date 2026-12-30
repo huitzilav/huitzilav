@@ -18,6 +18,8 @@ const FORCED: u8 = 0x40;
 // PGS-D06
 const MAX_OBJECT_BYTES: usize = 16 << 20;
 const MAX_PIXELS: usize = 2 * 3840 * 2160;
+// Cap retained scratch buffer at 1 MiB (256 Ki pixels) so a one-off 4K canvas isn't kept forever.
+const MAX_SCRATCH_PIXELS: usize = 256 * 1024;
 
 struct Object {
     width: u16,
@@ -50,6 +52,7 @@ pub struct Pgs {
     /// The object whose parts are still coming.
     open: Option<(u16, Object)>,
     bytes: usize,
+    scratch: Vec<Rgba>,
 }
 
 fn u16_at(d: &[u8], at: usize) -> Option<u16> {
@@ -63,7 +66,9 @@ impl Pgs {
         };
         // PGS-D02
         if state == EPOCH_START {
+            let scratch = std::mem::take(&mut self.scratch);
             *self = Self::default();
+            self.scratch = scratch;
         }
         self.canvas = (u16_at(d, 0)?, u16_at(d, 2)?);
         self.palette = palette;
@@ -139,7 +144,13 @@ impl Pgs {
         Some(())
     }
 
-    fn image(&self, placed: &Placed, colours: &[Rgba; 256], room: &mut usize) -> Option<Image> {
+    fn image(
+        &self,
+        placed: &Placed,
+        colours: &[Rgba; 256],
+        room: &mut usize,
+        scratch: &mut Vec<Rgba>,
+    ) -> Option<Image> {
         let object = self.objects.get(&placed.object)?;
         let (w, h) = (usize::from(object.width), usize::from(object.height));
         let (left, top, right, bottom) = placed.crop.map_or((0, 0, w, h), |c| {
@@ -154,19 +165,20 @@ impl Pgs {
         let (width, height) = (right - left, bottom - top);
         let size = width * height;
         *room = room.checked_sub(size).filter(|_| size > 0)?;
-        let mut pixels = vec![[0; 4]; size];
+        scratch.clear();
+        scratch.resize(size, [0; 4]);
         let mut runs = object.runs.as_slice();
         for y in 0..bottom {
             let row = y
                 .checked_sub(top)
-                .map(|y| &mut pixels[y * width..][..width]);
+                .map(|y| &mut scratch[y * width..][..width]);
             line(&mut runs, w, left, right, colours, row);
         }
-        Image::trimmed(
+        Image::trimmed_slice(
             placed.x.into(),
             placed.y.into(),
             width,
-            pixels,
+            scratch,
             placed.forced,
         )
     }
@@ -253,12 +265,16 @@ impl Format for Pgs {
             && let Some(palette) = self.palettes.get(&self.palette)
         {
             let colours = palette.map(|[y, cr, cb, a]| colour::from_ycbcr(y, cb, cr, a, hd));
+            let mut scratch = std::mem::take(&mut self.scratch);
             // PGS-D08
-            images.extend(
-                self.placed
-                    .iter()
-                    .filter_map(|p| self.image(p, &colours, &mut room)),
-            );
+            for p in &self.placed {
+                if let Some(img) = self.image(p, &colours, &mut room, &mut scratch) {
+                    images.push(img);
+                }
+            }
+            if scratch.capacity() <= MAX_SCRATCH_PIXELS {
+                self.scratch = scratch;
+            }
         }
         Ok(Page {
             canvas: (self.canvas.0.into(), self.canvas.1.into()),
