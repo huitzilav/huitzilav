@@ -13,7 +13,8 @@ trap 'rm -f "$log"' EXIT
 total=$(find "$dir" -type f | wc -l)
 # libFuzzer runs each named file once and prints "Executed <file> in <n> ms".
 status=0
-find "$dir" -type f -print0 | xargs -0 "$program" > "$log" 2>&1 || status=$?
+# -r: without a file the program would start to fuzz instead.
+find "$dir" -type f -print0 | xargs -0 -r "$program" > "$log" 2>&1 || status=$?
 
 awk -v total="$total" -v name="$(basename "$program")" '
     /^Executed .* in [0-9]+ ms$/ { n++; ms = $(NF - 1); sum += ms; if (ms >= 100) slow++ }
