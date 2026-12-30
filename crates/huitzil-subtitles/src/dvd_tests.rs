@@ -284,3 +284,34 @@ fn forced_with_start_and_stop_at_zero() {
     assert_eq!(draw(&mut s, 0).images.len(), 1);
     assert_eq!(draw(&mut s, 1000).images.len(), 1);
 }
+
+#[test]
+fn chg_colcon_karaoke_wipe() {
+    // 4 pixels on line 0: all colour index 1 (default = RED).
+    // Step 0: default RED across cols 100..=103.
+    // Step 1 (delay 88 -> ~1 s): CHG_COLCON overrides cols >= 102 on line 0 to colour 2 (GREEN).
+    let four_idx1 = [0b0001_0001, 0b0000_0000]; // run of 4 pixels of colour 1 (0b0100_01 = 0x11 -> wait: 1 nibble 4<<2|1 = 17 -> 2 nibbles: 0x1, 0x1)
+    let mut colcon = vec![
+        7, 0, 16, // cmd 7, size 16 (2 size + 4 ln_ctli + 6 px_ctli + 4 sentinel)
+        0x00, 0x00, // start_line = 0
+        0x10, 0x00, // count = 1, end_line = 0
+        0x00, 102, // start_col = 102
+        0x32, 0x20, // colours: index 1 -> palette 2 (GREEN)
+        0xff, 0xf0, // alphas: opaque
+        0, 0, 0, 0, // terminator
+    ];
+    let data = unit(
+        &four_idx1,
+        &[],
+        &[
+            (0, start(area(100, 103, 0, 0), 2)),
+            (88, colcon.split_off(0)),
+        ],
+    );
+    let mut s = subtitles(SETTINGS, &[(0, 0, data)]);
+    assert_eq!(rgba(&draw(&mut s, 0).images[0]).1, [RED, RED, RED, RED]);
+    assert_eq!(
+        rgba(&draw(&mut s, 1500).images[0]).1,
+        [RED, RED, GREEN, GREEN]
+    );
+}

@@ -8,6 +8,22 @@ const MAX_PIXELS: usize = 1920 * 1088;
 // DVD-D08
 const MAX_PART_DELAY: i64 = 1_000_000;
 
+/// Horizontal colour/alpha override inside a `CHG_COLCON` (command `0x07`) line band.
+#[derive(Clone, Copy)]
+struct ColConSpan {
+    start_col: u16,
+    colours: u16,
+    alphas: u16,
+}
+
+/// Vertical line band from a `CHG_COLCON` (command `0x07`) block (DVD karaoke / highlights).
+#[derive(Clone)]
+struct ColConBand {
+    start_line: u16,
+    end_line: u16,
+    spans: Vec<ColConSpan>,
+}
+
 /// Changes that a packet makes to its picture at some moment.
 struct Step {
     time: i64,
@@ -17,6 +33,8 @@ struct Step {
     area: Option<[u16; 4]>,
     /// Where the lines with even and odd numbers are.
     fields: Option<[u16; 2]>,
+    /// Per-region colour/alpha overrides (`CHG_COLCON`, command `0x07`).
+    colcon: Option<Vec<ColConBand>>,
     shown: Option<bool>,
     forced: bool,
 }
@@ -89,6 +107,7 @@ impl Dvd {
                 alphas: None,
                 area: None,
                 fields: None,
+                colcon: None,
                 shown: None,
                 forced: false,
             };
@@ -116,8 +135,19 @@ impl Dvd {
                         ]);
                     }
                     6 => step.fields = Some([u16_at(d, c)?, u16_at(d, c + 2)?]),
-                    // DVD-D05: new colours for parts of the picture aren't applied.
-                    7 => c += usize::from(u16_at(d, c)?),
+                    // Command 0x07 (CHG_COLCON): per-line/column colour & alpha overrides (karaoke).
+                    7 => {
+                        let size = usize::from(u16_at(d, c)?);
+                        if size >= 2
+                            && let Some(body) = d.get(c + 2..c + size)
+                        {
+                            let bands = parse_colcon(body);
+                            if !bands.is_empty() {
+                                step.colcon = Some(bands);
+                            }
+                        }
+                        c += size;
+                    }
                     _ => break,
                 }
                 c += [0, 0, 0, 2, 2, 6, 4, 0][usize::from(command)];
@@ -150,6 +180,7 @@ impl Dvd {
         area: [u16; 4],
         fields: [u16; 2],
         colours: [colour::Rgba; 4],
+        colcon: &[ColConBand],
     ) -> Option<(Vec<colour::Rgba>, usize)> {
         let [left, right, top, bottom] = area.map(usize::from);
         let width = (right + 1).checked_sub(left).filter(|&n| n > 0)?;
@@ -160,11 +191,62 @@ impl Dvd {
             data: &self.data,
             at: usize::from(at) * 2,
         });
+        let mut row_palettes: Vec<(usize, [colour::Rgba; 4])> = Vec::new();
         for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
-            fields[y % 2].line(row, &colours);
+            let screen_y = (top + y) as u16;
+            if let Some(band) = colcon
+                .iter()
+                .rev()
+                .find(|b| screen_y >= b.start_line && screen_y <= b.end_line)
+            {
+                row_palettes.clear();
+                for sp in &band.spans {
+                    row_palettes.push((
+                        usize::from(sp.start_col),
+                        self.colours(sp.colours, sp.alphas),
+                    ));
+                }
+                fields[y % 2].line_colcon(row, left, &colours, &row_palettes);
+            } else {
+                fields[y % 2].line(row, &colours);
+            }
         }
         Some((pixels, width))
     }
+}
+
+fn parse_colcon(mut d: &[u8]) -> Vec<ColConBand> {
+    let mut bands = Vec::new();
+    while let Some(head) = d.get(..4) {
+        if head == [0, 0, 0, 0] {
+            break;
+        }
+        let start_line = (u16::from(head[0] & 0x03) << 8) | u16::from(head[1]);
+        let count = usize::from(head[2] >> 4);
+        let end_line = (u16::from(head[2] & 0x03) << 8) | u16::from(head[3]);
+        d = &d[4..];
+        let need = count * 6;
+        let Some(entries) = d.get(..need) else {
+            break;
+        };
+        let mut spans = Vec::with_capacity(count);
+        for chunk in entries.as_chunks::<6>().0 {
+            spans.push(ColConSpan {
+                start_col: u16::from_be_bytes([chunk[0], chunk[1]]),
+                colours: u16::from_be_bytes([chunk[2], chunk[3]]),
+                alphas: u16::from_be_bytes([chunk[4], chunk[5]]),
+            });
+        }
+        if !spans.is_empty() {
+            bands.push(ColConBand {
+                start_line,
+                end_line,
+                spans,
+            });
+        }
+        d = &d[need..];
+    }
+    bands
 }
 
 struct Nibbles<'a> {
@@ -200,6 +282,41 @@ impl Nibbles<'_> {
                 n => (x + n).min(row.len()),
             };
             row[x..end].fill(colours[code & 3]);
+            x = end;
+        }
+        self.at = self.at.next_multiple_of(2);
+    }
+
+    fn line_colcon(
+        &mut self,
+        row: &mut [colour::Rgba],
+        left: usize,
+        default_colours: &[colour::Rgba; 4],
+        spans: &[(usize, [colour::Rgba; 4])],
+    ) {
+        let mut x = 0;
+        while x < row.len() {
+            let mut code = self.next();
+            for least in [4, 16, 64] {
+                if code >= least {
+                    break;
+                }
+                code = code << 4 | self.next();
+            }
+            let end = match code >> 2 {
+                0 => row.len(),
+                n => (x + n).min(row.len()),
+            };
+            let idx = code & 3;
+            for (offset, px) in row[x..end].iter_mut().enumerate() {
+                let col = left + x + offset;
+                let pal = spans
+                    .iter()
+                    .rev()
+                    .find(|&&(start_col, _)| col >= start_col)
+                    .map_or(default_colours, |(_, p)| p);
+                *px = pal[idx];
+            }
             x = end;
         }
         self.at = self.at.next_multiple_of(2);
@@ -253,18 +370,23 @@ impl Format for Dvd {
         let next = self.steps.get(due).map(|s| s.time);
         let (mut colours, mut alphas, mut area, mut fields) = (0, 0, None, None);
         let (mut shown, mut forced) = (false, false);
+        let mut colcon: &[ColConBand] = &[];
         for step in &self.steps[..due] {
             colours = step.colours.unwrap_or(colours);
             alphas = step.alphas.unwrap_or(alphas);
             area = step.area.or(area);
             fields = step.fields.or(fields);
+            if let Some(bands) = &step.colcon {
+                colcon = bands.as_slice();
+            }
             shown = step.shown.unwrap_or(shown);
             forced |= step.forced;
         }
-        if shown && alphas != 0 {
+        let colcon_visible = colcon.iter().any(|b| b.spans.iter().any(|s| s.alphas != 0));
+        if shown && (alphas != 0 || colcon_visible) {
             let area = area.ok_or(Error::Damaged)?;
             let (pixels, width) = fields
-                .and_then(|f| self.pixels(area, f, self.colours(colours, alphas)))
+                .and_then(|f| self.pixels(area, f, self.colours(colours, alphas), colcon))
                 .ok_or(Error::Damaged)?;
             let (x, y) = (area[0].into(), area[2].into());
             page.images
