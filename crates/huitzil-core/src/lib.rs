@@ -3,6 +3,7 @@
 
 //! Core platform-neutral types, I/O traits, allocator traits, limits, and diagnostics.
 
+pub mod lang;
 mod seek_slot;
 
 use std::fmt;
