@@ -65,6 +65,7 @@ pub(super) struct Text<'a> {
     raw: &'a [u8],
     bom: usize,
     wide: Option<fn([u8; 2]) -> u16>,
+    same_offsets: bool,
     pub fallback: Option<&'static str>,
 }
 
@@ -81,6 +82,7 @@ impl<'a> Text<'a> {
             raw,
             bom: 0,
             wide: None,
+            same_offsets: false,
             fallback: None,
         };
         let wide: Option<fn([u8; 2]) -> u16> = match raw {
@@ -107,39 +109,48 @@ impl<'a> Text<'a> {
                 text.bom = 3
             }
             let bytes = &raw[text.bom..];
-            #[cfg(any(feature = "ass", feature = "srt"))]
-            if let Some((enc, rule)) = legacy
-                && text.bom == 0
-                && str::from_utf8(bytes).is_err()
-            {
-                text.fallback = Some(rule);
-                let mut decoder = enc.new_decoder_without_bom_handling();
-                let cap = decoder
-                    .max_utf8_buffer_length(bytes.len())
-                    .ok_or_else(|| Error::Limit("decoded size".into()))?;
-                let mut out = Vec::new();
-                out.try_reserve_exact(cap).map_err(oom)?;
-                out.resize(cap, 0);
-                let (status, _, written, _) = decoder.decode_to_utf8(bytes, &mut out, true);
-                if status != encoding_rs::CoderResult::InputEmpty {
-                    return Err(Error::Data("incomplete conversion".into()));
+            match str::from_utf8(bytes) {
+                Ok(valid) => {
+                    text.content.try_reserve_exact(valid.len()).map_err(oom)?;
+                    text.content.push_str(valid);
+                    text.same_offsets = true;
                 }
-                out.truncate(written);
-                text.content =
-                    String::from_utf8(out).map_err(|_| Error::Data("invalid conversion".into()))?;
-                return Ok(text);
-            }
-            for chunk in bytes.utf8_chunks() {
-                text.content
-                    .try_reserve(chunk.valid().len().saturating_add(3))
-                    .map_err(oom)?;
-                text.content.push_str(chunk.valid());
-                if !chunk.invalid().is_empty() {
-                    text.content.push(char::REPLACEMENT_CHARACTER)
+                Err(_) => {
+                    #[cfg(any(feature = "ass", feature = "srt"))]
+                    if let Some((enc, rule)) = legacy
+                        && text.bom == 0
+                    {
+                        text.fallback = Some(rule);
+                        let mut decoder = enc.new_decoder_without_bom_handling();
+                        let cap = decoder
+                            .max_utf8_buffer_length(bytes.len())
+                            .ok_or_else(|| Error::Limit("decoded size".into()))?;
+                        let mut out = Vec::new();
+                        out.try_reserve_exact(cap).map_err(oom)?;
+                        out.resize(cap, 0);
+                        let (status, _, written, _) = decoder.decode_to_utf8(bytes, &mut out, true);
+                        if status != encoding_rs::CoderResult::InputEmpty {
+                            return Err(Error::Data("incomplete conversion".into()));
+                        }
+                        out.truncate(written);
+                        text.content = String::from_utf8(out)
+                            .map_err(|_| Error::Data("invalid conversion".into()))?;
+                        return Ok(text);
+                    }
+                    for chunk in bytes.utf8_chunks() {
+                        text.content
+                            .try_reserve(chunk.valid().len().saturating_add(3))
+                            .map_err(oom)?;
+                        text.content.push_str(chunk.valid());
+                        if !chunk.invalid().is_empty() {
+                            text.content.push(char::REPLACEMENT_CHARACTER)
+                        }
+                    }
                 }
             }
         }
         if vtt && text.content.contains('\0') {
+            text.same_offsets = false;
             let mut clean = String::new();
             clean
                 .try_reserve(text.content.len().saturating_mul(3))
@@ -160,6 +171,7 @@ impl<'a> Text<'a> {
     pub fn lines(&self) -> impl Iterator<Item = (u64, &str)> + Clone {
         let mut rest = self.content.as_str();
         let mut pos = self.bom;
+        let same = self.same_offsets;
         let step = if self.wide.is_some() { 2 } else { 1 };
         let unit = |i: usize| match self.wide {
             Some(word) => self.raw.get(i..i + 2).map(|b| word([b[0], b[1]])),
@@ -170,21 +182,26 @@ impl<'a> Text<'a> {
                 return None;
             }
             let start = pos;
-            while let Some(c) = unit(pos) {
-                pos += step;
-                if c == 13 && unit(pos) == Some(10) {
-                    pos += step
-                }
-                if matches!(c, 10 | 13) {
-                    break;
-                }
-            }
             let n = rest.find(['\r', '\n']).unwrap_or(rest.len());
             let (line, end) = rest.split_at(n);
-            rest = end
+            let next = end
                 .strip_prefix("\r\n")
                 .or_else(|| end.get(1..))
                 .unwrap_or_default();
+            if same {
+                pos += rest.len() - next.len();
+            } else {
+                while let Some(c) = unit(pos) {
+                    pos += step;
+                    if c == 13 && unit(pos) == Some(10) {
+                        pos += step
+                    }
+                    if matches!(c, 10 | 13) {
+                        break;
+                    }
+                }
+            }
+            rest = next;
             Some((start as u64, line))
         })
     }
