@@ -2163,7 +2163,8 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
     fn read_one_bounded(&mut self, budget: usize) -> Result<Option<Packet>, Error> {
         let mut packet = self.next_packet(budget)?;
         if let Some(p) = &mut packet {
-            self.pending_keyframes.observe(&mut self.tracks, p);
+            self.pending_keyframes
+                .observe(&mut self.tracks, p, &mut self.allocator)?;
             if p.pts.is_some_and(|pts| pts < 0) {
                 p.trim_start_samples = self.lead_in(p);
             }

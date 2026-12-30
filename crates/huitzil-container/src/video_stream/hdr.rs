@@ -240,17 +240,19 @@ impl PendingKeyframes {
         self.packets_sanitized
     }
 
+    /// A packet that has to change stays in memory of the host's allocator (PKS-D33).
     pub(crate) fn observe(
         &mut self,
         tracks: &mut [huitzil_core::Track],
         packet: &mut huitzil_core::Packet,
-    ) {
+        allocator: &mut impl huitzil_core::Allocator,
+    ) -> Result<(), huitzil_core::AllocError> {
         let Some(w) = self
             .watched
             .iter_mut()
             .find(|w| w.track_id == packet.track_id)
         else {
-            return;
+            return Ok(());
         };
 
         // Fail-closed length-prefixed NAL chain sanitization (zero-alloc on clean packets).
@@ -262,14 +264,16 @@ impl PendingKeyframes {
                 match &mut packet.data {
                     huitzil_core::PacketBuf::Vec(v) => v.truncate(new_len),
                     huitzil_core::PacketBuf::Host(_) => {
-                        let copy = packet.data.as_slice()[..new_len].to_vec();
-                        packet.data = huitzil_core::PacketBuf::from_vec(copy);
+                        packet.data = allocator.alloc_copy(&packet.data.as_slice()[..new_len])?;
                     }
                 }
             }
             Some(std::borrow::Cow::Owned(cleaned)) => {
                 self.packets_sanitized += 1;
-                packet.data = huitzil_core::PacketBuf::from_vec(cleaned);
+                packet.data = match packet.data {
+                    huitzil_core::PacketBuf::Vec(_) => huitzil_core::PacketBuf::from_vec(cleaned),
+                    huitzil_core::PacketBuf::Host(_) => allocator.alloc_copy(&cleaned)?,
+                };
             }
             _ => {}
         }
@@ -295,6 +299,7 @@ impl PendingKeyframes {
                 }
             }
         }
+        Ok(())
     }
 }
 

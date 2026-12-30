@@ -513,6 +513,39 @@ fn made_up_times_are_counted() {
         assert_eq!(state.packets_sanitized, 0);
     }
 }
+/// PKS-D33. A packet that was cut or rewritten is handed over like every other one.
+#[test]
+fn repaired_packets_are_delivered() {
+    let film = include_bytes!("../../huitzil-container/tests/fixtures/reordered_no_ctts.mp4");
+    let word = |film: &[u8], at: usize| u32::from_be_bytes(film[at..at + 4].try_into().unwrap());
+    // The settings of the encoder in one unit, then the slice of the first picture in another.
+    let start = film.windows(4).position(|w| w == b"mdat").unwrap() + 4;
+    let slice = start + 4 + word(film, start) as usize;
+    let end = slice + 4 + word(film, slice) as usize;
+    let mut no_slice = film.to_vec();
+    no_slice[slice + 1] = 0xff;
+    let mut cut = film.to_vec();
+    cut[slice..slice + 4].copy_from_slice(&((end - slice - 28) as u32).to_be_bytes());
+    cut[end - 24..end - 20].copy_from_slice(&[0, 0xff, 0xff, 0xff]);
+    // An empty unit in front of the slice has to go.
+    let mut rewritten = film.to_vec();
+    rewritten[slice..slice + 4].fill(0);
+    rewritten[slice + 4..slice + 8].copy_from_slice(&((end - slice - 8) as u32).to_be_bytes());
+    let whole = Session::new(film, 0, 0, 0);
+    whole.open().unwrap();
+    let whole = whole.drain();
+    for (film, repaired, size) in [(no_slice, 0, 0), (cut, 1, 24), (rewritten, 1, 4)] {
+        let s = Session::new(&film, 0, 0, 0);
+        s.open().unwrap();
+        let packets = s.drain();
+        assert_eq!(packets.len(), whole.len());
+        assert_eq!(packets[0].2, whole[0].2 - size);
+        let mut state = State::new();
+        // SAFETY: one reference, initialized writable output.
+        unsafe { ((*api()).state)(s.0, &mut state) };
+        assert_eq!(state.packets_sanitized, repaired);
+    }
+}
 #[test]
 fn cut_and_damaged() {
     let damaged = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_damaged.mkv");

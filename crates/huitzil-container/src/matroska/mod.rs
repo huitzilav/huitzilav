@@ -459,8 +459,11 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                 let q = queue.pop_front().expect("it is there");
                 self.earlier.begun = true;
                 let mut packet = self.materialize_packet(q)?;
-                self.pending_keyframes
-                    .observe(&mut self.tracks, &mut packet);
+                self.pending_keyframes.observe(
+                    &mut self.tracks,
+                    &mut packet,
+                    &mut self.allocator,
+                )?;
                 return Ok(Some(packet));
             }
             if self.eof {
