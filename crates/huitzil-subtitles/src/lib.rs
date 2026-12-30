@@ -269,7 +269,8 @@ pub struct Subtitles {
     /// Already-read packets since the last reset, so draw() can recover if the clock moves back.
     played: VecDeque<Waiting>,
     played_bytes: usize,
-    last_time: Option<i64>,
+    /// Earliest time at which the current `page` is known to be valid without replaying.
+    page_since: i64,
     page: Page,
     size: (u32, u32),
     /// The page is another one and the app doesn't know yet.
@@ -310,7 +311,7 @@ impl Subtitles {
             bytes: 0,
             played: VecDeque::new(),
             played_bytes: 0,
-            last_time: None,
+            page_since: i64::MIN,
             page: Page::default(),
             size: (0, 0),
             changed: false,
@@ -354,21 +355,22 @@ impl Subtitles {
     ///
     /// After an error nothing is shown until the next subtitle.
     pub fn draw(&mut self, time_us: i64, size: (u32, u32)) -> Result<Picture<'_>, Error> {
-        let mut stale = self.page.until.is_some_and(|t| t <= time_us)
-            || size != self.size && self.format.scales();
-        if self.last_time.is_some_and(|prev| time_us < prev) {
+        if time_us < self.page_since {
             self.format.reset();
             self.drop_page();
+            self.page_since = i64::MIN;
             while let Some(w) = self.played.pop_back() {
                 let b = w.bytes();
                 self.played_bytes -= b;
                 self.bytes += b;
-                let at = self.waiting.partition_point(|x| x.start <= w.start);
+                // Keep original order for packets with the same start time (e.g. split PGS/DVB sets).
+                let at = self.waiting.partition_point(|x| x.start < w.start);
                 self.waiting.insert(at, w);
             }
-            stale = true;
         }
-        self.last_time = Some(time_us);
+        let expired = self.page.until.is_some_and(|t| t <= time_us);
+        let mut stale = expired || size != self.size && self.format.scales();
+        let mut read_any = false;
         let mut result = Ok(());
         // IMG-D02
         while self.waiting.front().is_some_and(|w| w.start <= time_us)
@@ -389,6 +391,7 @@ impl Subtitles {
                 self.played_bytes += b;
                 self.played.push_back(w);
             }
+            read_any = true;
             stale = true;
         }
         self.size = size;
@@ -399,6 +402,9 @@ impl Subtitles {
             self.changed |= page.images != self.page.images
                 || !page.images.is_empty() && page.canvas != self.page.canvas;
             self.page = page;
+            if read_any || expired {
+                self.page_since = time_us;
+            }
         }
         Ok(Picture {
             canvas: self.page.canvas,
@@ -436,7 +442,7 @@ impl Subtitles {
         self.bytes = 0;
         self.played.clear();
         self.played_bytes = 0;
-        self.last_time = None;
+        self.page_since = i64::MIN;
         self.drop_page();
     }
 }

@@ -278,7 +278,7 @@ fn places_the_canvas() {
 
 #[test]
 fn draw_replays_when_time_goes_back() {
-    let (mut s, _) = dots();
+    let (mut s, seen) = dots();
     s.push(&packet(1_000, 2_000, vec![1, 200])).unwrap();
     s.push(&packet(5_000, 2_000, vec![2, 100])).unwrap();
     // Simulate a late player clock after a seek: draw() first gets an old, later timestamp.
@@ -288,8 +288,33 @@ fn draw_replays_when_time_goes_back() {
     assert_eq!(pic.images.len(), 1);
     assert_eq!(pic.images[0].x, 1);
     assert!(pic.changed);
+    // Small backward clock jitter while the current page is valid must not replay or mark changed.
+    let reads_before = seen.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(!s.draw(2_500_000, (1280, 720)).unwrap().changed);
+    let jitter = s.draw(2_450_000, (1280, 720)).unwrap();
+    assert!(!jitter.changed);
+    assert_eq!(jitter.images[0].x, 1);
+    assert_eq!(
+        seen.load(std::sync::atomic::Ordering::Relaxed),
+        reads_before
+    );
     let pic = s.draw(6_000_000, (1280, 720)).unwrap();
     assert_eq!(pic.images.len(), 1);
     assert_eq!(pic.images[0].x, 2);
+    assert!(pic.changed);
+}
+
+#[test]
+fn draw_replay_preserves_same_start_order() {
+    // Three packets sharing the same start time (as in MPEG-TS split PGS/DVB sets):
+    // Dots keeps the last packet read, so reversing them on replay would show x=1 instead of x=3.
+    let (mut s, _) = dots();
+    s.push(&packet(1_000, 2_000, vec![1, 10])).unwrap();
+    s.push(&packet(1_000, 2_000, vec![2, 20])).unwrap();
+    s.push(&packet(1_000, 2_000, vec![3, 30])).unwrap();
+    assert!(s.draw(5_000_000, (1280, 720)).unwrap().images.is_empty());
+    let pic = s.draw(1_500_000, (1280, 720)).unwrap();
+    assert_eq!(pic.images.len(), 1);
+    assert_eq!(pic.images[0].x, 3);
     assert!(pic.changed);
 }
