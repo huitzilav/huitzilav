@@ -21,10 +21,23 @@ pub(crate) fn info(d: &[u8]) -> Result<Track, Error> {
     t.duration = (n != 0).then_some(n);
     Ok(t)
 }
+const CRC8: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut v = i as u8;
+        let mut bit = 0;
+        while bit < 8 {
+            v = (v << 1) ^ if v & 128 != 0 { 7 } else { 0 };
+            bit += 1;
+        }
+        table[i] = v;
+        i += 1;
+    }
+    table
+};
 fn crc8(d: &[u8]) -> u8 {
-    d.iter().fold(0, |v, &b| {
-        (0..8).fold(v ^ b, |v, _| (v << 1) ^ if v & 128 != 0 { 7 } else { 0 })
-    })
+    d.iter().fold(0, |v, &b| CRC8[usize::from(v ^ b)])
 }
 pub(crate) fn header(d: &[u8], fixed: i64) -> Option<(i64, i64)> {
     if d.len() < 6
@@ -201,11 +214,14 @@ impl<S: ByteSource, A: Allocator> FlacDemuxer<S, A> {
         let longest = (len as u64 * u64::from(audio.channels) * bits / 4 + 1024)
             .min(self.r.limits.max_packet_size);
         let (mut n, mut sum, mut first) = (0usize, 0u16, None);
+        let max_pkt = usize::try_from(self.r.limits.max_packet_size).unwrap_or(usize::MAX);
         loop {
-            self.r.fill(n + 16)?;
+            if self.r.bytes().len() < n + 16 {
+                self.r.fill(n + 16)?;
+            }
             let d = self.r.bytes();
             let end = n >= d.len();
-            if n >= 6 && (end || header(&d[n..], self.fixed).is_some()) {
+            if n >= 6 && (end || (d[n] == 255 && header(&d[n..], self.fixed).is_some())) {
                 if sum == 0 {
                     return Ok(Some(n));
                 }
@@ -221,11 +237,20 @@ impl<S: ByteSource, A: Allocator> FlacDemuxer<S, A> {
                     self.r.advance(cut);
                     return Ok(None);
                 }
+                sum = sum << 8 ^ CRC16[usize::from((sum >> 8) as u8 ^ d[n])];
+                n += 1;
             } else {
                 check("frame", n as u64 + 1, self.r.limits.max_packet_size)?;
+                sum = sum << 8 ^ CRC16[usize::from((sum >> 8) as u8 ^ d[n])];
+                n += 1;
+                if n >= 6 {
+                    let stop = d.len().saturating_sub(16).min(max_pkt);
+                    while n < stop && d[n] != 255 {
+                        sum = sum << 8 ^ CRC16[usize::from((sum >> 8) as u8 ^ d[n])];
+                        n += 1;
+                    }
+                }
             }
-            sum = sum << 8 ^ CRC16[usize::from((sum >> 8) as u8 ^ d[n])];
-            n += 1;
         }
     }
     pub fn read_packet(&mut self) -> Result<Option<Packet>, Error> {
