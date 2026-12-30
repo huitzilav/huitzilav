@@ -329,6 +329,7 @@ name = "huitzil-subtitles"
 version = "0.1.0"
 dependencies = [
  "huitzil-core",
+ "memchr",
 ]
 
 [[package]]
