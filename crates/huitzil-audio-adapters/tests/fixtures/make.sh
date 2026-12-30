@@ -61,3 +61,11 @@ make latm-6.ts 5.1 3 6 "${aac[@]}" -mpegts_flags latm
 fdk=(-c:a libfdk_aac -b:a 128k)
 make ld-2.mkv stereo -1 2 "${fdk[@]}" -profile:a aac_ld
 make eld-2.mkv stereo -1 2 "${fdk[@]}" -profile:a aac_eld
+# TrueHD and MLP, made with FFmpeg 9.0.3. Its encoder has no more than six channels.
+thd=(-strict -2 -c:a truehd -sample_fmt s16p -t 0.31)
+make truehd-1.mkv mono -1 1 "${thd[@]}"
+make truehd-2.mp4 stereo -1 2 "${thd[@]}"
+make truehd-4.mkv 4.0 -1 4 "${thd[@]}"
+make truehd-6.m2ts '5.1(side)' 3 6 "${thd[@]}" -f mpegts -mpegts_m2ts_mode 1
+make truehd-2-192.mkv stereo -1 2 "${thd[@]}" -sample_fmt s32p -ar 192000 -t 0.05
+make mlp-2.mkv stereo -1 2 "${thd[@]}" -c:a mlp

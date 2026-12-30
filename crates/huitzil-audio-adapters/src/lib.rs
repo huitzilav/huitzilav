@@ -8,6 +8,7 @@
 //! | `aac` | `Ruaac` | `ruaac` | MIT |
 //! | `fdk-aac` | `FdkAac` | `fdk-aac-rs` | FDK-AAC, see `docs/provenance.md` |
 //! | `opus` | `OpusPure` | `opus-pure` | BSD-3-Clause |
+//! | `truehd` | `TrueHd` | `truehd` | Apache-2.0 |
 //!
 //! ```no_run
 //! # #[cfg(feature = "aac")]
@@ -30,12 +31,16 @@ mod aac;
 mod fdk;
 #[cfg(feature = "opus")]
 mod opus;
+#[cfg(feature = "truehd")]
+mod truehd;
 #[cfg(feature = "aac")]
 pub use aac::Ruaac;
 #[cfg(feature = "fdk-aac")]
 pub use fdk::FdkAac;
 #[cfg(feature = "opus")]
 pub use opus::OpusPure;
+#[cfg(feature = "truehd")]
+pub use truehd::TrueHd;
 
 #[cfg(any(feature = "aac", feature = "fdk-aac", feature = "opus"))]
 fn foreign(error: impl std::fmt::Display) -> huitzil_audio::Error {

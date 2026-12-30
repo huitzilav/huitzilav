@@ -12,6 +12,7 @@ huitzil-audio = { path = "../huitzil-audio", default-features = false }
 huitzil-core = { path = "../huitzil-core" }
 opus-pure = { version = "0.2.7", optional = true }
 ruaac = { version = "0.2", optional = true, default-features = false }
+truehd = { version = "0.9", optional = true, default-features = false }
 
 [features]
 default = []
@@ -20,6 +21,7 @@ aac = ["dep:ruaac", "ruaac/he-aac"]
 # Under a licence of its own, see docs/provenance.md.
 fdk-aac = ["dep:fdk-aac-rs"]
 opus = ["dep:opus-pure"]
+truehd = ["dep:truehd"]
 
 [dev-dependencies]
 huitzil-audio = { path = "../huitzil-audio" }
