@@ -420,6 +420,12 @@ impl PtsRepairer {
         self.prev_lsb = 0;
     }
 
+    /// The packet that [`Self::pop_ready`] would return.
+    #[must_use]
+    pub fn peek_ready(&self) -> Option<&Packet> {
+        self.ready.front()
+    }
+
     /// Returns the next repaired (or pass-through) packet if one is ready.
     pub fn pop_ready(&mut self) -> Option<Packet> {
         self.ready.pop_front()

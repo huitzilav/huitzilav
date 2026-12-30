@@ -2,7 +2,7 @@
 //! MP4-D56: what is repaired in an MP4, what isn't, and that the repairs are counted.
 #![forbid(unsafe_code)]
 #![cfg(feature = "isobmff")]
-use huitzil_container::{RepairStats, isobmff::Mp4Demuxer};
+use huitzil_container::{RepairStats, SeekOutcome, Timeline, any::AnyDemuxer, isobmff::Mp4Demuxer};
 use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, Packet};
 
 /// 15 pictures with B-frames; the second film is the same one without its table of composition offsets.
@@ -11,7 +11,7 @@ const REORDERED_NO_CTTS: &[u8] = include_bytes!("fixtures/reordered_no_ctts.mp4"
 /// Without that table too, but its header says that no picture is shown out of order.
 const NOT_REORDERED: &[u8] = include_bytes!("fixtures/not_reordered.mp4");
 
-struct Film(Vec<u8>);
+struct Film(Vec<u8>, bool);
 impl ByteSource for Film {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
         let rest = self.0.get(offset as usize..).unwrap_or_default();
@@ -23,12 +23,13 @@ impl ByteSource for Film {
         Some(self.0.len() as u64)
     }
     fn seekable(&self) -> bool {
-        true
+        self.1
     }
 }
 
 fn read(film: &[u8]) -> (Vec<Packet>, RepairStats) {
-    let mut d = Mp4Demuxer::open(Film(film.to_vec()), HeapAllocator, Limits::default()).unwrap();
+    let mut d =
+        Mp4Demuxer::open(Film(film.to_vec(), true), HeapAllocator, Limits::default()).unwrap();
     let mut packets = Vec::new();
     while let Some(p) = d.read_packet().unwrap() {
         packets.push(p);
@@ -59,6 +60,58 @@ fn nothing_is_held_back_without_reordering() {
     assert_eq!(stats.pts_repaired, 0);
     // Sound and pictures alternate in the file. A picture that waits for others comes behind later sound.
     assert!(packets.windows(2).all(|p| p[0].pos < p[1].pos));
+}
+
+/// The film with its header in front, so that it can be read without seeking.
+fn moov_first(film: &[u8]) -> Vec<u8> {
+    let find = |name: &[u8]| film.windows(4).position(|w| w == name).unwrap() - 4;
+    let (mdat, moov) = (find(b"mdat"), find(b"moov"));
+    let (data, header) = film[mdat..].split_at(moov - mdat);
+    let mut header = header.to_vec();
+    for stco in 0..header.len() - 4 {
+        if &header[stco..stco + 4] == b"stco" {
+            let number = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
+            for i in 0..number(&header[stco + 8..]) as usize {
+                let at = stco + 12 + i * 4;
+                let moved = number(&header[at..]) + (film.len() - moov) as u32;
+                header[at..at + 4].copy_from_slice(&moved.to_be_bytes());
+            }
+        }
+    }
+    [&film[..mdat], &header, data].concat()
+}
+
+/// MP4-D58. A new connection starts with a clean slate.
+#[test]
+fn a_new_connection_gives_every_picture_once() {
+    let bytes = moov_first(REORDERED_NO_CTTS);
+    let (expected, _) = read(&bytes);
+    let film = || Film(bytes.clone(), false);
+    let mut d = Mp4Demuxer::open(film(), HeapAllocator, Limits::default()).unwrap();
+    d.read_packet().unwrap().unwrap();
+    assert_eq!(d.seek(0).unwrap(), SeekOutcome::NeedsReopen { time_us: 0 });
+    d.resume(film(), Timeline::Continues).unwrap();
+    let again: Vec<_> = std::iter::from_fn(|| d.read_packet().unwrap()).collect();
+    assert_eq!(again, expected);
+}
+
+/// MP4-D59. Nothing larger than the budget, whether it comes from the file or has waited.
+#[test]
+fn waiting_pictures_keep_to_the_budget() {
+    let (expected, _) = read(REORDERED_NO_CTTS);
+    let film = Film(REORDERED_NO_CTTS.to_vec(), true);
+    let mut d = AnyDemuxer::open("mp4", film, HeapAllocator, Limits::default()).unwrap();
+    for packet in &expected {
+        let len = packet.data.len();
+        // With the full budget first, so that pictures are waiting.
+        if packet == &expected[0] {
+            assert_eq!(d.read_bounded(usize::MAX).unwrap().as_ref(), Some(packet));
+            continue;
+        }
+        assert_eq!(d.read_bounded(len - 1).unwrap(), None);
+        assert_eq!(d.read_packet().unwrap().as_ref(), Some(packet));
+    }
+    assert_eq!(d.read_packet().unwrap(), None);
 }
 
 #[test]

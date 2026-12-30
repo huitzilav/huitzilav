@@ -1340,6 +1340,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
 
         // Commit state atomically.
         self.reader = opened.reader;
+        self.drop_waiting_packets();
         self.remaining = opened.remaining;
         self.track_states = new_track_states;
         self.track_queues.clear();
@@ -1425,11 +1426,6 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         if !self.reader.seekable() {
             return Ok(SeekOutcome::NeedsReopen { time_us: target_us });
         }
-        self.reader.retry_sample = None;
-        self.reader.retry_box = None;
-        for (_, r) in &mut self.pts_repairers {
-            r.reset();
-        }
         let Some(primary_id) = self.primary_track_id() else {
             return Ok(SeekOutcome::Done { landed_us: 0 });
         };
@@ -1443,6 +1439,15 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             return self.seek_stbl(primary_id, target_us);
         }
         self.seek_fragmented(primary_id, target_us)
+    }
+
+    /// MP4-D58. Forgets the packets on their way, once it's certain that reading goes on elsewhere.
+    fn drop_waiting_packets(&mut self) {
+        self.reader.retry_sample = None;
+        self.reader.retry_box = None;
+        for (_, r) in &mut self.pts_repairers {
+            r.reset();
+        }
     }
 
     fn reset_hint_tracking_for_seek(&mut self) {
@@ -1618,6 +1623,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             self.track_states.get_mut(&tid).unwrap().stbl_cursor = cursor;
         }
 
+        self.drop_waiting_packets();
         self.track_queues.clear();
         self.reorder_buf.clear();
         self.stbl_done = false;
@@ -1671,6 +1677,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
     /// Seeks in a fragmented MP4 using `sidx` (MP4-D21), `mfra` (MP4-D22), or top-level
     /// box-header hopping (MP4-D23).
     fn seek_fragmented(&mut self, primary_id: u32, target_us: i64) -> Result<SeekOutcome, Error> {
+        self.drop_waiting_packets();
         self.track_queues.clear();
         self.reorder_buf.clear();
         self.stbl_done = true;
@@ -2115,10 +2122,8 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             return self.read_one_bounded(budget);
         }
         loop {
-            for (_, r) in &mut self.pts_repairers {
-                if let Some(p) = r.pop_ready() {
-                    return Ok(Some(p));
-                }
+            if let Some(packet) = self.pop_repaired(budget) {
+                return Ok(packet);
             }
             match self.read_one_bounded(budget)? {
                 Some(p) => {
@@ -2137,16 +2142,22 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                         for (_, r) in &mut self.pts_repairers {
                             r.finish();
                         }
-                        for (_, r) in &mut self.pts_repairers {
-                            if let Some(p) = r.pop_ready() {
-                                return Ok(Some(p));
-                            }
-                        }
+                        return Ok(self.pop_repaired(budget).flatten());
                     }
                     return Ok(None);
                 }
             }
         }
+    }
+
+    /// MP4-D59. The first packet whose time is settled, or `Some(None)` if it's above the budget.
+    fn pop_repaired(&mut self, budget: usize) -> Option<Option<Packet>> {
+        let (_, r) = self
+            .pts_repairers
+            .iter_mut()
+            .find(|(_, r)| r.peek_ready().is_some())?;
+        let fits = r.peek_ready()?.data.len() <= budget;
+        Some(if fits { r.pop_ready() } else { None })
     }
 
     fn read_one_bounded(&mut self, budget: usize) -> Result<Option<Packet>, Error> {

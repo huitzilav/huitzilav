@@ -319,6 +319,29 @@ fn retry_seek() {
     }
 }
 
+/// MP4-D58. Pictures that wait for their times survive a seek that fails.
+#[test]
+fn a_failed_seek_loses_no_waiting_picture() {
+    let data = include_bytes!("../../tests/fixtures/reordered_no_ctts.mp4");
+    let rest = |d: &mut Mp4Demuxer<Input<'_>, HeapAllocator>| {
+        std::iter::from_fn(|| d.read_packet().unwrap()).collect::<Vec<_>>()
+    };
+    let expected = rest(&mut open(data, true));
+    let mut failures = 0;
+    for failure in 1.. {
+        let mut d = open(data, true);
+        let first = d.read_packet().unwrap().unwrap();
+        d.reader.source.fail = d.reader.source.calls + failure;
+        if d.seek(200_000).is_ok() {
+            break;
+        }
+        failures += 1;
+        assert_eq!(first, expected[0]);
+        assert_eq!(rest(&mut d), expected[1..], "read {failure}");
+    }
+    assert!(failures > 0);
+}
+
 fn film(audio: u32) -> Vec<u8> {
     film_in_chunks(audio, None)
 }
