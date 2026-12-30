@@ -25,6 +25,65 @@ fn setup(codec: C, data: &[u8], mp4: bool) -> Result<Vec<u8>, i32> {
     })
 }
 
+/// AV1-ISOBMFF §2.3.3: 4-byte `av1C` header (marker=1, version=1) followed by `configOBUs`.
+/// Returns true iff `configOBUs` contains a complete, non-empty `OBU_SEQUENCE_HEADER` (type 1).
+fn av1c_has_sequence_header(d: &[u8]) -> bool {
+    if d.len() <= 4 || d[0] != 0x81 {
+        return false;
+    }
+    let mut i = 4;
+    while i < d.len() {
+        let hdr = d[i];
+        // obu_forbidden_bit must be 0.
+        if hdr & 0x80 != 0 {
+            return false;
+        }
+        let obu_type = (hdr >> 3) & 0x0f;
+        let has_ext = hdr & 0x04 != 0;
+        let has_size = hdr & 0x02 != 0;
+        i += 1;
+        if has_ext {
+            if i >= d.len() {
+                return false;
+            }
+            i += 1;
+        }
+        if has_size {
+            let mut size = 0u64;
+            let mut shift = 0u32;
+            let mut ok = false;
+            for _ in 0..8 {
+                let Some(&b) = d.get(i) else {
+                    return false;
+                };
+                i += 1;
+                size |= u64::from(b & 0x7f) << shift;
+                if b & 0x80 == 0 {
+                    ok = true;
+                    break;
+                }
+                shift += 7;
+            }
+            if !ok || size > u64::from(u32::MAX) {
+                return false;
+            }
+            let Ok(size) = usize::try_from(size) else {
+                return false;
+            };
+            let Some(end) = i.checked_add(size).filter(|&end| end <= d.len()) else {
+                return false;
+            };
+            if obu_type == 1 && size > 0 {
+                return true;
+            }
+            i = end;
+        } else {
+            return obu_type == 1 && i < d.len();
+        }
+    }
+    false
+}
+
 /// PKS-D19. Bits per sample of lossless sound, otherwise zero. `setup` is what the host gets.
 fn depth(codec: C, profile: Option<AudioProfile>, setup: &[u8]) -> u32 {
     match codec {
@@ -101,15 +160,23 @@ pub fn describe(
             o.codec = match c.codec {
                 C::H264 => 1,
                 C::Hevc => 2,
+                C::Av1 => 3,
                 _ => return Err(UNSUPPORTED),
             };
-            o.packaging = match c.nal_format {
-                Some(NalFormat::AnnexB) => 8,
-                Some(NalFormat::LengthPrefixed(n)) => n.into(),
-                None => 0,
+            o.packaging = if c.codec == C::Av1 {
+                0
+            } else {
+                match c.nal_format {
+                    Some(NalFormat::AnnexB) => 8,
+                    Some(NalFormat::LengthPrefixed(n)) => n.into(),
+                    None => 0,
+                }
             };
             let v = c.video.as_ref().ok_or(UNSUPPORTED)?;
             if extra.is_empty() || v.width == 0 || v.height == 0 {
+                return Err(UNSUPPORTED);
+            }
+            if c.codec == C::Av1 && !av1c_has_sequence_header(&extra) {
                 return Err(UNSUPPORTED);
             }
             video(&mut o, v);
@@ -248,5 +315,104 @@ pub fn video(o: &mut Track, v: &VideoParams) {
         o.valid |= 512;
         o.max_cll = l.max_cll.into();
         o.max_fall = l.max_fall.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use huitzil_core::{CodecConfig, Rational, Track as CoreTrack};
+
+    fn av1_track(extradata: Vec<u8>) -> CoreTrack {
+        CoreTrack {
+            id: 1,
+            kind: K::Video,
+            time_base: Rational::new(1, 1000),
+            codec: CodecConfig {
+                codec: C::Av1,
+                extradata,
+                audio: None,
+                video: Some(VideoParams {
+                    width: 1920,
+                    height: 1080,
+                    frame_rate: None,
+                    sample_aspect_ratio: None,
+                    color: None,
+                    mastering_display: None,
+                    content_light: None,
+                    dolby_vision_config: None,
+                    field_order: None,
+                    rotation_degrees: None,
+                }),
+                nal_format: None,
+            },
+            language: None,
+            default: true,
+            duration: None,
+            name: None,
+            forced: false,
+            hearing_impaired: false,
+            visual_impaired: false,
+            original: false,
+            commentary: false,
+            codec_delay_ns: None,
+            seek_preroll_ns: None,
+            block_addition_mappings: vec![],
+        }
+    }
+
+    #[test]
+    fn av1c_sequence_header_detection() {
+        // 4-byte av1C with OBU_SEQUENCE_HEADER (0x0a: type=1, has_size=1), size=3, 3 payload bytes
+        let valid = vec![0x81, 0x04, 0x0c, 0x00, 0x0a, 0x03, 0x11, 0x22, 0x33];
+        assert!(av1c_has_sequence_header(&valid));
+
+        // OBU_METADATA (0x2a: type=5, has_size=1, size=1) followed by OBU_SEQUENCE_HEADER
+        let after_meta = vec![
+            0x81, 0x04, 0x0c, 0x00, 0x2a, 0x01, 0x00, 0x0a, 0x02, 0xaa, 0xbb,
+        ];
+        assert!(av1c_has_sequence_header(&after_meta));
+
+        // OBU_SEQUENCE_HEADER without size field (0x08: type=1, has_size=0)
+        let no_size = vec![0x81, 0x04, 0x0c, 0x00, 0x08, 0x11, 0x22];
+        assert!(av1c_has_sequence_header(&no_size));
+
+        // 4-byte av1C with no configOBUs -> rejected
+        assert!(!av1c_has_sequence_header(&[0x81, 0x04, 0x0c, 0x00]));
+        // Wrong marker/version -> rejected
+        assert!(!av1c_has_sequence_header(&[
+            0x82, 0x04, 0x0c, 0x00, 0x0a, 0x01, 0x00
+        ]));
+        // Forbidden bit set -> rejected
+        assert!(!av1c_has_sequence_header(&[
+            0x81, 0x04, 0x0c, 0x00, 0x8a, 0x01, 0x00
+        ]));
+        // Truncated OBU payload -> rejected
+        assert!(!av1c_has_sequence_header(&[
+            0x81, 0x04, 0x0c, 0x00, 0x0a, 0x05, 0x11
+        ]));
+        // Only metadata OBU -> rejected
+        assert!(!av1c_has_sequence_header(&[
+            0x81, 0x04, 0x0c, 0x00, 0x2a, 0x01, 0x00
+        ]));
+
+        // describe() maps valid AV1 to codec=3, packaging=0, unchanged extradata
+        let m = describe(&av1_track(valid.clone()), 0, Some(0), None, false).unwrap();
+        assert_eq!(m.fields.codec, 3);
+        assert_eq!(m.fields.packaging, 0);
+        assert_eq!(m.extra, valid);
+
+        // describe() refuses AV1 without sequence header OBU
+        assert_eq!(
+            describe(
+                &av1_track(vec![0x81, 0x04, 0x0c, 0x00]),
+                0,
+                Some(0),
+                None,
+                true,
+            )
+            .err(),
+            Some(UNSUPPORTED)
+        );
     }
 }

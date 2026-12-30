@@ -90,7 +90,7 @@ typedef struct huitzil_pks_state {                              /* short lock on
 } huitzil_pks_state;
 
 enum {
-    HUITZIL_PKS_VIDEO=1, HUITZIL_PKS_AUDIO=2, HUITZIL_PKS_H264=1, HUITZIL_PKS_HEVC=2, HUITZIL_PKS_AAC=16,
+    HUITZIL_PKS_VIDEO=1, HUITZIL_PKS_AUDIO=2, HUITZIL_PKS_H264=1, HUITZIL_PKS_HEVC=2, HUITZIL_PKS_AV1=3, HUITZIL_PKS_AAC=16,
     HUITZIL_PKS_AC3=17, HUITZIL_PKS_EAC3=18, HUITZIL_PKS_DTS=19, HUITZIL_PKS_TRUEHD=20, HUITZIL_PKS_FLAC=21,
     HUITZIL_PKS_OPUS=22, HUITZIL_PKS_VORBIS=23, HUITZIL_PKS_MP3=24, HUITZIL_PKS_MP2=25, HUITZIL_PKS_ALAC=26,
     HUITZIL_PKS_PCM=27, HUITZIL_PKS_DVD_SUB=48, HUITZIL_PKS_DVB_SUB=49, HUITZIL_PKS_PGS=50,
@@ -114,7 +114,7 @@ enum {
     HUITZIL_PKS_LIGHT=512, HUITZIL_PKS_SAMPLE_RATE=1024, HUITZIL_PKS_CHANNELS=2048, HUITZIL_PKS_BITS=4096
 };
 
-/* Video uses a 1, 2 or 4 byte length prefix or Annex B (8).
+/* Video uses HUITZIL_PKS_NONE (AV1), a 1, 2 or 4 byte length prefix or Annex B (8).
  * HUITZIL_PKS_ADTS means every AAC packet includes its ADTS header.
  * For ADTS, extradata is NULL and extradata_size is zero. Other audio uses HUITZIL_PKS_NONE.
  * File extradata is STREAMINFO (34 bytes) for FLAC, a complete alac box for ALAC,

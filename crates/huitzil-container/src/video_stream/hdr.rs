@@ -136,6 +136,10 @@ fn lacks_details(codec: &huitzil_core::CodecConfig) -> bool {
     let Some(video) = &codec.video else {
         return true;
     };
+    // AV1 decoders read sequence header & HDR metadata from the stream itself (PKS-D21).
+    if codec.codec == huitzil_core::CodecId::Av1 {
+        return false;
+    }
     let pq = video.color.is_some_and(|c| c.transfer == PQ);
     let bright = video.mastering_display.is_some() && video.content_light.is_some();
     !super::config::has_sps(codec.codec, &codec.extradata) || pq && !bright
@@ -203,5 +207,39 @@ impl PendingKeyframes {
             let (_, index) = self.pending.swap_remove(pos);
             fill_keyframe_hdr(&mut tracks[index].codec, packet.data.as_slice());
         }
+    }
+}
+
+#[cfg(all(test, any(feature = "isobmff", feature = "matroska")))]
+mod tests {
+    use super::*;
+    use huitzil_core::{CodecConfig, CodecId, ColorInfo, VideoParams};
+
+    #[test]
+    fn av1_hdr_does_not_wait_for_keyframe() {
+        let codec = CodecConfig {
+            codec: CodecId::Av1,
+            extradata: vec![0x81, 0x04, 0x0c, 0x00, 0x0a, 0x01, 0x00],
+            audio: None,
+            video: Some(VideoParams {
+                width: 3840,
+                height: 2160,
+                frame_rate: None,
+                sample_aspect_ratio: None,
+                color: Some(ColorInfo {
+                    primaries: 9,
+                    transfer: 16, // PQ
+                    matrix: 9,
+                    full_range: Some(false),
+                }),
+                mastering_display: None,
+                content_light: None,
+                dolby_vision_config: None,
+                field_order: None,
+                rotation_degrees: None,
+            }),
+            nal_format: None,
+        };
+        assert!(!lacks_details(&codec));
     }
 }
