@@ -67,6 +67,7 @@ Some sources name files that are not in this repository: `10_fragments.mp4`, `21
 | `MP4-D58` | Own choice (waiting packets) | A seek drops the pictures that wait for their times (MP4-D56), and a sample to be read again, only once its new place is certain. A seek by the sample tables that fails or is interrupted loses none. `resume` drops them when it takes over the new source. | `a_failed_seek_loses_no_waiting_picture`, `a_new_connection_gives_every_picture_once` |
 | `MP4-D59` | Own choice (budget) | `read_bounded` also keeps to its budget with a picture that has waited for its time. | `waiting_pictures_keep_to_the_budget` |
 | `MP4-D60` | Own choice (last slice) | If cutting at a broken length (MP4-D56) would leave no slice, the packet stays as it is and isn't counted. | `a_picture_never_loses_its_only_slice` |
+| `MP4-D61` | Own choice (late Dolby Vision) | A Dolby Vision record of profile 7 or 8 is taken away if the first 8 packets have no RPU (Matroska too). The first RPU after that brings it back, because a film can begin with an HDR10 part. | `a_late_rpu_brings_the_record_back` |
 
 ### MP4-D40 — Decoder configuration at open
 

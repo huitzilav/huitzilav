@@ -156,8 +156,60 @@ struct VideoTrackWatch {
     codec: huitzil_core::CodecId,
     nal_len: u8,
     need_keyframe_hdr: bool,
-    /// Counts up to 8 head video packets for HEVC DV Profile 7/8 tracks; `None` once resolved.
-    dv_rpu_watch: Option<u8>,
+    /// For HEVC DV Profile 7/8 tracks, until the first RPU.
+    dv_rpu_watch: Option<RpuWatch>,
+}
+
+/// MP4-D61. A Dolby Vision record without RPUs among the first pictures is taken away until one comes.
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+enum RpuWatch {
+    Seen(u8),
+    Removed(Vec<u8>),
+}
+
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+impl RpuWatch {
+    const PACKETS: u8 = 8;
+
+    /// Whether the watch goes on behind this packet.
+    fn observe(&mut self, video: &mut VideoParams, nal_len: u8, packet: &[u8]) -> bool {
+        use huitzil_core::NalFormat;
+        let format = Some(NalFormat::LengthPrefixed(nal_len));
+        match self {
+            Self::Seen(_) if super::dynamic_hdr::packet_has_hevc_rpu(format, packet) => {
+                return false;
+            }
+            Self::Seen(seen) => {
+                *seen += 1;
+                if *seen >= Self::PACKETS {
+                    let Some(record) = video.dolby_vision_config.take() else {
+                        return false;
+                    };
+                    *self = Self::Removed(record);
+                }
+            }
+            Self::Removed(record) => {
+                // This may run for the whole film, so only the framing that the packet has.
+                let start_code = matches!(packet, [0, 0, 1, ..] | [0, 0, 0, 1, ..]);
+                let format = if start_code {
+                    Some(NalFormat::AnnexB)
+                } else {
+                    format
+                };
+                let mut found = false;
+                super::visit_nals(format, packet, |nal| {
+                    found |= nal.len() > 2 && nal[0] >> 1 & 63 == 62;
+                });
+                if found {
+                    video
+                        .dolby_vision_config
+                        .get_or_insert(std::mem::take(record));
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
 
 // Keep this independent of the cursors that seek and resume replace.
@@ -195,7 +247,7 @@ impl PendingKeyframes {
                         && cfg.len() >= 4
                         && matches!((cfg[2] >> 1) & 0x7f, 7 | 8)
                     {
-                        Some(0)
+                        Some(RpuWatch::Seen(0))
                     } else {
                         None
                     };
@@ -285,19 +337,11 @@ impl PendingKeyframes {
         }
 
         // Audit DV Profile 7/8 tracks for missing RPU across the first 8 video packets.
-        if let Some(seen) = &mut w.dv_rpu_watch {
-            let nal_fmt = Some(huitzil_core::NalFormat::LengthPrefixed(w.nal_len));
-            if super::dynamic_hdr::packet_has_hevc_rpu(nal_fmt, packet.data.as_slice()) {
-                w.dv_rpu_watch = None;
-            } else {
-                *seen += 1;
-                if *seen >= 8 {
-                    if let Some(video) = &mut tracks[w.index].codec.video {
-                        video.dolby_vision_config = None;
-                    }
-                    w.dv_rpu_watch = None;
-                }
-            }
+        if let Some(watch) = &mut w.dv_rpu_watch
+            && let Some(video) = &mut tracks[w.index].codec.video
+            && !watch.observe(video, w.nal_len, packet.data.as_slice())
+        {
+            w.dv_rpu_watch = None;
         }
         Ok(())
     }
@@ -335,5 +379,93 @@ mod tests {
             nal_format: None,
         };
         assert!(!lacks_details(&codec));
+    }
+
+    /// MP4-D61. The first part of a film may be HDR10 and only a later one Dolby Vision.
+    #[test]
+    fn a_late_rpu_brings_the_record_back() {
+        let record = vec![1, 0, 16, 53, 64];
+        let mut tracks = dolby_vision_track(record.clone());
+        let mut pending = PendingKeyframes::new(&tracks);
+        let slice = [0u8, 0, 0, 4, 2, 1, 0xaf, 0];
+        let rpu = [&slice[..], &[0, 0, 0, 4, 62 << 1, 1, 0x19, 8]].concat();
+        let mut show = |tracks: &mut Vec<huitzil_core::Track>, data: &[u8]| {
+            let mut p = packet(data);
+            pending
+                .observe(tracks, &mut p, &mut huitzil_core::HeapAllocator)
+                .unwrap();
+            assert_eq!(p.data.as_slice(), data);
+            tracks[0]
+                .codec
+                .video
+                .as_ref()
+                .unwrap()
+                .dolby_vision_config
+                .clone()
+        };
+        for _ in 0..7 {
+            assert!(show(&mut tracks, &slice).is_some());
+        }
+        for _ in 0..200 {
+            assert_eq!(show(&mut tracks, &slice), None);
+        }
+        assert_eq!(show(&mut tracks, &rpu), Some(record.clone()));
+        for _ in 0..20 {
+            assert_eq!(show(&mut tracks, &slice), Some(record.clone()));
+        }
+    }
+
+    fn packet(data: &[u8]) -> huitzil_core::Packet {
+        huitzil_core::Packet {
+            side_data: Vec::new(),
+            track_id: 1,
+            pts: Some(0),
+            dts: Some(0),
+            duration: 1,
+            keyframe: false,
+            pos: 0,
+            data: huitzil_core::PacketBuf::from_vec(data.to_vec()),
+            trim_start_samples: 0,
+            trim_end_samples: 0,
+        }
+    }
+
+    fn dolby_vision_track(record: Vec<u8>) -> Vec<huitzil_core::Track> {
+        vec![huitzil_core::Track {
+            block_addition_mappings: Vec::new(),
+            id: 1,
+            kind: huitzil_core::TrackKind::Video,
+            time_base: huitzil_core::Rational::new(1, 1000),
+            codec: CodecConfig {
+                codec: CodecId::Hevc,
+                extradata: Vec::new(),
+                audio: None,
+                video: Some(VideoParams {
+                    width: 64,
+                    height: 64,
+                    frame_rate: None,
+                    sample_aspect_ratio: None,
+                    color: None,
+                    mastering_display: None,
+                    content_light: None,
+                    dolby_vision_config: Some(record),
+                    field_order: None,
+                    rotation_degrees: None,
+                    fourcc: None,
+                }),
+                nal_format: Some(huitzil_core::NalFormat::LengthPrefixed(4)),
+            },
+            language: None,
+            default: false,
+            duration: None,
+            name: None,
+            forced: false,
+            hearing_impaired: false,
+            visual_impaired: false,
+            original: false,
+            commentary: false,
+            codec_delay_ns: None,
+            seek_preroll_ns: None,
+        }]
     }
 }
