@@ -329,7 +329,7 @@ fn write_spans(out: &mut String, spans: &[Span], base: EmittedStyle) {
         if span.text.is_empty() {
             continue;
         }
-        let target = EmittedStyle {
+        let mut target = EmittedStyle {
             bold: base.bold || span.style.bold,
             italic: span.style.italic,
             underline: span.style.underline,
@@ -350,6 +350,11 @@ fn write_spans(out: &mut String, spans: &[Span], base: EmittedStyle) {
             if base.bg[3] != 255 {
                 let _ = write!(out, "{{\\4a&H{:02X}&}}", 255 - base.bg[3]);
             }
+        }
+        // TXT-D18: any opacity would make them visible. What counts afterwards is written when they appear.
+        if hidden && span.hidden {
+            target.color[3] = current.color[3];
+            target.bg[3] = current.bg[3];
         }
         if target != current {
             write_style_diff(out, current, target);

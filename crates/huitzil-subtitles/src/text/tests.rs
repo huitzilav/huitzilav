@@ -889,3 +889,30 @@ fn txt_d17_damaged_utf8_stays_utf8() {
     let ass = [b"0,0,Default,,0,0,0,,", &damaged[..]].concat();
     assert_eq!(words(CodecId::Ass, None, &ass), "Привет, \u{fffd}как дела");
 }
+
+/// TXT-D18.
+#[test]
+fn txt_d18_hidden_words_stay_hidden() {
+    let (r, rec) = fake_renderer();
+    let style = TextStyle {
+        background: Some([0, 0, 0, 128]),
+        ..TextStyle::default()
+    };
+    let mut subs = Subtitles::text(&track(CodecId::WebVtt), r, style).unwrap();
+    subs.push(&pkt(0, 9000, b"One <00:02.000>two <c.bg_red>three</c>"))
+        .unwrap();
+    subs.draw(1_000_000, (1920, 1080)).unwrap();
+    subs.draw(2_000_000, (1920, 1080)).unwrap();
+    let scripts = &rec.lock().unwrap().scripts;
+    let hidden = &dialogue_lines(&scripts[0])[0];
+    let (_, after) = hidden.split_once(r"\alpha&HFF&").unwrap();
+    assert!(after.contains("two") && after.contains("three"));
+    for visible in [r"\1a", r"\3a", r"\4a", r"\alpha"] {
+        assert!(!after.contains(visible), "{hidden}");
+    }
+    let shown = &dialogue_lines(&scripts[1])[0];
+    assert!(
+        shown.contains(r"\3c&H0000FF&\3a&H00&") && !shown.contains("HFF&}"),
+        "{shown}"
+    );
+}
