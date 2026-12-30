@@ -5,15 +5,16 @@ fn wide(d: &[u8]) -> u64 {
     u64::from_le_bytes(d[..8].try_into().unwrap())
 }
 impl<S: ByteSource, A: Allocator> AviDemuxer<S, A> {
-    fn push(&mut self, e: Entry) -> Result<(), Error> {
+    fn push(&mut self, mut e: Entry) -> Result<(), Error> {
         check(
             "entries",
             self.index.len() as u64 + 1,
             self.r.limits.max_mkv_index_entries as u64,
         )?;
-        if stream(e.tag).is_none_or(|i| i >= self.tracks.len()) {
+        let Some(track) = stream(e.tag).filter(|&i| i < self.tracks.len()) else {
             return Err(Error::NoSync);
-        }
+        };
+        e.track = track as u8;
         let k = self.movies.partition_point(|&(start, _)| start <= e.pos);
         if k == 0
             || e.end() > self.movies[k - 1].1
@@ -46,6 +47,7 @@ impl<S: ByteSource, A: Allocator> AviDemuxer<S, A> {
                 pos: offset,
                 n: long(&row[12..]),
                 key: long(&row[4..]) & 16 != 0,
+                track: u8::MAX,
             };
             if origin.is_none() {
                 for candidate in [base, 0, base + 4, base - 8] {
@@ -82,6 +84,7 @@ impl<S: ByteSource, A: Allocator> AviDemuxer<S, A> {
                 pos,
                 n: size & 0x7fff_ffff,
                 key: size >> 31 == 0,
+                track: u8::MAX,
             })?
         }
         Ok(())
@@ -221,15 +224,17 @@ impl<S: ByteSource, A: Allocator> AviDemuxer<S, A> {
             c.next = 0
         }
         let mut landed = None;
+        let p_track = &self.tracks[primary];
+        let p_audio = p_track.kind == TrackKind::Audio;
+        let p_tb = p_track.time_base;
+        let p_idx = primary as u8;
         for e in &self.index {
-            if stream(e.tag) != Some(primary) {
+            if e.track != p_idx {
                 continue;
             }
-            let t = &self.tracks[primary];
-            let audio = t.kind == TrackKind::Audio;
-            let (ts, _) = clocks[primary].stamp(e.n, audio);
-            let time = rescale(ts, t.time_base, 1000000);
-            if e.n > 0 && (audio || e.key) {
+            let (ts, _) = clocks[primary].stamp(e.n, p_audio);
+            if e.n > 0 && (p_audio || e.key) {
+                let time = rescale(ts, p_tb, 1_000_000);
                 if time > us && landed.is_some() {
                     break;
                 }
@@ -241,18 +246,57 @@ impl<S: ByteSource, A: Allocator> AviDemuxer<S, A> {
             c.next = 0
         }
         self.skip.fill(u64::MAX);
+        // Track per-stream approximate upper tick bound so we avoid 128-bit divisions
+        // in the inner loop and stop as soon as all streams have passed `landed_us`.
+        let n_tracks = self.tracks.len();
+        let mut done_tracks = vec![false; n_tracks];
+        let mut remaining = n_tracks;
+        let max_ts: Vec<Option<i64>> = self
+            .tracks
+            .iter()
+            .map(|t| {
+                let num = i128::from(t.time_base.num) * 1_000_000;
+                let den = i128::from(t.time_base.den);
+                if num > 0 && den > 0 && landed_us >= 0 {
+                    let bound = (i128::from(landed_us) + 1) * den / num;
+                    i64::try_from(bound).ok()
+                } else {
+                    None
+                }
+            })
+            .collect();
         for e in &self.index {
-            let i = stream(e.tag).ok_or(Error::NoSync)?;
+            let i = usize::from(e.track);
+            if i >= n_tracks {
+                return Err(Error::NoSync);
+            }
+            if done_tracks[i] {
+                continue;
+            }
             let t = &self.tracks[i];
             let audio = t.kind == TrackKind::Audio;
             let before = clocks[i];
             let (ts, _) = clocks[i].stamp(e.n, audio);
-            if e.n != 0
-                && (audio || e.key)
-                && (self.skip[i] == u64::MAX || rescale(ts, t.time_base, 1000000) <= landed_us)
-            {
-                self.clocks[i] = before;
-                self.skip[i] = e.pos;
+            if e.n != 0 && (audio || e.key) {
+                let le = if self.skip[i] == u64::MAX {
+                    true
+                } else if let Some(bound) = max_ts[i]
+                    && ts < bound.saturating_sub(1)
+                {
+                    true
+                } else {
+                    rescale(ts, t.time_base, 1_000_000) <= landed_us
+                };
+                if le {
+                    self.clocks[i] = before;
+                    self.skip[i] = e.pos;
+                } else {
+                    done_tracks[i] = true;
+                    remaining -= 1;
+                    if remaining == 0 {
+                        break;
+                    }
+                }
             }
         }
         self.cursor = self

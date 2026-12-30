@@ -57,6 +57,7 @@ struct Entry {
     tag: Id,
     n: u32,
     key: bool,
+    track: u8,
 }
 impl Entry {
     fn end(self) -> u64 {
@@ -238,6 +239,7 @@ impl<S: ByteSource, A: Allocator> AviDemuxer<S, A> {
             tag: id(d),
             n: long(&d[4..]),
             key: false,
+            track: u8::MAX,
         };
         let end = self
             .ends
