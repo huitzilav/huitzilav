@@ -185,6 +185,7 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
     /// Whether [`Self::seek_by_index`] can tell the landing at once. False if the index of an MKV
     /// has yet to arrive, or doesn't have the place.
     pub fn landing_ready(&mut self, time_us: i64) -> bool {
+        let _ = time_us;
         #[allow(unreachable_patterns)]
         match self {
             #[cfg(feature = "matroska")]
