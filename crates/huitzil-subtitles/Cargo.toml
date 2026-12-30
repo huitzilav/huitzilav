@@ -7,7 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-encoding_rs = { version = "0.8", default-features = false }
+encoding_rs = { version = "0.8", default-features = false, features = ["alloc"] }
 huitzil-core = { path = "../huitzil-core" }
 memchr = "2"
 

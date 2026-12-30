@@ -9,7 +9,7 @@ December 2026:
 
 | Library | Licence | For | Built with |
 |---|---|---|---|
-| encoding_rs | (Apache-2.0 or MIT) and BSD-3-Clause | Older text encodings in subtitles | `srt`, `ass` |
+| encoding_rs | (Apache-2.0 or MIT) and BSD-3-Clause | Older text encodings in subtitles | `srt`, `ass`, and `huitzil-subtitles` |
 | memchr | Unlicense or MIT | Fast search in MPEG-TS | `mpegts` |
 | ruaac | MIT | Decoding AAC | `aac` (adapter crate) |
 | fdk-aac-rs and its parts `fdk-aac-rs-…` | FDK-AAC, see [below](#the-licence-of-fdk-aac-rs) | Decoding more kinds of AAC | `fdk-aac` (adapter crate) |
@@ -64,6 +64,7 @@ The code and the [rule tables](rules/) cite them by section. Their text isn't co
 | Sound decoders | RFC 9639 (FLAC), Vorbis I in the edition of 4 July 2020, RFC 6716 and 7845 (Opus) |
 | Closed captions | 47 CFR §15.119 (2007), W3C community draft on 608/708 to WebVTT, ATSC A/53 Part 4 (2009), A/72 Part 1 (2023), ETSI TS 101 154 V2.10.1 Annex B. Generated SCC and video samples read by the FFmpeg executable checked extended characters, colours and timing. See the [rules](rules/closed-captions.md). |
 | Subtitles | W3C WebVTT, the Matroska pages on subtitles, ETSI EN 300 743 (DVB), for PGS and DVD see [below](#image-subtitles). SRT has no specification |
+| Old code pages of text subtitles | The tables of `encoding_rs`, compared with those of Python's `codecs`: all 256 values of the ten pages agree, except that 0xCA in windows-1255 is U+05BA instead of nothing. Which language uses which page is common knowledge, and how a page is chosen is our own ([TXT-D17](rules/subtitle-text.md)). |
 | Network | RFC 9110 to 9114 and the RFCs on TLS, TCP, QUIC and congestion control that the rules name |
 
 Where no free text exists, the source is the output of a program (mostly `ffprobe`) for a test file, or a decision of this project. The rule tables say which.

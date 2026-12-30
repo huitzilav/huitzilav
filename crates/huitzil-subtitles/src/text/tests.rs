@@ -852,3 +852,40 @@ fn css_colours_need_ascii() {
         assert!(lines[0].ends_with(",,Word"), "{colour}: {}", lines[0]);
     }
 }
+
+/// The words of one packet as they are drawn.
+fn words(codec: CodecId, language: Option<&str>, data: &[u8]) -> String {
+    let (r, rec) = fake_renderer();
+    let mut t = track(codec);
+    t.language = language.map(Into::into);
+    let mut subs = Subtitles::text(&t, r, TextStyle::default()).unwrap();
+    subs.push(&pkt(0, 2000, data)).unwrap();
+    subs.draw(0, (1920, 1080)).unwrap();
+    let line = dialogue_lines(&rec.lock().unwrap().scripts[0]).remove(0);
+    line.split_once("0,0,0,,").unwrap().1.to_owned()
+}
+
+/// TXT-D17.
+#[test]
+fn txt_d17_vietnamese_page() {
+    assert_eq!(
+        words(
+            CodecId::SubRip,
+            Some("vie"),
+            b"\xdc\xdd\xde\xec\xfc\xfd\xfe\xd0\x80"
+        ),
+        "Ü\u{1af}\u{303}\u{301}ü\u{1b0}₫Đ€"
+    );
+}
+
+/// TXT-D17. A damaged byte doesn't make UTF-8 an old code page.
+#[test]
+fn txt_d17_damaged_utf8_stays_utf8() {
+    let damaged = ["Привет, ".as_bytes(), b"\xd0", "как дела".as_bytes()].concat();
+    assert_eq!(
+        words(CodecId::SubRip, Some("rus"), &damaged),
+        "Привет, \u{fffd}как дела"
+    );
+    let ass = [b"0,0,Default,,0,0,0,,", &damaged[..]].concat();
+    assert_eq!(words(CodecId::Ass, None, &ass), "Привет, \u{fffd}как дела");
+}
