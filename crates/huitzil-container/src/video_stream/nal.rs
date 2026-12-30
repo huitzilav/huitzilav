@@ -33,10 +33,13 @@ pub fn sanitize_length_prefixed(
     }
     let min_nal_len = if hevc { 2 } else { 1 };
 
-    let mut spans: Vec<(usize, usize)> = Vec::new();
+    // Zero-allocation fast pass: validate every NAL length and check the first two NALs
+    // for the H.264 bogus leading IDR pattern before ever touching the heap.
     let mut pos = 0usize;
+    let mut valid_count = 0usize;
     let mut needs_rewrite = false;
     let mut truncated_end: Option<usize> = None;
+    let mut first_two: [(usize, usize); 2] = [(0, 0); 2];
 
     while pos < sample.len() {
         let Some(size_bytes) = sample.get(pos..pos + n) else {
@@ -57,27 +60,29 @@ pub fn sanitize_length_prefixed(
         if len < min_nal_len {
             needs_rewrite = true;
         } else {
-            spans.push((pos, end));
+            if valid_count < 2 {
+                first_two[valid_count] = (pos, end);
+            }
+            valid_count += 1;
         }
         pos = end;
     }
 
+    if valid_count == 0 {
+        return None;
+    }
+
     // H.264: drop a malformed leading IDR slice (type 5) if immediately followed by a real IDR.
-    if !hevc && spans.len() >= 2 {
-        let first_nal = &sample[spans[0].0 + n..spans[0].1];
-        let second_nal = &sample[spans[1].0 + n..spans[1].1];
-        if (first_nal[0] & 0x1f) == 5
+    let drop_leading_idr = !hevc && valid_count >= 2 && {
+        let first_nal = &sample[first_two[0].0 + n..first_two[0].1];
+        let second_nal = &sample[first_two[1].0 + n..first_two[1].1];
+        (first_nal[0] & 0x1f) == 5
             && (second_nal[0] & 0x1f) == 5
             && !looks_like_valid_h264_slice(first_nal)
             && looks_like_valid_h264_slice(second_nal)
-        {
-            spans.remove(0);
-            needs_rewrite = true;
-        }
-    }
-
-    if spans.is_empty() {
-        return None;
+    };
+    if drop_leading_idr {
+        needs_rewrite = true;
     }
 
     if !needs_rewrite {
@@ -87,10 +92,27 @@ pub fn sanitize_length_prefixed(
         };
     }
 
-    let total: usize = spans.iter().map(|&(a, b)| b - a).sum();
-    let mut out = Vec::with_capacity(total);
-    for (a, b) in spans {
-        out.extend_from_slice(&sample[a..b]);
+    // Slow path (rare): rebuild sample omitting incomplete HEVC headers / bogus leading IDR.
+    let limit = truncated_end.unwrap_or(sample.len());
+    let mut out = Vec::with_capacity(limit);
+    let mut p = 0usize;
+    let mut emitted = 0usize;
+    while p < limit {
+        let size_bytes = &sample[p..p + n];
+        let len = size_bytes
+            .iter()
+            .fold(0usize, |v, &b| (v << 8) | usize::from(b));
+        let end = p + n + len;
+        if len >= min_nal_len {
+            if !(drop_leading_idr && emitted == 0) {
+                out.extend_from_slice(&sample[p..end]);
+            }
+            emitted += 1;
+        }
+        p = end;
+    }
+    if out.is_empty() {
+        return None;
     }
     Some(Cow::Owned(out))
 }
@@ -104,9 +126,10 @@ fn looks_like_valid_h264_slice(nal: &[u8]) -> bool {
     if raw.is_empty() {
         return false;
     }
-    // Only need the first ~8 bytes to parse the three leading ue(v) fields.
-    let head = super::unescape(&raw[..raw.len().min(12)]);
-    let mut b = BitReader::new(&head);
+    // Only need the first ~12 bytes on the stack to parse the three leading ue(v) fields.
+    let mut head = [0u8; 12];
+    let head_len = super::unescape_into(raw, &mut head);
+    let mut b = BitReader::new(&head[..head_len]);
     let Some(_first_mb) = b.ue() else {
         return false;
     };

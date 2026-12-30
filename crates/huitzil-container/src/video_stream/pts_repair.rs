@@ -162,7 +162,7 @@ impl PocConfig {
         sample: &[u8],
     ) -> Option<SamplePoc> {
         let mut found = None;
-        visit_nals(nal_format, sample, |nal| {
+        super::visit_nals(nal_format, sample, |nal| {
             if found.is_none() {
                 found = self.parse_nal_poc(nal);
             }
@@ -183,8 +183,9 @@ impl PocConfig {
                 if !matches!(nal_type, 1 | 5) {
                     return None;
                 }
-                let rbsp = super::unescape(&nal[1..nal.len().min(32)]);
-                let mut b = BitReader::new(&rbsp);
+                let mut rbsp = [0u8; 32];
+                let rbsp_len = super::unescape_into(&nal[1..], &mut rbsp);
+                let mut b = BitReader::new(&rbsp[..rbsp_len]);
                 let _first_mb = b.ue()?;
                 let slice_type = b.ue()?;
                 if slice_type > 9 {
@@ -224,8 +225,9 @@ impl PocConfig {
                         is_idr: true,
                     });
                 }
-                let rbsp = super::unescape(&nal[2..nal.len().min(32)]);
-                let mut b = BitReader::new(&rbsp);
+                let mut rbsp = [0u8; 32];
+                let rbsp_len = super::unescape_into(&nal[2..], &mut rbsp);
+                let mut b = BitReader::new(&rbsp[..rbsp_len]);
                 if !b.flag()? {
                     return None;
                 }
@@ -430,55 +432,6 @@ fn skip_hevc_profile_tier_level(b: &mut BitReader<'_>, max_sub_layers_minus1: u3
         }
     }
     Some(())
-}
-
-fn visit_nals(nal_format: Option<NalFormat>, packet: &[u8], mut f: impl FnMut(&[u8])) {
-    match nal_format {
-        Some(NalFormat::LengthPrefixed(n @ 1..=4)) => {
-            let n = usize::from(n);
-            let mut pos = 0usize;
-            while let Some(size_bytes) = packet.get(pos..pos + n) {
-                let len = size_bytes
-                    .iter()
-                    .fold(0usize, |v, &b| (v << 8) | usize::from(b));
-                let Some(end) = pos.checked_add(n).and_then(|s| s.checked_add(len)) else {
-                    break;
-                };
-                if end > packet.len() {
-                    break;
-                }
-                f(&packet[pos + n..end]);
-                pos = end;
-            }
-        }
-        _ => {
-            let mut i = 0usize;
-            let mut nal_start: Option<usize> = None;
-            while i < packet.len() {
-                let sc = if packet.get(i..i + 4) == Some(&[0, 0, 0, 1]) {
-                    Some(4)
-                } else if packet.get(i..i + 3) == Some(&[0, 0, 1]) {
-                    Some(3)
-                } else {
-                    None
-                };
-                if let Some(sc_len) = sc {
-                    if let Some(s) = nal_start {
-                        f(&packet[s..i]);
-                    }
-                    i += sc_len;
-                    nal_start = Some(i);
-                } else {
-                    i += 1;
-                }
-            }
-            if let Some(s) = nal_start
-                && s < packet.len()
-            {
-                f(&packet[s..]);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

@@ -494,21 +494,87 @@ pub mod pts_repair;
 pub(super) fn unescape(rbsp_raw: &[u8]) -> Vec<u8> {
     // Strip emulation prevention bytes (00 00 03 -> 00 00).
     let mut rbsp = Vec::with_capacity(rbsp_raw.len());
-    let mut i = 0;
-    while i < rbsp_raw.len() {
-        if i + 2 < rbsp_raw.len()
-            && rbsp_raw[i] == 0x00
-            && rbsp_raw[i + 1] == 0x00
-            && rbsp_raw[i + 2] == 0x03
-        {
-            rbsp.push(0x00);
-            rbsp.push(0x00);
-            i += 3;
-        } else {
-            rbsp.push(rbsp_raw[i]);
-            i += 1;
+    rbsp.extend(rbsp_bytes(rbsp_raw));
+    rbsp
+}
+
+pub(super) fn rbsp_bytes(raw: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    let mut zeros = 0u8;
+    raw.iter().copied().filter(move |&b| {
+        let keep = zeros != 2 || b != 3;
+        zeros = if b == 0 { (zeros + 1).min(2) } else { 0 };
+        keep
+    })
+}
+
+pub(super) fn unescape_into<const N: usize>(raw: &[u8], out: &mut [u8; N]) -> usize {
+    let mut len = 0;
+    for b in rbsp_bytes(raw).take(N) {
+        out[len] = b;
+        len += 1;
+    }
+    len
+}
+
+#[cfg(feature = "mpegts")]
+fn find_one(haystack: &[u8]) -> Option<usize> {
+    memchr::memchr(1, haystack)
+}
+
+#[cfg(not(feature = "mpegts"))]
+fn find_one(haystack: &[u8]) -> Option<usize> {
+    haystack.iter().position(|&b| b == 1)
+}
+
+pub(super) fn visit_nals(
+    nal_format: Option<huitzil_core::NalFormat>,
+    packet: &[u8],
+    mut f: impl FnMut(&[u8]),
+) {
+    match nal_format {
+        Some(huitzil_core::NalFormat::LengthPrefixed(n @ 1..=4)) => {
+            let n = usize::from(n);
+            let mut pos = 0usize;
+            while let Some(size_bytes) = packet.get(pos..pos + n) {
+                let len = size_bytes
+                    .iter()
+                    .fold(0usize, |v, &b| (v << 8) | usize::from(b));
+                let Some(end) = pos.checked_add(n).and_then(|s| s.checked_add(len)) else {
+                    break;
+                };
+                if end > packet.len() {
+                    break;
+                }
+                f(&packet[pos + n..end]);
+                pos = end;
+            }
+        }
+        _ => {
+            // Annex-B start-code scan accelerated by finding 0x01 bytes.
+            let mut pos = 0usize;
+            let mut nal_start: Option<usize> = None;
+            while let Some(rel) = find_one(&packet[pos..]) {
+                let one = pos + rel;
+                let sc_start = if one >= 3 && packet[one - 3..one] == [0, 0, 0] {
+                    Some(one - 3)
+                } else if one >= 2 && packet[one - 2..one] == [0, 0] {
+                    Some(one - 2)
+                } else {
+                    None
+                };
+                if let Some(sc) = sc_start {
+                    if let Some(s) = nal_start {
+                        f(&packet[s..sc]);
+                    }
+                    nal_start = Some(one + 1);
+                }
+                pos = one + 1;
+            }
+            if let Some(s) = nal_start
+                && s < packet.len()
+            {
+                f(&packet[s..]);
+            }
         }
     }
-
-    rbsp
 }

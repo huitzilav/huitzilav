@@ -69,7 +69,7 @@ pub fn extract_dynamic_hdr(
         _ => return Vec::new(),
     };
     let mut out = Vec::new();
-    visit_nals(nal_format, packet, |nal| {
+    super::visit_nals(nal_format, packet, |nal| {
         let Some(&h) = nal.first() else {
             return;
         };
@@ -107,7 +107,7 @@ pub fn packet_has_hevc_rpu(nal_format: Option<NalFormat>, packet: &[u8]) -> bool
             *found = true;
         }
     };
-    visit_nals(nal_format, packet, |nal| check(nal, &mut found));
+    super::visit_nals(nal_format, packet, |nal| check(nal, &mut found));
     if found {
         return true;
     }
@@ -115,7 +115,7 @@ pub fn packet_has_hevc_rpu(nal_format: Option<NalFormat>, packet: &[u8]) -> bool
         Some(NalFormat::LengthPrefixed(_)) => Some(NalFormat::AnnexB),
         _ => Some(NalFormat::LengthPrefixed(4)),
     };
-    visit_nals(alt, packet, |nal| check(nal, &mut found));
+    super::visit_nals(alt, packet, |nal| check(nal, &mut found));
     found
 }
 
@@ -180,107 +180,79 @@ pub fn audit_dolby_vision(
 }
 
 fn scan_t35_sei(raw: &[u8], out: &mut Vec<SideData>) {
-    let rbsp = super::unescape(raw);
-    let mut pos = 0usize;
-    while pos < rbsp.len() {
+    let mut bytes = super::rbsp_bytes(raw).peekable();
+    while let Some(&first) = bytes.peek() {
         // RBSP trailing stop bit (0x80).
-        if rbsp[pos] == 0x80 && rbsp[pos + 1..].iter().all(|&b| b == 0) {
-            break;
-        }
-        let Some(payload_type) = read_sei_num(&rbsp, &mut pos) else {
-            break;
-        };
-        let Some(payload_size) = read_sei_num(&rbsp, &mut pos) else {
-            break;
-        };
-        let Some(end) = pos.checked_add(payload_size) else {
-            break;
-        };
-        if end > rbsp.len() {
-            break;
-        }
-        if payload_type == 4 {
-            let body = &rbsp[pos..end];
-            if is_valid_hdr10_plus_t35(body) {
-                out.push(SideData {
-                    kind: SideDataKind::Hdr10Plus,
-                    id: 0,
-                    mapping_type: 0,
-                    data: body.to_vec(),
-                });
-            } else if is_valid_hdr_vivid_t35(body) {
-                out.push(SideData {
-                    kind: SideDataKind::HdrVivid,
-                    id: 0,
-                    mapping_type: 0,
-                    data: body.to_vec(),
-                });
+        if first == 0x80 {
+            bytes.next();
+            if bytes.peek().is_none() {
+                break;
             }
+            // Non-trailing 0x80: payload_type = 0x80 (not T.35).
+            let Some(payload_size) = read_sei_num(&mut bytes) else {
+                break;
+            };
+            if bytes.by_ref().take(payload_size).count() != payload_size {
+                break;
+            }
+            continue;
         }
-        pos = end;
+        let Some(payload_type) = read_sei_num(&mut bytes) else {
+            break;
+        };
+        let Some(payload_size) = read_sei_num(&mut bytes) else {
+            break;
+        };
+        if payload_type != 4 || payload_size < 8 {
+            if bytes.by_ref().take(payload_size).count() != payload_size {
+                break;
+            }
+            continue;
+        }
+        // Peek the 8-byte T.35 header on the stack before allocating any payload Vec.
+        let mut head = [0u8; 8];
+        for slot in &mut head {
+            let Some(b) = bytes.next() else {
+                return;
+            };
+            *slot = b;
+        }
+        let rest_len = payload_size - 8;
+        let kind = if is_valid_hdr10_plus_t35(&head) {
+            Some(SideDataKind::Hdr10Plus)
+        } else if is_valid_hdr_vivid_t35(&head) {
+            Some(SideDataKind::HdrVivid)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            let mut data = Vec::with_capacity(payload_size);
+            data.extend_from_slice(&head);
+            data.extend(bytes.by_ref().take(rest_len));
+            if data.len() != payload_size {
+                break;
+            }
+            out.push(SideData {
+                kind,
+                id: 0,
+                mapping_type: 0,
+                data,
+            });
+        } else if bytes.by_ref().take(rest_len).count() != rest_len {
+            break;
+        }
     }
 }
 
-fn read_sei_num(rbsp: &[u8], pos: &mut usize) -> Option<usize> {
+fn read_sei_num(bytes: &mut impl Iterator<Item = u8>) -> Option<usize> {
     let mut val = 0usize;
-    while let Some(&b) = rbsp.get(*pos) {
-        *pos += 1;
+    for b in bytes {
         val = val.checked_add(usize::from(b))?;
         if b != 0xff {
             return Some(val);
         }
     }
     None
-}
-
-fn visit_nals(nal_format: Option<NalFormat>, packet: &[u8], mut f: impl FnMut(&[u8])) {
-    match nal_format {
-        Some(NalFormat::LengthPrefixed(n @ 1..=4)) => {
-            let n = usize::from(n);
-            let mut pos = 0usize;
-            while let Some(size_bytes) = packet.get(pos..pos + n) {
-                let len = size_bytes
-                    .iter()
-                    .fold(0usize, |v, &b| (v << 8) | usize::from(b));
-                let Some(end) = pos.checked_add(n).and_then(|s| s.checked_add(len)) else {
-                    break;
-                };
-                if end > packet.len() {
-                    break;
-                }
-                f(&packet[pos + n..end]);
-                pos = end;
-            }
-        }
-        _ => {
-            // Annex-B start-code scan.
-            let mut i = 0usize;
-            let mut nal_start: Option<usize> = None;
-            while i < packet.len() {
-                let sc = if packet.get(i..i + 4) == Some(&[0, 0, 0, 1]) {
-                    Some(4)
-                } else if packet.get(i..i + 3) == Some(&[0, 0, 1]) {
-                    Some(3)
-                } else {
-                    None
-                };
-                if let Some(sc_len) = sc {
-                    if let Some(s) = nal_start {
-                        f(&packet[s..i]);
-                    }
-                    i += sc_len;
-                    nal_start = Some(i);
-                } else {
-                    i += 1;
-                }
-            }
-            if let Some(s) = nal_start
-                && s < packet.len()
-            {
-                f(&packet[s..]);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
