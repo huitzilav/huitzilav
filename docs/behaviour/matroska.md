@@ -119,7 +119,7 @@ All track timestamps and durations are expressed in the track time base derived 
 - **MKV-B25 — Packet `pts`, `dts`, and B-frame handling:**
   - For regular video tracks, block timestamps are presentation timestamps: `pts = block_ts - delay_ticks`, and `dts = NOPTS` (Matroska does not store separate DTS for B-frames).
   - For audio, subtitle, and data tracks, `pts = block_ts - delay_ticks` and `dts = pts`.
-  - Decode-order timestamp handling for `V_MS/VFW/FOURCC` video tracks is an open choice (§9).
+  - Blocks of `V_MS/VFW/FOURCC` video tracks carry decode times: `ffprobe` reports them as `dts`, and a `pts` only for pictures that are shown at once (MKV-D55).
   - *Basis:* RFC 9559 §11; fixtures `mkv_h264_aac.mkv` (video `dts = None` on B-frame stream), `mkv_hevc_ac3_flac_vorbis.mkv`.
 - **MKV-B26 — Packet duration (BlockDuration, DefaultDuration, and derived):**
   - If a `BlockGroup` has a positive `BlockDuration` (`0x9B`), that value is the block duration in ticks (this is the primary duration source for subtitle packets).
@@ -198,7 +198,6 @@ The following internal tuning parameters and unspecified behaviours are **not** 
 - **Unrecognized element damage threshold:** How many consecutive unrecognized element IDs trigger resync (MKV-B03).
 - **Attachment exposure & limits:** Whether attachments and cover art are exposed as streams or via a separate attachment API, and caps on attachment count and metadata string lengths (MKV-B08).
 - **Video rotation from `ProjectionPoseRoll`:** Whether and how `ProjectionPoseRoll` is mapped to display rotation (MKV-B14).
-- **`V_MS/VFW/FOURCC` decode-order timestamps:** Whether VFW video block timestamps are reported as `dts` with unset `pts` (and any B-VOP exception) (MKV-B25).
 - **Lacing duration split, MP3 duration override, unknown-duration laces, and last-packet duration:** How a `BlockDuration` is split across laced frames, whether MP3 frame headers override container duration, whether a lace after an unknown-duration frame gets `NOPTS`, and whether last-packet duration uses look-ahead (MKV-B26).
 - **Initial probe window bounds:** Packet count, byte size, and media-time span limits for the post-open start-time and in-band extradata probe window, and how tracks without packets in that window inherit format timings (MKV-B28).
 - **Cues loading, tolerance, and fallback:** Whether `Cues` are loaded eagerly or lazily; caps on `Cues` size and index entry count; timestamp tolerance when matching a cued block inside its cluster; walking past the last cue; probing earlier cued clusters on a bad cue; and forward-seek fallbacks (MKV-B31).

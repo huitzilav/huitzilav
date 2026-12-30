@@ -12,6 +12,7 @@ mod first;
 mod opening;
 mod seek;
 mod tracks;
+mod vfw;
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -157,6 +158,8 @@ struct QueuedPacket {
     track_id: u32,
     pts: Option<i64>,
     dts: Option<i64>,
+    /// MKV-D55. `pts` is a decode time: seeks go by it, but the packet doesn't have it.
+    no_pts: bool,
     duration: i64,
     keyframe: bool,
     pos: u64,
@@ -775,7 +778,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         Ok(Packet {
             side_data: q.side_data,
             track_id: q.track_id,
-            pts: q.pts.map(|v| v.saturating_add(off)),
+            pts: q.pts.filter(|_| !q.no_pts).map(|v| v.saturating_add(off)),
             dts: q.dts.map(|v| v.saturating_add(off)),
             duration: q.duration,
             keyframe: q.keyframe,
@@ -1511,7 +1514,14 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
 
             let frame_dur = end_ticks.saturating_sub(start_ticks);
             let mut pkt_pts = Some(base_pts.saturating_add(start_ticks));
-            let mut pkt_dts = if is_video { None } else { pkt_pts };
+            let mut pkt_dts = if is_video && st.decode_times.is_none() {
+                None
+            } else {
+                pkt_pts
+            };
+            let no_pts = st
+                .decode_times
+                .is_some_and(|times| !times.shown_when_decoded(decoded));
             let mut pkt_pos = block_pos;
 
             // MKV-B33: Post-seek TrueHD/MLP major-sync resync.
@@ -1576,6 +1586,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                 track_id: track_num,
                 pts: pkt_pts,
                 dts: pkt_dts,
+                no_pts,
                 duration: frame_dur,
                 keyframe: keyframe && (idx == 0 || !is_video),
                 pos: pkt_pos,

@@ -69,6 +69,8 @@ pub(crate) struct TrackState {
     pub(crate) aac_frame_samples: u32,
     pub(crate) truehd_wait: Option<TrueHdSyncWait>,
     pub(crate) first_packet_seen: bool,
+    /// MKV-D55. The blocks of this track say when a picture is decoded.
+    pub(crate) decode_times: Option<super::vfw::DecodeTimes>,
 }
 
 impl TrackState {
@@ -578,6 +580,9 @@ fn parse_track_entry(
         1024
     };
 
+    let decode_times = (codec_str == "V_MS/VFW/FOURCC")
+        .then(|| super::vfw::DecodeTimes::new(codec_id, &extradata));
+
     let track = Track {
         block_addition_mappings: mappings,
         id: tn,
@@ -616,6 +621,7 @@ fn parse_track_entry(
         aac_frame_samples,
         truehd_wait: None,
         first_packet_seen: false,
+        decode_times,
     }))
 }
 

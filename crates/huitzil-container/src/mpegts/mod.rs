@@ -48,6 +48,7 @@ use self::psi::{PatEntry, PmtEs, PsiAssembler, codec_to_kind, parse_pat, parse_p
 use self::video::{
     AnnexBSplitter, extract_annexb_extradata, is_mpeg12_keyframe, parse_mpeg12_seq_header,
 };
+use crate::video_stream::vc1;
 pub use crate::{SeekOutcome, Timeline};
 
 /// Sequential I/O read buffer size (64 KiB, open choice §9).
@@ -456,6 +457,8 @@ struct TrackState {
     min_dts_step_direct: Option<i64>,
     min_dts_step_multi: Option<i64>,
     seq_duration: Option<i64>,
+    /// TS-D48. From the last VC-1 sequence header.
+    vc1: Option<vc1::Sequence>,
 }
 
 impl TrackState {
@@ -484,6 +487,7 @@ impl TrackState {
             min_dts_step_direct: None,
             min_dts_step_multi: None,
             seq_duration: None,
+            vc1: None,
         }
     }
 
@@ -525,6 +529,7 @@ impl TrackState {
             min_dts_step_direct: None,
             min_dts_step_multi: None,
             seq_duration: None,
+            vc1: None,
         }
     }
 
@@ -1669,6 +1674,24 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
                 {
                     params.field_order = Some(order);
                 }
+                st.update_video_dts(dts);
+                duration = st.video_duration();
+            }
+            // TS-D48.
+            CodecId::Vc1 => {
+                if let Some((sequence, video)) = vc1::sequence(payload) {
+                    st.vc1 = Some(sequence);
+                    if st.track.codec.extradata.is_empty()
+                        && let Some(setup) = vc1::setup(payload)
+                    {
+                        st.track.codec.extradata = setup.to_vec();
+                        st.seq_duration = video.frame_rate.map(|r| {
+                            (90_000 * i64::from(r.den) + i64::from(r.num) / 2) / i64::from(r.num)
+                        });
+                        st.track.codec.video = Some(video);
+                    }
+                }
+                keyframe = st.vc1.is_some_and(|s| vc1::is_keyframe(payload, s));
                 st.update_video_dts(dts);
                 duration = st.video_duration();
             }

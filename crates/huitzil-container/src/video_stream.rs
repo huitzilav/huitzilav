@@ -491,6 +491,8 @@ mod tests;
 pub mod dynamic_hdr;
 pub mod nal;
 pub mod pts_repair;
+#[cfg(any(feature = "mpegts", feature = "matroska"))]
+pub(crate) mod vc1;
 
 pub(super) fn unescape(rbsp_raw: &[u8]) -> Vec<u8> {
     // Strip emulation prevention bytes (00 00 03 -> 00 00).

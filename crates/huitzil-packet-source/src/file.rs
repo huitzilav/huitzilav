@@ -75,6 +75,8 @@ struct Control {
     interrupted: bool,
     active: bool,
     signalled: bool,
+    packets_sanitized: u64,
+    pts_repaired: u64,
 }
 struct Playback<S> {
     demux: AnyDemuxer<S, Aligned>,
@@ -119,10 +121,13 @@ impl<S: ByteSource + Send + 'static> Backend for File<S> {
         }
     }
     fn state(&self) -> State {
-        let status = self.control.lock().unwrap().status;
+        let c = self.control.lock().unwrap();
+        let status = c.status;
         State {
             status,
             phase: if status == OK { WORKING } else { FINISHED },
+            packets_sanitized: c.packets_sanitized,
+            pts_repaired: c.pts_repaired,
             ..State::new()
         }
     }
@@ -170,6 +175,12 @@ impl<S: ByteSource + Send + 'static> Backend for File<S> {
         }
         self.begin()?;
         let result = p.begin().and_then(|_| p.next(&self.tracks));
+        let repairs = p.demux.repair_stats();
+        {
+            let mut c = self.control.lock().unwrap();
+            c.packets_sanitized = repairs.packets_sanitized;
+            c.pts_repaired = repairs.pts_repaired;
+        }
         match &result {
             Ok(_) => p.damage = 0,
             Err(INTERRUPTED) => {}
@@ -369,6 +380,10 @@ impl<S: ByteSource> File<S> {
                 _ => landed.saturating_sub(zero),
             },
             duration_us,
+            open_playlist_ms: u32::MAX,
+            open_init_ms: u32::MAX,
+            open_first_byte_ms: u32::MAX,
+            open_first_packet_ms: u32::MAX,
             ..Info::new()
         };
         *self.tracks.lock().unwrap() = tracks;
@@ -466,10 +481,10 @@ impl<S: ByteSource> Playback<S> {
             }
             if m.fields.kind == 1
                 && s.keyframe
-                && let (Some(floor), Some(pts)) = (&mut self.floor, s.pts)
+                && let (Some(floor), Some(time)) = (&mut self.floor, s.pts.or(s.dts))
             {
                 // A wrong index promised a later one.
-                *floor = m.us(pts).min(*floor);
+                *floor = m.us(time).min(*floor);
             }
             if m.fields.kind == 2
                 && let (Some(floor), Some(pts)) = (self.floor, s.pts)

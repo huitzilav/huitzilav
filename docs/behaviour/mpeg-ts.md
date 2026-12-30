@@ -144,7 +144,7 @@ All timestamps and durations are expressed in the 90 kHz clock (`time_base = 1/9
   - **Blu-ray LPCM:** One packet per PES (4-byte header kept in payload); sample rate, channel count, and bit depth parsed from the 4-byte header to compute duration (reserved channel assignments yield duration `0`, never dividing by zero).
   - **DVB subtitles:** One packet per PES; if the payload starts with `data_identifier = 0x20` and ends with `end_of_PES_data_field_marker = 0xFF` (length ≥ 3), the leading 2 bytes and trailing `0xFF` are stripped.
   - **HDMV PGS:** One packet per PES; a Presentation Composition Segment (`0x16`) populates track width and height.
-  - **Other codecs (MPEG-4 Visual, VC-1, Teletext, binary data):** One packet per PES.
+  - **Other codecs (MPEG-4 Visual, VC-1, Teletext, binary data):** One packet per PES. VC-1 packets are keyframes only if they hold an I picture (TS-D48).
   - *Basis:* ETSI EN 300 743 (DVB subtitles); Blu-ray HDMV LPCM/PGS conventions.
 
 ---
