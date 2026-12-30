@@ -24,10 +24,17 @@ mk() {
 		rm -f "s-$n.mka" "s-$n.err"
 		return
 	fi
-	for c in mkv mp4 ts; do
-		local x=()
-		[ "$c" = mp4 ] && x=(-strict -2 -movflags +faststart)
-		ffmpeg -v error -y -i v.mkv -i "s-$n.mka" -map 0:v -map 1:a -c copy "${x[@]}" "$n.$c" 2>/dev/null || rm -f "$n.$c"
+	for c in mkv mp4 fmp4 ts avi; do
+		local x=() out="$n.$c"
+		case "$c" in
+		mp4) x=(-strict -2 -movflags +faststart) ;;
+		fmp4)
+			x=(-strict -2 -movflags +frag_keyframe+empty_moov+default_base_moof)
+			out="$n.fmp4.mp4"
+			;;
+		avi) x=(-bsf:v h264_mp4toannexb) ;;
+		esac
+		ffmpeg -v error -y -i v.mkv -i "s-$n.mka" -map 0:v -map 1:a -c copy "${x[@]}" "$out" 2>/dev/null || rm -f "$out"
 	done
 	rm -f "s-$n.mka" "s-$n.err"
 }

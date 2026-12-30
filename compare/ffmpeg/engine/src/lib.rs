@@ -165,7 +165,8 @@ fn format_of(location: &str) -> Result<&'static str, AnyError> {
         Some("mkv") => Ok("mkv"),
         Some("mp4") => Ok("mp4"),
         Some("ts") => Ok("ts"),
-        _ => Err("the file name has to end in .mkv, .mp4 or .ts".into()),
+        Some("avi") => Ok("avi"),
+        _ => Err("the file name has to end in .mkv, .mp4, .ts or .avi".into()),
     }
 }
 
