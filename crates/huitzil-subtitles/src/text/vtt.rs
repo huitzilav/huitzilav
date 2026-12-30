@@ -185,8 +185,8 @@ fn stack_style(stack: &[Node]) -> SpanStyle {
         if node.color.is_some() {
             style.color = node.color;
         }
-        if node.background.is_some() {
-            style.background = node.background;
+        if let Some([r, g, b]) = node.background {
+            style.background = Some([r, g, b, 255]);
         }
     }
     style

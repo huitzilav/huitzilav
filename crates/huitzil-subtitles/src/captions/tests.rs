@@ -357,11 +357,11 @@ fn addresses_and_attributes() {
     );
     let r = &d.screen.rows[14];
     assert!(r[5].style.underline && r[5].style.color.is_none());
-    assert_eq!(r[7].style.background, Some([0, 0, 255]));
+    assert_eq!(r[7].style.background, Some([0, 0, 255, 255]));
     assert_eq!(r[9].style.color, Some([0; 3]));
     assert!(r[11].style.underline);
     assert_eq!(r[13].style.background, None);
-    assert_eq!(r[15].style.background, None);
+    assert_eq!(r[15].style.background, Some([0, 0, 255, 128]));
 }
 
 type Log = Arc<Mutex<Vec<String>>>;

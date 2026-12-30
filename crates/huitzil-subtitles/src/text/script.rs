@@ -334,10 +334,7 @@ fn write_spans(out: &mut String, spans: &[Span], base: EmittedStyle) {
                 .style
                 .color
                 .map_or(base.color, |[r, g, b]| [r, g, b, 255]),
-            bg: span
-                .style
-                .background
-                .map_or(base.bg, |[r, g, b]| [r, g, b, 255]),
+            bg: span.style.background.unwrap_or(base.bg),
         };
 
         // TXT-D06: emit explicit values for every changed attribute, never tagless resets.

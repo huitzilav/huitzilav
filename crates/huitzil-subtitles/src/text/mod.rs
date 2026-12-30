@@ -78,7 +78,7 @@ pub(crate) struct SpanStyle {
     pub underline: bool,
     pub strike: bool,
     pub color: Option<[u8; 3]>,
-    pub background: Option<[u8; 3]>,
+    pub background: Option<[u8; 4]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -159,7 +159,9 @@ impl Decoder {
         } else {
             // CC-D09: replace the preceding space with a change of background or ink.
             if a == 0x10 {
-                self.pen.style.background = (b & 1 == 0).then(|| COLORS[(b as usize >> 1) & 7]);
+                let [r, g, bl] = COLORS[(b as usize >> 1) & 7];
+                let alpha = if b & 1 == 0 { 255 } else { 128 };
+                self.pen.style.background = Some([r, g, bl, alpha]);
             } else if b == 0x2d {
                 self.pen.style.background = None
             } else {
