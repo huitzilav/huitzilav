@@ -87,6 +87,7 @@ fn video(d: &[u8], rate: u32, scale: u32) -> Result<Track, Error> {
         field_order: None,
         sample_aspect_ratio: None,
         rotation_degrees: None,
+        fourcc: d.get(16..20).and_then(|s| s.try_into().ok()),
     });
     Ok(t)
 }

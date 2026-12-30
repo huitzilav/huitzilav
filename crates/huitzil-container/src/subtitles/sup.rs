@@ -107,6 +107,7 @@ impl<S: ByteSource, A: Allocator> SupDemuxer<S, A> {
             field_order: None,
             sample_aspect_ratio: None,
             rotation_degrees: None,
+            fourcc: None,
         });
         let duration = if let Some(size) = source.size().filter(|_| source.seekable()) {
             let off = size.saturating_sub(65536);

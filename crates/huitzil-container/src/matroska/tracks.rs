@@ -470,6 +470,7 @@ fn parse_track_entry(
                 field_order: None,
                 sample_aspect_ratio: None,
                 rotation_degrees: None,
+                fourcc: None,
             },
         };
         video_params = Some(vp);
@@ -750,6 +751,11 @@ fn convert_codec_private(
             out
         }
         "V_MS/VFW/FOURCC" => {
+            if let Some(vp) = video_params.as_mut()
+                && let Some(tag) = cp.get(16..20).and_then(|s| s.try_into().ok())
+            {
+                vp.fourcc = Some(tag);
+            }
             if cp.len() > 40 {
                 cp[40..].to_vec()
             } else {
@@ -793,6 +799,7 @@ fn convert_codec_private(
                                 field_order: None,
                                 sample_aspect_ratio: None,
                                 rotation_degrees: None,
+                                fourcc: None,
                             });
                             break;
                         }
@@ -1012,6 +1019,7 @@ fn parse_video_element(
             },
             sample_aspect_ratio: sar,
             rotation_degrees: rotation,
+            fourcc: None,
         },
         default_square,
     ))

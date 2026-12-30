@@ -1485,6 +1485,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                         field_order: None,
                         sample_aspect_ratio: None,
                         rotation_degrees: None,
+                        fourcc: None,
                     });
                     pgs_dims_update = Some((w, h));
                 }
@@ -1603,6 +1604,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                     field_order: None,
                     sample_aspect_ratio: None,
                     rotation_degrees: None,
+                    fourcc: None,
                 });
             }
         }

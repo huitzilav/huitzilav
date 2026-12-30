@@ -1643,6 +1643,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
                         field_order: info.field_order,
                         sample_aspect_ratio: None,
                         rotation_degrees: None,
+                        fourcc: None,
                     });
                     st.seq_duration = info.frame_duration_90k;
                 } else if let Some(params) = &mut st.track.codec.video
@@ -1685,6 +1686,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
                         field_order: None,
                         sample_aspect_ratio: None,
                         rotation_degrees: None,
+                        fourcc: None,
                     });
                 }
             }

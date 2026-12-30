@@ -186,6 +186,7 @@ fn compare_video_details() {
         field_order: Some(FieldOrder::TopFirst),
         sample_aspect_ratio: Some(Rational::new(1, 1)),
         rotation_degrees: None,
+        fourcc: None,
     };
     let mut m = Details::new();
     tracks::video(&mut m, &v);

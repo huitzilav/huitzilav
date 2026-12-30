@@ -696,6 +696,8 @@ fn parse_sample_entry(box_version: u8, fourcc: FourCc, data: &[u8]) -> Option<Co
         b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" => CodecId::Hevc,
         b"av01" | b"dav1" => CodecId::Av1,
         b"vp09" => CodecId::Vp9,
+        b"mp4v" | b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" => CodecId::Mpeg4Visual,
+        b"vc-1" => CodecId::Vc1,
         // MP4-D32. DTS-UHD shares the DTS codec ID.
         b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"dtsx" => CodecId::Dts,
         b"mlpa" => CodecId::TrueHd,
@@ -736,9 +738,12 @@ fn parse_sample_entry(box_version: u8, fourcc: FourCc, data: &[u8]) -> Option<Co
     };
 
     match codec {
-        CodecId::H264 | CodecId::Hevc | CodecId::Av1 | CodecId::Vp9 => {
-            parse_visual_sample_entry(codec, data)
-        }
+        CodecId::H264
+        | CodecId::Hevc
+        | CodecId::Av1
+        | CodecId::Vp9
+        | CodecId::Mpeg4Visual
+        | CodecId::Vc1 => parse_visual_sample_entry(codec, fourcc, data),
         CodecId::Dts
         | CodecId::TrueHd
         | CodecId::Aac
@@ -759,7 +764,11 @@ fn parse_sample_entry(box_version: u8, fourcc: FourCc, data: &[u8]) -> Option<Co
     }
 }
 
-fn parse_visual_sample_entry(codec: CodecId, data: &[u8]) -> Option<CodecConfig> {
+fn parse_visual_sample_entry(
+    mut codec: CodecId,
+    entry_fourcc: FourCc,
+    data: &[u8],
+) -> Option<CodecConfig> {
     // VisualSampleEntry fixed header after box header is 78 bytes:
     // 6 reserved + 2 data_reference_index + 16 pre_defined/reserved + 2 width + 2 height
     // + 4 horizres + 4 vertres + 4 reserved + 2 frame_count + 32 compressorname + 2 depth + 2 pre_defined
@@ -805,6 +814,22 @@ fn parse_visual_sample_entry(codec: CodecId, data: &[u8]) -> Option<CodecConfig>
             b"av1C" | b"vpcC" => {
                 extradata = bd.to_vec();
             }
+            b"esds" if codec == CodecId::Mpeg4Visual => {
+                let (oti, dsi) = parse_esds(bd);
+                codec = match oti {
+                    Some(0x60..=0x65) => CodecId::Mpeg2Video,
+                    Some(0x6A) => CodecId::Mpeg1Video,
+                    Some(0xA3) => CodecId::Vc1,
+                    _ => CodecId::Mpeg4Visual,
+                };
+                if let Some(d) = dsi {
+                    extradata = d.to_vec();
+                }
+            }
+            b"dvc1" if codec == CodecId::Vc1 => {
+                // SMPTE RP 2025 VC1SpecificBox: 7-byte fixed header followed by raw sequence/entry-point headers.
+                extradata = bd.get(7..).unwrap_or_default().to_vec();
+            }
             // MP4-D40. Explicit pixel spacing takes priority over the SPS.
             b"pasp" => {
                 let mut spacing = Cursor::new(bd);
@@ -845,6 +870,7 @@ fn parse_visual_sample_entry(codec: CodecId, data: &[u8]) -> Option<CodecConfig>
             field_order,
             sample_aspect_ratio,
             rotation_degrees: None,
+            fourcc: Some(entry_fourcc),
         }),
         audio: None,
         nal_format,
@@ -1632,7 +1658,7 @@ fn quicktime_fields() {
         let mut entry = vec![0; 78];
         entry.extend_from_slice(b"\0\0\0\x0afiel");
         entry.extend_from_slice(fields);
-        parse_visual_sample_entry(CodecId::H264, &entry)
+        parse_visual_sample_entry(CodecId::H264, *b"avc1", &entry)
             .unwrap()
             .video
             .unwrap()

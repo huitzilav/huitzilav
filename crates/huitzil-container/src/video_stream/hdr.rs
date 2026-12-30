@@ -317,6 +317,7 @@ mod tests {
                 dolby_vision_config: None,
                 field_order: None,
                 rotation_degrees: None,
+                fourcc: None,
             }),
             nal_format: None,
         };

@@ -286,6 +286,7 @@ mod tests {
             field_order: None,
             sample_aspect_ratio: None,
             rotation_degrees: None,
+            fourcc: None,
         }
     }
 

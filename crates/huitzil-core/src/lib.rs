@@ -385,6 +385,8 @@ pub struct VideoParams {
     pub field_order: Option<FieldOrder>,
     pub sample_aspect_ratio: Option<Rational>,
     pub rotation_degrees: Option<u16>,
+    /// Container four-character code (e.g. `b"XVID"`, `b"DIVX"`, `b"mp4v"`), when known.
+    pub fourcc: Option<[u8; 4]>,
 }
 
 /// Codec profile of an audio stream, when known. Append-only.

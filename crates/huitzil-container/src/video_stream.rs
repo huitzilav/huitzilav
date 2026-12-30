@@ -71,6 +71,7 @@ fn parse_sps_rbsp<'a>(
         field_order: info.order,
         sample_aspect_ratio: info.sar,
         rotation_degrees: None,
+        fourcc: None,
     })
 }
 
