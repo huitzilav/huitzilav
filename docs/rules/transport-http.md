@@ -128,3 +128,12 @@ It waits at most 20 ms, so a partner that never starts does no harm. Any number 
 works: the first request takes the best, the second the next. Redirects and retries don't wait again.
 Tests: `idle::tests::{a_later_first_request_gets_the_open_connection,a_turn_does_not_outlast_its_partner}`,
 `first_segment_gets_the_open_connection` in the C interface.
+
+## HTTP-D112 — Limits of a live retry
+
+`RetryPolicy::live` gives up after 60 s without progress. Within that, some failures have less time: 12 s for a server error or a stream that never
+began, 28 s for a lost connection after the first bytes, 60 s for a server that asks for patience (429, 503, 509). Each of these limits counts from
+the first failure of its kind in a row, the 60 s from the first failure of all. So a server that is back after a lost link is not given up at its first
+502. Without these limits (`RetryPolicy::default`) only the overall one counts.
+
+Tests: `retry::tests::{another_kind_of_failure_gets_its_own_time,differentiated_live_retry_budgets}`

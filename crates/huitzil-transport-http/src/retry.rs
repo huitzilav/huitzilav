@@ -9,6 +9,8 @@ use crate::{HttpErrorKind, RetryPolicy};
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RetryWindow {
     started: Option<Instant>,
+    /// The latest kind of failure and since when there was no other kind in between.
+    kind: Option<(Kind, Instant)>,
     missing_since: Option<Instant>,
     failures: u32,
     bytes: u64,
@@ -16,6 +18,15 @@ pub(crate) struct RetryWindow {
     delivered_any: bool,
     /// By how much a try came before its time, see `hurried`.
     early: Option<Duration>,
+}
+
+/// Failures with a time limit of their own, see `RetryPolicy`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Throttle,
+    Origin,
+    MidStream,
+    Other,
 }
 
 impl RetryWindow {
@@ -39,26 +50,39 @@ impl RetryWindow {
     }
 
     fn remaining(&self, policy: &RetryPolicy, now: Instant, status: Option<u16>) -> Duration {
-        let mut cap_ms = policy.total_window_ms;
-        if let Some(ms) = match status {
-            Some(429 | 503 | 509) => policy.throttle_window_ms,
-            Some(500..=599) => policy.origin_error_window_ms,
-            None if self.delivered_any => policy.mid_stream_window_ms,
-            None => policy.origin_error_window_ms,
-            _ => None,
-        } {
-            cap_ms = cap_ms.min(ms);
-        }
-        let mut left = Duration::from_millis(cap_ms);
-        if let Some(start) = self.started {
-            left = left.saturating_sub(now.duration_since(start));
+        let left = |ms, since: Option<Instant>| {
+            let spent = since.map_or(Duration::ZERO, |start| now.duration_since(start));
+            Duration::from_millis(ms).saturating_sub(spent)
+        };
+        let mut all = left(policy.total_window_ms, self.started);
+        let kind = self.kind_of(status);
+        let own = match kind {
+            Kind::Throttle => policy.throttle_window_ms,
+            Kind::Origin => policy.origin_error_window_ms,
+            Kind::MidStream => policy.mid_stream_window_ms,
+            Kind::Other => None,
+        };
+        if let Some(ms) = own {
+            // HTTP-D112: the time other failures took doesn't count.
+            let since = self.kind.filter(|(k, _)| *k == kind).map(|(_, at)| at);
+            all = all.min(left(ms, since));
         }
         if status == Some(404)
             && let Some(start) = self.missing_since
         {
-            left = left.min(Duration::from_secs(30).saturating_sub(now.duration_since(start)));
+            all = all.min(left(30_000, Some(start)));
         }
-        left
+        all
+    }
+
+    fn kind_of(&self, status: Option<u16>) -> Kind {
+        match status {
+            Some(429 | 503 | 509) => Kind::Throttle,
+            Some(500..=599) => Kind::Origin,
+            None if self.delivered_any => Kind::MidStream,
+            None => Kind::Origin,
+            _ => Kind::Other,
+        }
     }
 
     fn delay(
@@ -70,6 +94,10 @@ impl RetryWindow {
         seed: u64,
     ) -> Option<Duration> {
         self.started.get_or_insert(now);
+        let kind = self.kind_of(status);
+        if self.kind.is_none_or(|(k, _)| k != kind) {
+            self.kind = Some((kind, now));
+        }
         if status == Some(404) {
             self.missing_since.get_or_insert(now);
         }
@@ -212,10 +240,29 @@ mod tests {
             w.delay(&p, t + Duration::from_secs(45), Some(503), None, 0)
                 .is_some()
         );
-        assert!(
-            w.delay(&p, t + Duration::from_secs(12), Some(502), None, 0)
-                .is_none()
-        );
+        // HTTP-D112: the 12 s count from the first 502, not from the first 503.
+        let mut origin = |s| w.delay(&p, t + Duration::from_secs(s), Some(502), None, 0);
+        assert!(origin(45).is_some());
+        assert!(origin(56).is_some());
+        assert!(origin(57).is_none());
+    }
+
+    /// HTTP-D112: a server that is back after a lost link isn't given up at its first error.
+    #[test]
+    fn another_kind_of_failure_gets_its_own_time() {
+        let t = Instant::now();
+        let p = RetryPolicy::live();
+        let mut w = RetryWindow::default();
+        w.progress(&p, 1024);
+        assert!(w.delay(&p, t, None, None, 0).is_some());
+        let mut at = |s, status| w.delay(&p, t + Duration::from_secs(s), status, None, 0);
+        assert!(at(20, None).is_some());
+        assert!(at(21, Some(502)).is_some());
+        assert!(at(32, Some(502)).is_some());
+        assert!(at(40, None).is_some());
+        // The overall limit still counts from the first failure.
+        assert!(at(59, Some(503)).is_some());
+        assert!(at(60, Some(502)).is_none());
     }
 
     /// A server that refuses everything gets the later requests at the same times as without it.

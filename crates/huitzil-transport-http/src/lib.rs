@@ -144,6 +144,8 @@ pub struct RetryPolicy {
     /// Maximum backoff delay in milliseconds. Default: 4,000 ms.
     pub backoff_cap_ms: u64,
     /// Maximum total wall-clock time spent without progress in milliseconds. Default: 120,000 ms.
+    /// The three windows below lie within it, and each counts from the first failure of its kind in
+    /// a row (HTTP-D112).
     pub total_window_ms: u64,
     /// Bytes received across retries before resetting the retry window. Default: 64 KiB.
     pub progress_reset_bytes: u64,
