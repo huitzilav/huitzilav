@@ -149,10 +149,21 @@ fn lacks_details(codec: &huitzil_core::CodecConfig) -> bool {
     !super::config::has_sps(codec.codec, &codec.extradata) || pq && !bright
 }
 
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+struct VideoTrackWatch {
+    track_id: u32,
+    index: usize,
+    codec: huitzil_core::CodecId,
+    nal_len: u8,
+    need_keyframe_hdr: bool,
+    /// Counts up to 8 head video packets for HEVC DV Profile 7/8 tracks; `None` once resolved.
+    dv_rpu_watch: Option<u8>,
+}
+
 // Keep this independent of the cursors that seek and resume replace.
 #[cfg(any(feature = "isobmff", feature = "matroska"))]
 pub(crate) struct PendingKeyframes {
-    pending: Vec<(u32, usize)>,
+    watched: Vec<VideoTrackWatch>,
     /// Tracks whose first picture in the film was looked at and says nothing more.
     looked: Vec<u32>,
 }
@@ -163,15 +174,38 @@ impl PendingKeyframes {
         use huitzil_core::{CodecId, NalFormat, TrackKind};
         Self {
             looked: Vec::new(),
-            pending: tracks
+            watched: tracks
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| {
-                    t.kind == TrackKind::Video
-                        && matches!(t.codec.codec, CodecId::H264 | CodecId::Hevc)
-                        && matches!(t.codec.nal_format, Some(NalFormat::LengthPrefixed(_)))
+                .filter_map(|(index, t)| {
+                    if t.kind != TrackKind::Video
+                        || !matches!(t.codec.codec, CodecId::H264 | CodecId::Hevc)
+                    {
+                        return None;
+                    }
+                    let Some(NalFormat::LengthPrefixed(nal_len @ 1..=4)) = t.codec.nal_format
+                    else {
+                        return None;
+                    };
+                    let dv_rpu_watch = if t.codec.codec == CodecId::Hevc
+                        && let Some(video) = &t.codec.video
+                        && let Some(cfg) = &video.dolby_vision_config
+                        && cfg.len() >= 4
+                        && matches!((cfg[2] >> 1) & 0x7f, 7 | 8)
+                    {
+                        Some(0)
+                    } else {
+                        None
+                    };
+                    Some(VideoTrackWatch {
+                        track_id: t.id,
+                        index,
+                        codec: t.codec.codec,
+                        nal_len,
+                        need_keyframe_hdr: true,
+                        dv_rpu_watch,
+                    })
                 })
-                .map(|(index, t)| (t.id, index))
                 .collect(),
         }
     }
@@ -186,7 +220,10 @@ impl PendingKeyframes {
 
     #[cfg(feature = "matroska")]
     pub(crate) fn wants(&self, track: &huitzil_core::Track) -> bool {
-        self.pending.iter().any(|&(id, _)| id == track.id) && lacks_details(&track.codec)
+        self.watched
+            .iter()
+            .any(|w| w.track_id == track.id && w.need_keyframe_hdr)
+            && lacks_details(&track.codec)
     }
 
     /// `start` is the beginning of the first picture in the film.
@@ -200,16 +237,55 @@ impl PendingKeyframes {
     pub(crate) fn observe(
         &mut self,
         tracks: &mut [huitzil_core::Track],
-        packet: &huitzil_core::Packet,
+        packet: &mut huitzil_core::Packet,
     ) {
-        if packet.keyframe
-            && let Some(pos) = self
-                .pending
-                .iter()
-                .position(|&(id, _)| id == packet.track_id)
-        {
-            let (_, index) = self.pending.swap_remove(pos);
-            fill_keyframe_hdr(&mut tracks[index].codec, packet.data.as_slice());
+        let Some(w) = self
+            .watched
+            .iter_mut()
+            .find(|w| w.track_id == packet.track_id)
+        else {
+            return;
+        };
+
+        // Fail-closed length-prefixed NAL chain sanitization (zero-alloc on clean packets).
+        let orig_len = packet.data.as_slice().len();
+        match super::nal::sanitize_length_prefixed(w.codec, w.nal_len, packet.data.as_slice()) {
+            Some(std::borrow::Cow::Borrowed(trimmed)) if trimmed.len() < orig_len => {
+                let new_len = trimmed.len();
+                match &mut packet.data {
+                    huitzil_core::PacketBuf::Vec(v) => v.truncate(new_len),
+                    huitzil_core::PacketBuf::Host(_) => {
+                        let copy = packet.data.as_slice()[..new_len].to_vec();
+                        packet.data = huitzil_core::PacketBuf::from_vec(copy);
+                    }
+                }
+            }
+            Some(std::borrow::Cow::Owned(cleaned)) => {
+                packet.data = huitzil_core::PacketBuf::from_vec(cleaned);
+            }
+            _ => {}
+        }
+
+        // Fill missing keyframe color/HDR metadata on the first keyframe.
+        if packet.keyframe && w.need_keyframe_hdr {
+            w.need_keyframe_hdr = false;
+            fill_keyframe_hdr(&mut tracks[w.index].codec, packet.data.as_slice());
+        }
+
+        // Audit DV Profile 7/8 tracks for missing RPU across the first 8 video packets.
+        if let Some(seen) = &mut w.dv_rpu_watch {
+            let nal_fmt = Some(huitzil_core::NalFormat::LengthPrefixed(w.nal_len));
+            if super::dynamic_hdr::packet_has_hevc_rpu(nal_fmt, packet.data.as_slice()) {
+                w.dv_rpu_watch = None;
+            } else {
+                *seen += 1;
+                if *seen >= 8 {
+                    if let Some(video) = &mut tracks[w.index].codec.video {
+                        video.dolby_vision_config = None;
+                    }
+                    w.dv_rpu_watch = None;
+                }
+            }
         }
     }
 }
