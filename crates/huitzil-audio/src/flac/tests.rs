@@ -36,6 +36,32 @@ fn mid_side() {
     assert_eq!(out, [3., 2., 3., 1., 2., 3., 1., 3.].map(|x| x / 32768.));
 }
 
+#[test]
+fn reused_buffers_truncate_and_clear_on_error() {
+    let mut d = Frames::default();
+    let mut long = Writer::new(0xa8, 4);
+    long.put(8, 0);
+    long.put(16, 2);
+    long.put(8, 2);
+    for side in [1, 2, -1, -2] {
+        long.put(17, side);
+    }
+    let mut short = Writer::new(0xa8, 2);
+    short.put(8, 0);
+    short.put(16, 4);
+    short.put(8, 2);
+    for side in [1, -1] {
+        short.put(17, side);
+    }
+    let mut out = vec![];
+    d.decode(&long.finish(), &mut out).unwrap();
+    assert_eq!(out.len(), 8);
+    d.decode(&short.finish(), &mut out).unwrap();
+    assert_eq!(out, [5., 4., 4., 5.].map(|x| x / 32768.));
+    assert!(d.decode(&[0xff, 0xf8, 0x00], &mut out).is_err());
+    assert!(out.is_empty());
+}
+
 fn bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())
         .step_by(2)

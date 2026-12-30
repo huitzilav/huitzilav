@@ -56,10 +56,12 @@ macro_rules! sample {
 sample!(i32, u32);
 sample!(i64, u64);
 fn buffer<T: Default + Copy>(v: &mut Vec<T>, len: usize) -> Result<&mut [T], Error> {
-    v.clear();
-    v.try_reserve_exact(len).map_err(|_| Error::Allocation)?;
-    v.resize(len, T::default());
-    Ok(v)
+    if v.len() < len {
+        v.try_reserve_exact(len - v.len())
+            .map_err(|_| Error::Allocation)?;
+        v.resize(len, T::default());
+    }
+    Ok(&mut v[..len])
 }
 impl Codec for Flac {
     fn name(&self) -> &str {
@@ -79,7 +81,11 @@ impl Codec for Flac {
 impl Decoder for Frames {
     fn reset(&mut self) {}
     fn decode(&mut self, data: &[u8], out: &mut Vec<f32>) -> Result<AudioFormat, Error> {
-        out.clear();
+        self.decode_inner(data, out).inspect_err(|_| out.clear())
+    }
+}
+impl Frames {
+    fn decode_inner(&mut self, data: &[u8], out: &mut Vec<f32>) -> Result<AudioFormat, Error> {
         let h = header::parse(data, self.settings).ok_or(Error::Damaged)?;
         let len = h.count * h.format.channels as usize;
         let side = match h.assignment {
@@ -104,10 +110,16 @@ impl Decoder for Frames {
         if remaining < 2 || crc::frame(&data[..data.len() - remaining + 2]) != 0 {
             return Err(Error::Damaged);
         }
-        out.try_reserve_exact(len).map_err(|_| Error::Allocation)?;
+        if out.len() < len {
+            out.try_reserve_exact(len - out.len())
+                .map_err(|_| Error::Allocation)?;
+            out.resize(len, 0.);
+        } else {
+            out.truncate(len);
+        }
         let scale = 1. / (1i64 << (h.depth - 1)) as f32;
         if wide {
-            stereo(&h, samples, &self.wide_side, scale, out)?;
+            stereo(&h, samples, &self.wide_side[..h.count], scale, out)?;
         } else if side.is_some() {
             let (a, b) = samples.split_at(h.count);
             let (main, difference) = if side == Some(0) { (b, a) } else { (a, b) };
@@ -119,10 +131,9 @@ impl Decoder for Frames {
     }
 }
 // Short blocks keep the part of the output that all channels write to in the cache.
-fn interleave(planes: &[i32], count: usize, scale: f32, out: &mut Vec<f32>) {
+fn interleave(planes: &[i32], count: usize, scale: f32, out: &mut [f32]) {
     const BLOCK: usize = 64;
     let channels = planes.len() / count;
-    out.resize(planes.len(), 0.);
     for (n, block) in out.chunks_mut(BLOCK * channels).enumerate() {
         for (i, plane) in planes.chunks_exact(count).enumerate() {
             for (frame, v) in block.chunks_exact_mut(channels).zip(&plane[n * BLOCK..]) {
@@ -137,7 +148,7 @@ fn stereo<T: Sample>(
     main: &[i32],
     difference: &[T],
     scale: f32,
-    out: &mut Vec<f32>,
+    out: &mut [f32],
 ) -> Result<(), Error> {
     match h.assignment {
         LEFT_SIDE => pairs(h, main, difference, scale, out, |left, side| {
@@ -158,11 +169,10 @@ fn pairs<T: Sample>(
     main: &[i32],
     difference: &[T],
     scale: f32,
-    out: &mut Vec<f32>,
+    out: &mut [f32],
     pair: impl Fn(T, T) -> (T, T),
 ) -> Result<(), Error> {
     let bound = 1i64 << (h.depth - 1);
-    out.resize(main.len() * 2, 0.);
     let mut inside = true;
     for ((&sample, &side), dst) in main.iter().zip(difference).zip(out.as_chunks_mut().0) {
         let (left, right) = pair(sample.into(), side);
@@ -170,7 +180,6 @@ fn pairs<T: Sample>(
         *dst = [left.to_f32() * scale, right.to_f32() * scale];
     }
     if !inside {
-        out.clear();
         return Err(Error::Damaged);
     }
     Ok(())
