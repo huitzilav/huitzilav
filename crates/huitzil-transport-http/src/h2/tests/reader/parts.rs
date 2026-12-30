@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Playlists and segments over connections that they share (HTTP-D107 to D111). The path of a
+//! request says how the server answers it.
+use super::*;
+use crate::{HttpSource, Interrupter, TransportMonitor};
+use huitzil_core::{ByteSource, IoError};
+use std::sync::atomic::AtomicU64;
+
+const SMALL: u64 = 16 << 10;
+const ENDLESS: u64 = 400 << 20;
+/// So much comes of an answer that ends too early, and so much was promised.
+const CUT: u64 = 600;
+const PROMISED: u64 = 1000;
+
+#[derive(Default)]
+pub(super) struct History {
+    /// What the server could send of an endless answer.
+    sent: AtomicU64,
+    /// What an answer may have under way at its start.
+    window: AtomicU64,
+    /// Where `/away` leads to.
+    location: Mutex<String>,
+}
+
+/// The status and how much is promised, sent before the first pause and sent in all.
+fn plan(path: &str, login: bool) -> (u16, u64, u64) {
+    match path {
+        "/endless" => (200, ENDLESS, ENDLESS),
+        "/short" | "/cut" | "/stall" => (200, PROMISED, CUT),
+        "/away" if login => (302, 0, 0),
+        "/away" => (401, 0, 0),
+        _ => (200, SMALL, SMALL),
+    }
+}
+
+pub(super) fn classic(mut r: BufReader<Peer>, log: &Log) -> std::io::Result<()> {
+    loop {
+        let (mut path, mut login) = (String::new(), false);
+        loop {
+            let mut line = String::new();
+            if r.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            if line == "\r\n" {
+                break;
+            }
+            if path.is_empty() {
+                path = line.split(' ').nth(1).unwrap().to_owned();
+            }
+            login |= line.to_lowercase().starts_with("x-login:");
+        }
+        let (status, promised, sent) = plan(&path, login);
+        write!(
+            r.get_mut(),
+            "HTTP/1.1 {status} Answer\r\nContent-Length: {promised}\r\nLocation: {}\r\n\r\n",
+            log.parts.location.lock().unwrap()
+        )?;
+        r.get_mut().write_all(&bytes(0, sent))?;
+        r.get_mut().flush()?;
+    }
+}
+
+struct Answer {
+    stream: ::h2::SendStream<Bytes>,
+    path: String,
+    at: u64,
+    end: u64,
+    /// When all of it was sent.
+    sent: Option<Instant>,
+}
+impl Answer {
+    /// Whether there is more to do.
+    fn go_on(&mut self, log: &Log, cx: &mut Context) -> bool {
+        while self.at < self.end {
+            let n = (self.end - self.at).min(32 << 10);
+            self.stream.reserve_capacity(n as usize);
+            let ready = match self.stream.poll_capacity(cx) {
+                Poll::Ready(Some(Ok(ready))) => ready as u64,
+                Poll::Ready(_) => return false,
+                Poll::Pending if self.stream.capacity() > 0 => self.stream.capacity() as u64,
+                Poll::Pending => return true,
+            };
+            let data = bytes(self.at, self.at + ready.min(n));
+            self.at += data.len() as u64;
+            if self.path == "/endless" {
+                log.parts.sent.fetch_add(data.len() as u64, Relaxed);
+            }
+            let last = self.at == self.end && self.end != CUT;
+            if self.stream.send_data(data.into(), last).is_err() {
+                return false;
+            }
+        }
+        match &*self.path {
+            "/short" => drop(self.stream.send_data(Bytes::new(), true)),
+            // Any sooner, and it could overtake the head.
+            "/cut" if self.sent.is_some_and(|at| at.elapsed() > SOON) => {
+                self.stream.send_reset(Reason::INTERNAL_ERROR)
+            }
+            "/cut" => {
+                self.sent.get_or_insert_with(Instant::now);
+                return true;
+            }
+            _ => return self.path == "/stall",
+        }
+        false
+    }
+}
+
+pub(super) fn serve(
+    id: usize,
+    mut conn: server::Connection<wire::Wire, Bytes>,
+    log: Arc<Log>,
+    cx: &mut Context,
+) {
+    let mut answers = Vec::<Answer>::new();
+    let mut held = Vec::new();
+    while !log.stop.load(Relaxed) {
+        // Not even a ping gets through.
+        if id <= log.forgotten.load(Relaxed) {
+            thread::park_timeout(Duration::from_millis(5));
+            continue;
+        }
+        answers.retain_mut(|a| a.go_on(&log, cx));
+        let (req, mut response) = match conn.poll_accept(cx) {
+            Poll::Ready(Some(Ok(pair))) => pair,
+            Poll::Pending => {
+                thread::park_timeout(Duration::from_millis(5));
+                continue;
+            }
+            _ => break,
+        };
+        log.requests.fetch_add(1, Relaxed);
+        let path = req.uri().path().to_owned();
+        if path == "/never" {
+            held.push(response);
+            continue;
+        }
+        let (status, promised, end) = plan(&path, req.headers().contains_key("x-login"));
+        let head = http::Response::builder()
+            .status(status)
+            .header("content-length", promised)
+            .header("location", &*log.parts.location.lock().unwrap())
+            .body(())
+            .unwrap();
+        let Ok(mut stream) = response.send_response(head, end == 0) else {
+            continue;
+        };
+        if path == "/window" {
+            stream.reserve_capacity(1 << 30);
+            log.parts.window.store(stream.capacity() as u64, Relaxed);
+        }
+        if end > 0 {
+            answers.push(Answer {
+                stream,
+                path,
+                at: 0,
+                end,
+                sent: None,
+            });
+        }
+    }
+    log.closed_by_client.fetch_add(1, Relaxed);
+}
+
+/// A server for parts whose client waits no longer than `timeout_ms` for bytes.
+fn server(h2: bool, timeout_ms: u32) -> Server {
+    let (mut cfg, der) = certificate();
+    if !h2 {
+        cfg.alpn_protocols.remove(0);
+    }
+    let client = HttpClientConfig {
+        tls_roots: TlsRoots::Custom(vec![der]),
+        read_timeout_ms: timeout_ms,
+        stall_timeout_ms: timeout_ms,
+        ..Default::default()
+    };
+    Server::configured(Mode::Parts, cfg, client)
+}
+impl Server {
+    fn part(&self, path: &str, buffer: u32) -> (HttpSource, TransportMonitor) {
+        let reader = self.reader_with(|cfg| {
+            cfg.headers = vec![("x-login".into(), "yes".into())];
+            cfg.stream_buffer = buffer;
+        });
+        let url = format!("https://{}{path}", self.addr);
+        let mode = crate::Mode::Progressive;
+        let part = reader.part(&url, mode, false, Interrupter::new()).unwrap();
+        let monitor = part.monitor();
+        (part.open().unwrap(), monitor)
+    }
+    fn fetch(&self, path: &str) {
+        check_part(&mut self.part(path, 1 << 20).0, 0, SMALL, true);
+    }
+}
+/// Reads on from `at`, and up to the end if this is it.
+pub(crate) fn check_part(source: &mut HttpSource, at: u64, n: u64, whole: bool) {
+    let mut data = vec![0; n as usize];
+    let mut got = 0;
+    while got < data.len() {
+        let more = source.read_at(at + got as u64, &mut data[got..]).unwrap();
+        assert!(more > 0, "ends at {}", at + got as u64);
+        got += more;
+    }
+    assert!(data == bytes(at, at + n), "wrong data at {at}");
+    if whole {
+        assert_eq!(source.read_at(at + n, &mut [0]).unwrap(), 0);
+    }
+}
+/// An answer that stops after `CUT` of `PROMISED` bytes. The error stays.
+pub(crate) fn check_lost(source: &mut HttpSource, monitor: &TransportMonitor) {
+    // A reset can overtake the last bytes.
+    let (mut at, mut errors) = (0, 0);
+    while errors < 2 {
+        match source.read_at(at, &mut [0; 100]) {
+            Ok(n) => {
+                assert!(n > 0 && errors == 0, "the end at {at}");
+                at += n as u64;
+            }
+            Err(IoError::Other(_)) => errors += 1,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert!(at <= CUT);
+    let error = monitor.last_error();
+    assert_eq!(error, Some(HttpErrorKind::StreamLost { at }));
+}
+
+/// HTTP-D108.
+#[test]
+fn an_answer_that_nobody_reads_stays_within_its_buffer() {
+    let s = server(true, 3000);
+    let limit = 1 << 20;
+    let (mut endless, monitor) = s.part("/endless", limit as u32);
+    let _others = [(); 2].map(|()| s.part("/endless", limit as u32));
+    let sent = || s.log.parts.sent.load(Relaxed);
+    for round in 0..3 {
+        // One more on the same connection goes on.
+        s.fetch("/one");
+        thread::sleep(Duration::from_millis(100));
+        let (read, buffered) = (round * (3 << 20), monitor.stats().buffered_bytes);
+        assert!(
+            sent() <= read + 3 * (limit + (128 << 10)),
+            "{round}: {}",
+            sent()
+        );
+        assert!((1..=limit).contains(&buffered), "{round}: {buffered}");
+        check_part(&mut endless, read, 3 << 20, false);
+    }
+    drop(endless);
+    s.fetch("/two");
+    assert_eq!(monitor.stats().buffered_bytes, 0);
+    assert_eq!(s.log.accepted.load(Relaxed), 1);
+}
+
+/// HTTP-D108: at 150 ms a round trip, 1 MiB for each would be 56 Mbit/s.
+#[test]
+fn a_large_buffer_lets_much_be_under_way() {
+    let s = server(true, 3000);
+    for (buffer, least, most) in [
+        (16 << 20, 8 << 20, 16 << 20),
+        (4 << 20, 2 << 20, 4 << 20),
+        (4096, 1, 64 << 10),
+    ] {
+        check_part(&mut s.part("/window", buffer).0, 0, SMALL, true);
+        let window = s.log.parts.window.load(Relaxed);
+        assert!((least..=most).contains(&window), "{buffer}: {window}");
+    }
+}
+
+/// HTTP-D111.
+#[test]
+fn an_answer_that_ends_early_is_an_error() {
+    let s = server(true, 3000);
+    for path in ["/short", "/cut"] {
+        let (mut source, monitor) = s.part(path, 1 << 20);
+        check_lost(&mut source, &monitor);
+    }
+    s.fetch("/one");
+    assert_eq!(s.log.accepted.load(Relaxed), 1);
+}

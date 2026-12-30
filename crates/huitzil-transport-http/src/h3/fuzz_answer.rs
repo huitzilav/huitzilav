@@ -62,7 +62,11 @@ impl Http3 {
         tls.send_tls13_tickets = 0;
         let crypto = Arc::new(QuicServerConfig::try_from(tls).unwrap());
         Self {
-            client: client_config(crate::own::quic_config(&network).unwrap()).unwrap(),
+            client: client_config(
+                crate::own::quic_config(&network).unwrap(),
+                crate::h2::STREAM_WINDOW,
+            )
+            .unwrap(),
             server: Arc::new(ServerConfig::with_crypto(crypto)),
         }
     }

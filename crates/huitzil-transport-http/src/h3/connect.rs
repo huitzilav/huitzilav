@@ -14,7 +14,6 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-const STREAM_WINDOW: u32 = 16 << 20;
 const RECV_BUF: usize = 2 << 20;
 /// `H3_NO_ERROR`
 const NO_ERROR: VarInt = VarInt::from_u32(0x100);
@@ -139,11 +138,14 @@ pub(super) fn pump_endpoint(endpoint: &mut Endpoint, ch: ConnectionHandle, conn:
     }
 }
 
-pub(super) fn client_config(tls: Arc<rustls::ClientConfig>) -> io::Result<ClientConfig> {
+pub(super) fn client_config(
+    tls: Arc<rustls::ClientConfig>,
+    stream_window: u32,
+) -> io::Result<ClientConfig> {
     let mut transport = TransportConfig::default();
     transport
         .receive_window(VarInt::from_u32(START))
-        .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
+        .stream_receive_window(VarInt::from_u32(stream_window))
         .max_idle_timeout(Some(
             IdleTimeout::try_from(Duration::from_secs(60)).unwrap(),
         ))
@@ -164,9 +166,10 @@ pub(crate) fn connect(
     tls: Arc<rustls::ClientConfig>,
     until: Instant,
     stats: Arc<StatsInner>,
+    stream_window: u32,
 ) -> io::Result<Handshaken> {
     let udp = open_udp(remote)?;
-    let cfg = client_config(tls)?;
+    let cfg = client_config(tls, stream_window)?;
 
     let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, false, None);
     let mut now = Instant::now();

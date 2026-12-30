@@ -29,7 +29,7 @@ fn pair() -> (Arc<Session>, Peer, String) {
         while tls.is_handshaking() {
             tls.complete_io(&mut &tcp).unwrap();
         }
-        Session::start(tcp, tls, Duration::ZERO).unwrap()
+        Session::start(tcp, tls, Duration::ZERO, STREAM_WINDOW).unwrap()
     });
     let mut peer = Peer::new(
         rustls::ServerConnection::new(Arc::new(config)).unwrap(),
@@ -73,6 +73,22 @@ impl Sink for Capture {
     }
     fn end(&mut self, r: Result<(), StreamError>) {
         let _ = self.0.send(r.map(|_| vec![]));
+    }
+}
+/// Takes nothing before `open`.
+struct Held(Arc<AtomicBool>, Capture);
+impl Sink for Held {
+    fn head(&mut self, status: StatusCode, h: HeaderMap, d: Duration) -> bool {
+        self.1.head(status, h, d)
+    }
+    fn room(&mut self) -> bool {
+        self.0.load(Relaxed)
+    }
+    fn data(&mut self, b: Bytes) -> bool {
+        self.1.data(b)
+    }
+    fn end(&mut self, r: Result<(), StreamError>) {
+        self.1.end(r)
     }
 }
 fn post(session: &Session, url: &str) -> (usize, mpsc::Receiver<Event>) {
@@ -121,6 +137,33 @@ fn cancel_refused_and_cut() {
     drop(peer);
     assert_eq!(event(&c), Err(StreamError::Lost));
 }
+/// HTTP-D108: a server may close the connection once it has sent everything.
+#[test]
+fn a_complete_answer_waits_for_its_reader_after_the_end() {
+    for complete in [true, false] {
+        let (s, mut peer, url) = pair();
+        let (open, (tx, rx)) = (Arc::new(AtomicBool::new(false)), mpsc::channel());
+        let request = Request::get(&url).body(()).unwrap();
+        s.request(request, None, Box::new(Held(open.clone(), Capture(tx))))
+            .unwrap();
+        next(&mut peer, 1);
+        frame(&mut peer, 1, 4, 1, &[0x88]);
+        frame(&mut peer, 0, 0, 1, b"one");
+        frame(&mut peer, 0, u8::from(complete), 1, b"two");
+        frame(&mut peer, 7, 0, 0, &[0, 0, 0, 1, 0, 0, 0, 0]);
+        drop(peer);
+        while s.usable() {
+            thread::yield_now();
+        }
+        // The connection has ended by then.
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        open.store(true, Relaxed);
+        s.wake();
+        assert_eq!(event(&rx), Ok(b"one".to_vec()));
+        assert_eq!(event(&rx), Ok(b"two".to_vec()));
+        assert_eq!(event(&rx).is_ok(), complete);
+    }
+}
 /// The next film starts on this connection and waits for its first bytes.
 #[test]
 fn a_kept_connection_is_no_longer_calm() {
@@ -143,7 +186,7 @@ fn silent_shutdown() {
         assert_eq!(event(&a), Err(StreamError::Lost));
     }
 }
-mod reader;
+pub(crate) mod reader;
 
 // A ping is a barrier for WINDOW_UPDATE frames already written by the driver.
 fn allowance(peer: &mut Peer) -> usize {

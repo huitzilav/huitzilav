@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: MPL-2.0
+//! One answer on a shared connection, between the thread that receives and the one that reads.
+use super::pool::PartSession;
+use crate::HttpErrorKind;
+use crate::h2::{Sink, StreamError};
+use crate::http::{CancelInner, HttpFailure, InterruptInner, StatsInner};
+use bytes::Bytes;
+use http::{HeaderMap, Request, StatusCode};
+use huitzil_core::IoError;
+use std::collections::VecDeque;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// How often a wait looks whether anyone still wants it.
+const CHECK: Duration = Duration::from_millis(25);
+
+#[derive(Default)]
+struct Received {
+    head: Option<(StatusCode, HeaderMap)>,
+    chunks: VecDeque<Bytes>,
+    /// The bytes in `chunks`.
+    queued: usize,
+    /// The driver waits for room.
+    full: bool,
+    /// Nobody reads it any more.
+    left: bool,
+    done: Option<Result<(), StreamError>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    received: Mutex<Received>,
+    changed: Condvar,
+}
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Received> {
+        self.received.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// How much of an answer may wait here (HTTP-D53, HTTP-D108).
+#[derive(Clone)]
+struct Limit {
+    cancel: Arc<CancelInner>,
+    /// `stream_buffer`, unless the host changes it meanwhile.
+    initial: usize,
+    /// What the connection holds itself while there is no room here.
+    held: usize,
+}
+impl Limit {
+    fn room(&self, queued: usize) -> bool {
+        let most = self.cancel.capacity(self.initial);
+        queued < most.saturating_sub(self.held).max(1)
+    }
+}
+
+struct MuxSink {
+    shared: Arc<Shared>,
+    limit: Limit,
+    stats: Arc<StatsInner>,
+    #[cfg(feature = "http3")]
+    quic: bool,
+}
+
+impl Sink for MuxSink {
+    fn head(&mut self, status: StatusCode, headers: HeaderMap, _: Duration) -> bool {
+        self.shared.lock().head = Some((status, headers));
+        self.shared.changed.notify_all();
+        status == StatusCode::OK
+    }
+    fn room(&mut self) -> bool {
+        let mut r = self.shared.lock();
+        r.full = !r.left && !self.limit.room(r.queued);
+        !r.full
+    }
+    fn data(&mut self, data: Bytes) -> bool {
+        let mut r = self.shared.lock();
+        if r.left || data.is_empty() {
+            return !r.left;
+        }
+        let n = data.len() as u64;
+        self.stats.bytes_received.fetch_add(n, Relaxed);
+        #[cfg(feature = "http3")]
+        if self.quic {
+            self.stats.http3_bytes.fetch_add(n, Relaxed);
+        }
+        self.stats.buffered_bytes.fetch_add(n, Relaxed);
+        r.queued += data.len();
+        r.chunks.push_back(data);
+        drop(r);
+        self.shared.changed.notify_all();
+        true
+    }
+    fn end(&mut self, result: Result<(), StreamError>) {
+        self.shared.lock().done = Some(result);
+        self.shared.changed.notify_all();
+    }
+}
+
+/// A request that was sent, and its answer as far as it is here. Dropping it takes it back.
+pub(super) struct Stream {
+    pub session: Arc<PartSession>,
+    id: usize,
+    shared: Arc<Shared>,
+    limit: Limit,
+    stats: Arc<StatsInner>,
+}
+
+impl Stream {
+    /// `None` if the connection takes no more requests.
+    pub fn send(
+        session: Arc<PartSession>,
+        request: Request<()>,
+        cancel: &Arc<CancelInner>,
+        stream_buffer: usize,
+        stats: &Arc<StatsInner>,
+    ) -> Option<Self> {
+        let shared = Arc::<Shared>::default();
+        let limit = Limit {
+            cancel: cancel.clone(),
+            initial: stream_buffer,
+            held: session.stream_window as usize,
+        };
+        let sink = MuxSink {
+            shared: shared.clone(),
+            limit: limit.clone(),
+            stats: stats.clone(),
+            #[cfg(feature = "http3")]
+            quic: session.quic(),
+        };
+        // The window has to be there when the answer begins.
+        session.answers(1);
+        stats.requests.fetch_add(1, Relaxed);
+        let Ok(id) = session.request(request, None, Box::new(sink)) else {
+            session.answers(-1);
+            return None;
+        };
+        Some(Self {
+            session,
+            id,
+            shared,
+            limit,
+            stats: stats.clone(),
+        })
+    }
+
+    /// Waits a moment for the head of the answer. The error means that there won't be one.
+    pub fn head(&self) -> Option<Result<(StatusCode, HeaderMap), StreamError>> {
+        let r = self.shared.lock();
+        let (mut r, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(r, CHECK, |r| r.head.is_none() && r.done.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(head) = r.head.take() {
+            return Some(Ok(head));
+        }
+        r.done
+            .map(|end| Err(end.err().unwrap_or(StreamError::Lost)))
+    }
+
+    /// The next bytes, or how the answer ended. `None` if nothing came for a moment.
+    fn next(&self) -> Option<Result<Bytes, Result<(), StreamError>>> {
+        let r = self.shared.lock();
+        let (mut r, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(r, CHECK, |r| r.chunks.is_empty() && r.done.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(chunk) = r.chunks.pop_front() else {
+            return r.done.map(Err);
+        };
+        r.queued -= chunk.len();
+        self.stats
+            .buffered_bytes
+            .fetch_sub(chunk.len() as u64, Relaxed);
+        let wake = r.full && self.limit.room(r.queued);
+        drop(r);
+        if wake {
+            self.session.wake();
+        }
+        Some(Ok(chunk))
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let mut r = self.shared.lock();
+        r.left = true;
+        let rest = std::mem::take(&mut r.chunks);
+        self.stats
+            .buffered_bytes
+            .fetch_sub(r.queued as u64, Relaxed);
+        r.queued = 0;
+        let done = r.done.is_some();
+        drop(r);
+        drop(rest);
+        if !done {
+            self.session.cancel(self.id);
+        }
+        self.session.answers(-1);
+    }
+}
+
+pub(crate) struct MuxReader {
+    pub(super) stream: Stream,
+    /// What the server promised.
+    pub(super) size: Option<u64>,
+    pub(super) pos: u64,
+    pub(super) current: Bytes,
+    pub(super) cancel: Arc<CancelInner>,
+    pub(super) interrupter: Arc<InterruptInner>,
+    /// How long nothing may come.
+    pub(super) patience: Duration,
+}
+
+impl MuxReader {
+    pub fn read_at(&mut self, offset: u64, out: &mut [u8]) -> Result<usize, IoError> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        self.check()?;
+        if offset != self.pos {
+            return Err(IoError::Other(format!(
+                "non-sequential read at {offset} (expected {})",
+                self.pos
+            )));
+        }
+        if self.current.is_empty() && !self.receive()? {
+            return Ok(0);
+        }
+        let n = out.len().min(self.current.len());
+        out[..n].copy_from_slice(&self.current.split_to(n));
+        self.pos += n as u64;
+        Ok(n)
+    }
+
+    fn check(&self) -> Result<(), IoError> {
+        if self.cancel.is_cancelled() {
+            return Err(IoError::Aborted);
+        }
+        if self.interrupter.is_interrupted() {
+            return Err(IoError::Interrupted);
+        }
+        Ok(())
+    }
+
+    /// Waits for the next bytes. False at the end of a complete answer (HTTP-D111).
+    fn receive(&mut self) -> Result<bool, IoError> {
+        let until = Instant::now() + self.patience;
+        loop {
+            match self.stream.next() {
+                Some(Ok(chunk)) => {
+                    self.current = chunk;
+                    return Ok(true);
+                }
+                Some(Err(Ok(()))) if self.size.is_none_or(|n| n == self.pos) => return Ok(false),
+                Some(Err(_)) => return Err(self.lost()),
+                None => {}
+            }
+            self.check()?;
+            if Instant::now() >= until {
+                return Err(self.lost());
+            }
+        }
+    }
+
+    fn lost(&self) -> IoError {
+        let kind = HttpErrorKind::StreamLost { at: self.pos };
+        HttpFailure::from_kind(kind).into_io_and_record(&self.stream.stats)
+    }
+}

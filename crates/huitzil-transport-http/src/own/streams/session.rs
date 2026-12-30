@@ -67,6 +67,9 @@ impl Session {
     pub fn window(&self, bytes: u32) {
         either!(self, s => s.window(bytes))
     }
+    pub fn wake(&self) {
+        either!(self, s => s.wake())
+    }
     pub fn ping(&self) {
         either!(self, s => s.ping())
     }

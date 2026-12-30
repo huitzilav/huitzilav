@@ -461,7 +461,7 @@ impl Conn {
             .ok_or(Failure::Lost)?
             .into_inner()
             .map_err(|_| Failure::Lost)?;
-        let session = crate::h2::Session::start(c.tcp, tls, c.rtt)?;
+        let session = crate::h2::Session::start(c.tcp, tls, c.rtt, crate::h2::STREAM_WINDOW)?;
         Ok(super::streams::Link {
             session: super::streams::Session::H2(session),
             rtt: c.rtt,

@@ -129,6 +129,27 @@ works: the first request takes the best, the second the next. Redirects and retr
 Tests: `idle::tests::{a_later_first_request_gets_the_open_connection,a_turn_does_not_outlast_its_partner}`,
 `first_segment_gets_the_open_connection` in the C interface.
 
+## HTTP-D108 — Window and memory of shared parts
+
+An answer that nobody reads holds no more than its buffer (HTTP-D53). Half of the buffer, as a power of two between 64 KiB and 8 MiB, is what
+the server may have under way for this answer. The rest is for what has arrived and waits for the reader, counted in `buffered_bytes`. When that is
+full, the driver leaves the next bytes to HTTP/2 or QUIC, and the server gets no new window until the reader has taken some. Over HTTP/3, up to
+64 KiB more are taken together.
+
+The connection's window is the sum of the windows of all answers on it, so an answer that nobody reads never holds up the others. With the usual 16 MiB
+buffer a segment has 8 MiB for each round trip, 440 Mbit/s at 150 ms. Parts with buffers of different sizes get connections of their own, as a
+window can't be taken back. After the server has closed an HTTP/2 connection, what arrived before is still handed out.
+
+Tests: `parts::{an_answer_that_nobody_reads_stays_within_its_buffer,a_large_buffer_lets_much_be_under_way}` for HTTP/2,
+`h3::tests::parts::an_answer_that_nobody_reads_stays_within_its_buffer`, `h2::tests::a_complete_answer_waits_for_its_reader_after_the_end`
+
+## HTTP-D111 — A part that ends early
+
+As in HTTP-D20, an answer over HTTP/2 or HTTP/3 with fewer or more bytes than its `Content-Length` is an error at its end, never an end of file. This error, a stream
+that breaks off and one that stays silent for too long all give `StreamLost` with the place, and it is given again at every further read.
+
+Tests: `an_answer_that_ends_early_is_an_error` for HTTP/2 and HTTP/3
+
 ## HTTP-D112 — Limits of a live retry
 
 `RetryPolicy::live` gives up after 60 s without progress. Within that, some failures have less time: 12 s for a server error or a stream that never

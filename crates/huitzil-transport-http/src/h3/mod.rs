@@ -194,6 +194,10 @@ impl Session {
         }
     }
 
+    pub fn wake(&self) {
+        self.driver.unpark();
+    }
+
     pub fn ping(&self) {
         *self.shared.ping.lock().unwrap() = Ping {
             wanted: true,

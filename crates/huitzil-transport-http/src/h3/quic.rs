@@ -115,6 +115,10 @@ pub(super) struct QuicRecvStream {
     pass: Pass,
 }
 
+/// So much is taken from the connection before `h3` gets it. The server may send as much again
+/// then, even if the sink has no more room (HTTP-D108).
+const TOGETHER: usize = 64 << 10;
+
 /// What `h3` 0.0.9 needs help with.
 enum Pass {
     Answer(Frames),
@@ -380,15 +384,22 @@ impl RecvStream for QuicRecvStream {
             return Poll::Ready(Ok(None));
         };
         let mut goaway = None;
+        let mut taken = 0;
         let state = loop {
+            if taken >= TOGETHER && !self.ready.is_empty() {
+                break Err(ReadError::Blocked);
+            }
             match chunks.next(usize::MAX) {
-                Ok(Some(mut chunk)) => match &mut self.pass {
-                    Pass::Answer(frames) => frames.pass(chunk.bytes, &mut self.ready),
-                    Pass::Server(goodbye) => {
-                        goaway = goodbye.pass(&mut chunk.bytes).or(goaway);
-                        self.ready.push_back(chunk.bytes);
+                Ok(Some(mut chunk)) => {
+                    taken += chunk.bytes.len();
+                    match &mut self.pass {
+                        Pass::Answer(frames) => frames.pass(chunk.bytes, &mut self.ready),
+                        Pass::Server(goodbye) => {
+                            goaway = goodbye.pass(&mut chunk.bytes).or(goaway);
+                            self.ready.push_back(chunk.bytes);
+                        }
                     }
-                },
+                }
                 other => break other,
             }
         };

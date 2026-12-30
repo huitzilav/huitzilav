@@ -22,6 +22,11 @@ use std::time::{Duration, Instant};
 pub(crate) trait Sink: Send {
     /// `silence`: how long nothing at all had arrived before this answer.
     fn head(&mut self, status: StatusCode, headers: HeaderMap, silence: Duration) -> bool;
+    /// Whether it takes more now. If not, `Session::wake` tells the driver when it does again, and
+    /// until then the server gets no more window back for this answer.
+    fn room(&mut self) -> bool {
+        true
+    }
     fn data(&mut self, data: Bytes) -> bool;
     fn end(&mut self, result: Result<(), StreamError>);
 }
@@ -35,6 +40,11 @@ pub(crate) enum StreamError {
 }
 impl From<::h2::Error> for StreamError {
     fn from(e: ::h2::Error) -> Self {
+        Self::from(&e)
+    }
+}
+impl From<&::h2::Error> for StreamError {
+    fn from(e: &::h2::Error) -> Self {
         match e.reason() {
             Some(Reason::HTTP_1_1_REQUIRED) => Self::RequireHttp1,
             Some(Reason::REFUSED_STREAM) => Self::Refused,
@@ -85,7 +95,9 @@ pub(crate) struct Echo {
 }
 /// How much may be under way until the reader knows better. What was allowed once cannot be taken
 /// back, so this is little more than an opening needs.
-const START: u32 = 1 << 20;
+pub(crate) const START: u32 = 1 << 20;
+/// How much of one answer may be under way for a film, which limits the whole connection instead.
+pub(crate) const STREAM_WINDOW: u32 = 16 << 20;
 pub(crate) struct Session {
     shared: Arc<Shared>,
     tcp: TcpStream,
@@ -97,6 +109,7 @@ impl Session {
         tcp: TcpStream,
         tls: rustls::ClientConnection,
         rtt: Duration,
+        stream_window: u32,
     ) -> std::io::Result<Arc<Self>> {
         let shared = Arc::new(Shared {
             commands: Mutex::new(Some(VecDeque::new())),
@@ -114,7 +127,7 @@ impl Session {
             let waker = Waker::from(Arc::new(Unpark(thread::current())));
             let cx = &mut Context::from_waker(&waker);
             if let Ok(wire) = wire::Wire::new(socket, tls.into(), state.meter.clone(), rtt) {
-                state.run(wire, cx);
+                state.run(wire, stream_window, cx);
             }
             state.usable.store(false, Relaxed);
             let rest = state.commands.lock().unwrap().take();
@@ -175,6 +188,10 @@ impl Session {
         if self.shared.window.swap(bytes, Relaxed) != bytes {
             self.driver.unpark();
         }
+    }
+    /// A sink takes more again.
+    pub fn wake(&self) {
+        self.driver.unpark();
     }
     /// Measures the round trip without a request. The answer to an earlier ping no longer counts.
     pub fn ping(&self) {
@@ -242,7 +259,13 @@ impl Stream {
             self.recv = Some(body);
         }
         if let Some(body) = &mut self.recv {
-            while let Some(chunk) = ready!(body.poll_data(cx)) {
+            loop {
+                if !self.sink.room() {
+                    return Poll::Pending;
+                }
+                let Some(chunk) = ready!(body.poll_data(cx)) else {
+                    break;
+                };
                 let bytes = chunk?;
                 let size = bytes.len();
                 let keep = self.sink.data(bytes);
@@ -255,6 +278,10 @@ impl Stream {
         }
         Poll::Ready(Ok(true))
     }
+    /// Whether its answer waits for its sink, and not for the server.
+    fn held(&mut self) -> bool {
+        self.recv.is_some() && !self.sink.room()
+    }
     fn finish(&mut self, outcome: Result<bool, StreamError>) {
         match outcome {
             Ok(false) => self.send.send_reset(Reason::CANCEL),
@@ -263,11 +290,11 @@ impl Stream {
     }
 }
 impl Shared {
-    fn run(&self, wire: wire::Wire, cx: &mut Context<'_>) {
+    fn run(&self, wire: wire::Wire, stream_window: u32, cx: &mut Context<'_>) {
         let mut handshake = Box::pin(
             client::Builder::new()
                 .enable_push(false)
-                .initial_window_size(16 << 20)
+                .initial_window_size(stream_window)
                 .initial_connection_window_size(START)
                 // Would follow the small window otherwise.
                 .data_frame_budget(16 << 20)
@@ -289,6 +316,7 @@ impl Shared {
         let mut window = START;
         let mut pings = conn.ping_pong();
         let mut pinged = None;
+        let mut done = Poll::Pending;
         loop {
             let target = self.window.load(Relaxed);
             if target != window {
@@ -301,7 +329,10 @@ impl Shared {
                     .and_then(|p| p.send_ping(::h2::Ping::opaque()).ok())
                     .map(|()| Instant::now());
             }
-            let done = Pin::new(&mut conn).poll(cx);
+            // What has arrived is still there after the end of the connection.
+            if done.is_pending() {
+                done = Pin::new(&mut conn).poll(cx);
+            }
             self.limit
                 .store(conn.max_concurrent_send_streams(), Relaxed);
             let commands = self
@@ -397,13 +428,18 @@ impl Shared {
                     Err(e) => sink.end(Err(e.into())),
                 }
             }
-            let error = match done {
-                Poll::Ready(Err(e)) => Some(e.into()),
+            let error = match &done {
+                Poll::Ready(Err(e)) => Some(StreamError::from(e)),
                 Poll::Ready(Ok(())) => Some(StreamError::Lost),
                 // Windows doesn't wake the receiving thread when its socket is shut down here (HTTP-D97).
                 Poll::Pending => self.closed.load(Relaxed).then_some(StreamError::Lost),
             };
             if let Some(error) = error {
+                self.usable.store(false, Relaxed);
+                if !self.closed.load(Relaxed) && active.iter_mut().any(Stream::held) {
+                    thread::park();
+                    continue;
+                }
                 for mut s in active {
                     s.sink.end(Err(error))
                 }

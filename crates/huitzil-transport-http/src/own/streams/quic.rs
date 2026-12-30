@@ -101,6 +101,7 @@ fn connect(file: &File, port: u16) -> Result<Handshaken, Failure> {
                     tls.clone(),
                     Instant::now() + left,
                     stats.clone(),
+                    crate::h2::STREAM_WINDOW,
                 )
             })?;
     let known = &file.client.alternatives;

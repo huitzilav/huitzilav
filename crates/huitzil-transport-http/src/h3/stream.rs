@@ -137,9 +137,14 @@ impl ActiveStream {
                     self.state = StreamState::Body(Box::new(stream));
                 }
                 StreamState::Body(stream) => {
-                    while let Some(mut buf) =
-                        ready!(stream.poll_recv_data(cx)).map_err(map_h3_stream_err)?
-                    {
+                    loop {
+                        if !self.sink.room() {
+                            return Poll::Pending;
+                        }
+                        let data = ready!(stream.poll_recv_data(cx)).map_err(map_h3_stream_err)?;
+                        let Some(mut buf) = data else {
+                            break;
+                        };
                         let data = buf.copy_to_bytes(buf.remaining());
                         self.brought += data.len();
                         if !self.sink.data(data) {

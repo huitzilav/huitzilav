@@ -22,6 +22,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::sync::mpsc::Receiver;
 use std::task::Poll;
 
+mod parts;
 pub(crate) mod reader;
 
 type Task = Pin<Box<dyn Future<Output = ()>>>;
@@ -104,7 +105,9 @@ impl Server {
         let until = Instant::now() + Duration::from_secs(5);
         let name = self.addr.ip().to_string();
         let stats = Default::default();
-        Session::start(connect(self.addr, &name, Arc::new(tls), until, stats).unwrap()).unwrap()
+        let window = crate::h2::STREAM_WINDOW;
+        let connected = connect(self.addr, &name, Arc::new(tls), until, stats, window);
+        Session::start(connected.unwrap()).unwrap()
     }
 }
 

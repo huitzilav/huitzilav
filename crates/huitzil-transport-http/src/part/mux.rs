@@ -1,189 +1,36 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Multiplexed HTTP/2 and HTTP/3 transport for `HttpPart` (HLS playlists and segments).
 use super::HttpPart;
-use crate::h2::{Sink, StreamError};
-use crate::http::{CancelInner, InterruptInner, StatsInner};
+use crate::http::{InterruptInner, StatsInner};
 use crate::own::Session;
 use crate::redirect::{self, MAX_REDIRECTS};
 use crate::{Backend, HttpClient, HttpErrorKind, HttpSource, Mode};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use huitzil_core::IoError;
-use std::collections::VecDeque;
 use std::io;
 use std::net::ToSocketAddrs;
-use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::{Acquire, Release};
 use std::time::{Duration, Instant};
 use ureq::http::Uri;
 
-const MAX_ORIGINS: usize = 8;
-
-/// Shared pool of live multiplexed HTTP/2 and HTTP/3 sessions for `HttpPart` requests.
-#[derive(Default)]
-pub(crate) struct MuxPool {
-    entries: Mutex<Vec<((String, u16), Session)>>,
-}
-
-impl MuxPool {
-    pub fn clear(&self) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-    }
-
-    fn get(&self, host: &str, port: u16, want_h3: bool) -> Option<Session> {
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries.retain(|(_, s)| s.usable());
-        let pos = entries
-            .iter()
-            .position(|((h, p), _)| h.eq_ignore_ascii_case(host) && *p == port)?;
-        let session = entries[pos].1.clone();
-        if want_h3 && !session.quic() {
-            return None;
-        }
-        Some(session)
-    }
-
-    fn put(&self, host: String, port: u16, session: Session) {
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries.retain(|((h, p), s)| s.usable() && !(h.eq_ignore_ascii_case(&host) && *p == port));
-        if entries.len() >= MAX_ORIGINS {
-            entries.remove(0);
-        }
-        entries.push(((host, port), session));
-    }
-}
-
-struct StreamState {
-    head: Option<(StatusCode, HeaderMap)>,
-    chunks: VecDeque<Bytes>,
-    done: Option<Result<(), StreamError>>,
-}
-
-struct MuxSink {
-    shared: Arc<(Mutex<StreamState>, Condvar)>,
-}
-
-impl Sink for MuxSink {
-    fn head(&mut self, status: StatusCode, headers: HeaderMap, _: Duration) -> bool {
-        let (lock, cv) = &*self.shared;
-        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
-        st.head = Some((status, headers));
-        cv.notify_all();
-        status == StatusCode::OK
-    }
-    fn data(&mut self, data: Bytes) -> bool {
-        if data.is_empty() {
-            return true;
-        }
-        let (lock, cv) = &*self.shared;
-        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
-        st.chunks.push_back(data);
-        cv.notify_all();
-        true
-    }
-    fn end(&mut self, result: Result<(), StreamError>) {
-        let (lock, cv) = &*self.shared;
-        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
-        st.done = Some(result);
-        cv.notify_all();
-    }
-}
-
-pub(crate) struct MuxReader {
-    session: Session,
-    stream_id: usize,
-    shared: Arc<(Mutex<StreamState>, Condvar)>,
-    pos: u64,
-    current: Bytes,
-    finished: bool,
-    stats: Arc<StatsInner>,
-    cancel: Arc<CancelInner>,
-    interrupter: Arc<InterruptInner>,
-    read_timeout: Duration,
-}
-
-impl Drop for MuxReader {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.session.cancel(self.stream_id);
-        }
-    }
-}
-
-impl MuxReader {
-    pub fn read_at(&mut self, offset: u64, out: &mut [u8]) -> Result<usize, IoError> {
-        if out.is_empty() {
-            return Ok(0);
-        }
-        if self.cancel.is_cancelled() {
-            return Err(IoError::Aborted);
-        }
-        if self.interrupter.is_interrupted() {
-            return Err(IoError::Interrupted);
-        }
-        if offset != self.pos {
-            return Err(IoError::Other(format!(
-                "non-sequential read at {offset} (expected {})",
-                self.pos
-            )));
-        }
-        if self.current.is_empty() {
-            let deadline = Instant::now() + self.read_timeout;
-            let (lock, cv) = &*self.shared;
-            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                if let Some(chunk) = st.chunks.pop_front() {
-                    let n = chunk.len() as u64;
-                    self.stats.bytes_received.fetch_add(n, Relaxed);
-                    #[cfg(feature = "http3")]
-                    if self.session.quic() {
-                        self.stats.http3_bytes.fetch_add(n, Relaxed);
-                    }
-                    self.current = chunk;
-                    break;
-                }
-                if let Some(res) = st.done {
-                    self.finished = true;
-                    return match res {
-                        Ok(()) => Ok(0),
-                        Err(_) => Err(IoError::Other("multiplexed stream lost".into())),
-                    };
-                }
-                if self.cancel.is_cancelled() {
-                    return Err(IoError::Aborted);
-                }
-                if self.interrupter.is_interrupted() {
-                    return Err(IoError::Interrupted);
-                }
-                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                    return Err(IoError::Other("multiplexed read timed out".into()));
-                };
-                let wait = rem.min(Duration::from_millis(25));
-                st = cv
-                    .wait_timeout(st, wait)
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0;
-            }
-        }
-        let n = out.len().min(self.current.len());
-        out[..n].copy_from_slice(&self.current[..n]);
-        let _ = self.current.split_to(n);
-        self.pos += n as u64;
-        Ok(n)
-    }
-}
+mod pool;
+mod stream;
+pub(crate) use pool::MuxPool;
+use pool::{PartSession, stream_window};
+pub(crate) use stream::MuxReader;
+use stream::Stream;
 
 fn dial_session(
     client: &HttpClient,
     host: &str,
     port: u16,
     allow_h3: bool,
+    stream_window: u32,
     until: Instant,
     stats: &Arc<StatsInner>,
-) -> io::Result<Option<Session>> {
+) -> io::Result<Option<Arc<PartSession>>> {
     #[cfg(feature = "http3")]
     let h3_offer = if allow_h3 {
         client
@@ -201,13 +48,13 @@ fn dial_session(
     #[cfg(not(feature = "http3"))]
     let want_h3 = false;
 
-    if let Some(session) = client.mux.get(host, port, want_h3) {
+    if let Some(session) = client.mux.get(host, port, stream_window, want_h3) {
         return Ok(Some(session));
     }
 
     #[cfg(feature = "http3")]
     if let Some(offer) = h3_offer
-        && let Ok(session) = dial_h3(client, host, port, offer.port, until, stats)
+        && let Ok(session) = dial_h3(client, host, port, offer.port, stream_window, until, stats)
     {
         client.mux.put(host.to_owned(), port, session.clone());
         return Ok(Some(session));
@@ -235,7 +82,8 @@ fn dial_session(
     if tls.alpn_protocol() != Some(b"h2") {
         return Ok(None);
     }
-    let session = Session::H2(crate::h2::Session::start(tcp, tls, rtt)?);
+    let session = Session::H2(crate::h2::Session::start(tcp, tls, rtt, stream_window)?);
+    let session = Arc::new(PartSession::new(session, stream_window));
     client.mux.put(host.to_owned(), port, session.clone());
     Ok(Some(session))
 }
@@ -246,9 +94,10 @@ fn dial_h3(
     host: &str,
     port: u16,
     h3_port: u16,
+    stream_window: u32,
     until: Instant,
     stats: &Arc<StatsInner>,
-) -> io::Result<Session> {
+) -> io::Result<Arc<PartSession>> {
     let addresses: Vec<_> = (host, h3_port).to_socket_addrs()?.collect();
     let tls = crate::own::quic_config(&client.network)
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
@@ -258,15 +107,16 @@ fn dial_h3(
         .network
         .dialer
         .open(host, h3_port, &addresses, until, move |addr, left| {
-            crate::h3::connect(addr, &name, tls.clone(), Instant::now() + left, st.clone())
+            let until = Instant::now() + left;
+            crate::h3::connect(addr, &name, tls.clone(), until, st.clone(), stream_window)
         });
     match res {
         Ok((handshaken, took)) => {
             client
                 .alternatives
                 .connected(host, port, h3_port, took, Instant::now());
-            let s = crate::h3::Session::start(handshaken)?;
-            Ok(Session::H3(s))
+            let session = Session::H3(crate::h3::Session::start(handshaken)?);
+            Ok(Arc::new(PartSession::new(session, stream_window)))
         }
         Err(e) => {
             client
@@ -283,6 +133,7 @@ fn learn_alt_svc(
     host: &str,
     port: u16,
     headers: &HeaderMap,
+    stream_window: u32,
     stats: &Arc<StatsInner>,
 ) {
     let values = headers.get_all("alt-svc").iter().map(|v| v.as_bytes());
@@ -301,7 +152,9 @@ fn learn_alt_svc(
             .name("hz-h3-probe".into())
             .spawn(move || {
                 let until = Instant::now() + crate::alternatives::PATIENCE;
-                if let Ok(session) = dial_h3(&client, &host, port, h3_port, until, &stats) {
+                if let Ok(session) =
+                    dial_h3(&client, &host, port, h3_port, stream_window, until, &stats)
+                {
                     client.mux.put(host, port, session);
                 }
             });
@@ -349,6 +202,9 @@ pub(super) fn try_open(part: &HttpPart) -> Result<Option<HttpSource>, IoError> {
     let connect_timeout = Duration::from_millis(u64::from(part.cfg.connect_timeout_ms).max(1));
     let read_timeout = Duration::from_millis(u64::from(part.cfg.read_timeout_ms).max(1));
 
+    let stream_buffer = part.cfg.stream_buffer as usize;
+    let stream_window = stream_window(part.cancel.capacity(stream_buffer));
+
     for _ in 0..=MAX_REDIRECTS {
         if part.cancel.is_cancelled() {
             return Err(IoError::Aborted);
@@ -364,11 +220,17 @@ pub(super) fn try_open(part: &HttpPart) -> Result<Option<HttpSource>, IoError> {
         };
         let port = current_uri.port_u16().unwrap_or(443);
         let until = Instant::now() + connect_timeout;
-        let session =
-            match dial_session(&part.client, host, port, part.cfg.http3, until, &part.stats) {
-                Ok(Some(s)) => s,
-                Ok(None) | Err(_) => return Ok(None),
-            };
+        let Ok(Some(session)) = dial_session(
+            &part.client,
+            host,
+            port,
+            part.cfg.http3,
+            stream_window,
+            until,
+            &part.stats,
+        ) else {
+            return Ok(None);
+        };
         let mut req = Request::builder()
             .method("GET")
             .uri(current_uri.to_string());
@@ -385,57 +247,39 @@ pub(super) fn try_open(part: &HttpPart) -> Result<Option<HttpSource>, IoError> {
         let Ok(req) = req.body(()) else {
             return Ok(None);
         };
-        let shared = Arc::new((
-            Mutex::new(StreamState {
-                head: None,
-                chunks: VecDeque::new(),
-                done: None,
-            }),
-            Condvar::new(),
-        ));
-        let sink = Box::new(MuxSink {
-            shared: shared.clone(),
-        });
-        part.stats.requests.fetch_add(1, Relaxed);
-        let Ok(stream_id) = session.request(req, None, sink) else {
+        let sent = Stream::send(session, req, &part.cancel, stream_buffer, &part.stats);
+        let Some(stream) = sent else {
             return Ok(None);
         };
         let deadline = Instant::now() + read_timeout;
-        let (status, headers) = {
-            let (lock, cv) = &*shared;
-            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                if let Some(h) = st.head.take() {
-                    break h;
-                }
-                if st.done.is_some() {
-                    return Ok(None);
-                }
-                if part.cancel.is_cancelled() {
-                    session.cancel(stream_id);
-                    return Err(IoError::Aborted);
-                }
-                if interrupter.is_interrupted() {
-                    session.cancel(stream_id);
-                    return Err(IoError::Interrupted);
-                }
-                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                    session.cancel(stream_id);
-                    return Ok(None);
-                };
-                let wait = rem.min(Duration::from_millis(25));
-                st = cv
-                    .wait_timeout(st, wait)
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0;
+        let (status, headers) = loop {
+            match stream.head() {
+                Some(Ok(head)) => break head,
+                Some(Err(_)) => return Ok(None),
+                None => {}
+            }
+            if part.cancel.is_cancelled() {
+                return Err(IoError::Aborted);
+            }
+            if interrupter.is_interrupted() {
+                return Err(IoError::Interrupted);
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
             }
         };
         #[cfg(feature = "http3")]
-        if part.cfg.http3 && !session.quic() {
-            learn_alt_svc(&part.client, host, port, &headers, &part.stats);
+        if part.cfg.http3 && !stream.session.quic() {
+            learn_alt_svc(
+                &part.client,
+                host,
+                port,
+                &headers,
+                stream_window,
+                &part.stats,
+            );
         }
         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
-            session.cancel(stream_id);
             let Some(loc) = headers.get("location").and_then(|v| v.to_str().ok()) else {
                 return Ok(None);
             };
@@ -452,7 +296,6 @@ pub(super) fn try_open(part: &HttpPart) -> Result<Option<HttpSource>, IoError> {
             continue;
         }
         if status != StatusCode::OK {
-            session.cancel(stream_id);
             part.stats.set_error(HttpErrorKind::Status(status.as_u16()));
             return Ok(None);
         }
@@ -461,16 +304,13 @@ pub(super) fn try_open(part: &HttpPart) -> Result<Option<HttpSource>, IoError> {
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok());
         let reader = MuxReader {
-            session,
-            stream_id,
-            shared,
+            stream,
+            size,
             pos: 0,
             current: Bytes::new(),
-            finished: false,
-            stats: part.stats.clone(),
             cancel: part.cancel.clone(),
             interrupter: interrupter.clone(),
-            read_timeout,
+            patience: read_timeout,
         };
         return Ok(Some(HttpSource {
             final_url: current_uri.to_string(),

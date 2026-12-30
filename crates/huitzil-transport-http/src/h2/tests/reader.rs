@@ -13,6 +13,7 @@ mod long;
 mod opening;
 mod outage;
 mod pages;
+pub(crate) mod parts;
 mod single;
 const SIZE: u64 = (32 << 20) + 71;
 
@@ -45,6 +46,7 @@ enum Mode {
     Long,
     Short,
     Silent,
+    Parts,
 }
 struct Log {
     /// The answer that stopped part way, and everything asked for after it.
@@ -61,6 +63,9 @@ struct Log {
     ranges: long::History,
     opening: opening::History,
     single: single::History,
+    parts: parts::History,
+    /// Connections over HTTP/2 that ended while the server was still there.
+    closed_by_client: AtomicUsize,
     requests: AtomicUsize,
     classic: AtomicUsize,
     starts: Mutex<Vec<usize>>,
@@ -126,6 +131,8 @@ impl Server {
             ranges: Default::default(),
             opening: Default::default(),
             single: Default::default(),
+            parts: Default::default(),
+            closed_by_client: Default::default(),
             requests: Default::default(),
             classic: Default::default(),
             starts: Default::default(),
@@ -242,6 +249,9 @@ fn classic(peer: Peer, log: &Log, id: usize) -> std::io::Result<()> {
     if matches!(mode, Mode::Single(_)) {
         return single::classic(r, log);
     }
+    if mode == Mode::Parts {
+        return parts::classic(r, log);
+    }
     loop {
         let mut bounds = (0, SIZE);
         loop {
@@ -299,11 +309,15 @@ fn serve(id: usize, wire: wire::Wire, log: Arc<Log>, accepted: Instant) {
     let cx = &mut Context::from_waker(&w);
     let mut handshake = Box::pin(
         server::Builder::new()
-            .max_concurrent_streams(if log.mode.stops() || matches!(log.mode, Mode::Pages(_)) {
-                16
-            } else {
-                2
-            })
+            .max_concurrent_streams(
+                if log.mode.stops() || matches!(log.mode, Mode::Pages(_) | Mode::Parts) {
+                    16
+                } else {
+                    2
+                },
+            )
+            // More than any window here, which would hide them otherwise.
+            .max_send_buffer_size(64 << 20)
             .handshake::<_, Bytes>(wire),
     );
     let mut conn = loop {
@@ -321,6 +335,9 @@ fn serve(id: usize, wire: wire::Wire, log: Arc<Log>, accepted: Instant) {
     }
     if matches!(log.mode, Mode::Single(_)) {
         return single::serve(conn, log, cx);
+    }
+    if log.mode == Mode::Parts {
+        return parts::serve(id, conn, log, cx);
     }
     let mut held: Vec<(server::SendResponse<Bytes>, u64, u64)> = Vec::new();
     let mut pending = Vec::new();
