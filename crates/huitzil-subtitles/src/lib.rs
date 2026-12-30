@@ -368,9 +368,9 @@ impl Subtitles {
                 self.waiting.insert(at, w);
             }
         }
-        let expired = self.page.until.is_some_and(|t| t <= time_us);
-        let mut stale = expired || size != self.size && self.format.scales();
-        let mut read_any = false;
+        let expired_until = self.page.until.filter(|&t| t <= time_us);
+        let mut stale = expired_until.is_some() || size != self.size && self.format.scales();
+        let mut last_start = None;
         let mut result = Ok(());
         // IMG-D02
         while self.waiting.front().is_some_and(|w| w.start <= time_us)
@@ -378,6 +378,7 @@ impl Subtitles {
         {
             let b = w.bytes();
             self.bytes -= b;
+            last_start = Some(w.start);
             result = self.format.read(&w.data, &w.side_data, w.start, w.end);
             if b <= MAX_PLAYED_BYTES {
                 while self.played_bytes + b > MAX_PLAYED_BYTES
@@ -391,7 +392,6 @@ impl Subtitles {
                 self.played_bytes += b;
                 self.played.push_back(w);
             }
-            read_any = true;
             stale = true;
         }
         self.size = size;
@@ -401,9 +401,19 @@ impl Subtitles {
                 .inspect_err(|_| self.drop_page())?;
             self.changed |= page.images != self.page.images
                 || !page.images.is_empty() && page.canvas != self.page.canvas;
+            let empty = page.images.is_empty();
             self.page = page;
-            if read_any || expired {
-                self.page_since = time_us;
+            if let Some(start) = last_start {
+                // If the packet already produced an empty page at a later time_us (e.g. a late
+                // post-seek clock past its timeout), anchor at time_us so stepping back replays it.
+                let anchor = if empty && time_us > start {
+                    time_us
+                } else {
+                    expired_until.map_or(start, |u| u.max(start))
+                };
+                self.page_since = self.page_since.max(anchor);
+            } else if let Some(until) = expired_until {
+                self.page_since = self.page_since.max(until);
             }
         }
         Ok(Picture {

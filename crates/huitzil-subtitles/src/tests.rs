@@ -288,12 +288,16 @@ fn draw_replays_when_time_goes_back() {
     assert_eq!(pic.images.len(), 1);
     assert_eq!(pic.images[0].x, 1);
     assert!(pic.changed);
-    // Small backward clock jitter while the current page is valid must not replay or mark changed.
+    // Small backward clock jitter even before the first draw time (still >= packet start)
+    // must not replay or mark changed.
     let reads_before = seen.load(std::sync::atomic::Ordering::Relaxed);
-    assert!(!s.draw(2_500_000, (1280, 720)).unwrap().changed);
-    let jitter = s.draw(2_450_000, (1280, 720)).unwrap();
+    let jitter = s.draw(1_490_000, (1280, 720)).unwrap();
     assert!(!jitter.changed);
     assert_eq!(jitter.images[0].x, 1);
+    assert!(!s.draw(2_500_000, (1280, 720)).unwrap().changed);
+    let jitter2 = s.draw(2_450_000, (1280, 720)).unwrap();
+    assert!(!jitter2.changed);
+    assert_eq!(jitter2.images[0].x, 1);
     assert_eq!(
         seen.load(std::sync::atomic::Ordering::Relaxed),
         reads_before
