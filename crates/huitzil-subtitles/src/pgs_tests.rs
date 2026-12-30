@@ -419,3 +419,28 @@ fn large_packet_is_kept_for_a_step_back() {
     assert!(draw(&mut s, 1000).images.is_empty());
     assert_eq!(places(&draw(&mut s, 960)), [[7, 0, 1, 1]]);
 }
+
+/// SUB-D23, SUB-D24. A set without its end marker is dropped, and the others keep their own times.
+#[test]
+fn sup_drops_unfinished_sets() {
+    let end = segment(0x80, &[]);
+    let one = |i: u32, whole: bool| {
+        let mut s = vec![composition(START, 0, &[place(0, 0, i as u16, 0, &[])])];
+        s.extend(whole.then(|| end.clone()));
+        sup(i * 90_000, &s)
+    };
+    for (whole, times) in [
+        ([false, true, true], &[Err(()), Ok(2), Ok(3)][..]),
+        ([true, false, true], &[Ok(1), Err(()), Ok(3)]),
+        ([true, true, false], &[Ok(1), Ok(2), Err(())]),
+        ([false, false, false], &[Err(()); 3]),
+    ] {
+        let file: Vec<u8> = (1..=3)
+            .flat_map(|i| one(i, whole[i as usize - 1]))
+            .collect();
+        let got: Vec<_> = SupIter::new(&file)
+            .map(|r| r.map(|(t, _)| t / 90_000).map_err(|_| ()))
+            .collect();
+        assert_eq!(got, times);
+    }
+}

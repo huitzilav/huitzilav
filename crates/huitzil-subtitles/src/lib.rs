@@ -375,6 +375,10 @@ impl Iterator for SupIter<'_> {
                 self.resync(before);
                 return Some(Err(Error::Damaged));
             };
+            // SUB-D23
+            if kind == 0x16 && !set_data.is_empty() {
+                return Some(Err(Error::Damaged));
+            }
             before = self.bytes;
             let raw_pts =
                 u32::from_be_bytes([self.bytes[2], self.bytes[3], self.bytes[4], self.bytes[5]]);
@@ -391,10 +395,9 @@ impl Iterator for SupIter<'_> {
                 return Some(Ok((set_pts.unwrap_or(0), set_data)));
             }
         }
-        if !set_data.is_empty() {
-            return Some(Ok((set_pts.unwrap_or(0), set_data)));
-        }
-        None
+        // SUB-D24
+        self.bytes = &[];
+        (!set_data.is_empty()).then_some(Err(Error::Damaged))
     }
 }
 
