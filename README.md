@@ -19,13 +19,13 @@ extra request is a wait. It hands out compressed packets with exact times, and y
 - **Subtitles:** SRT, WebVTT, ASS and SSA, and PGS (`.sup`), as separate files or inside a film. It also draws them: the image formats PGS, DVD and DVB on its own, and
   SRT, WebVTT and the bare words of ASS together with a text renderer that your app brings, also CEA-608 closed captions from inside H.264, HEVC and MPEG-2 video.
 - **Sound:** turns PCM, FLAC, ALAC, MP1, MP2, MP3, Vorbis and Opus into samples. The lossless formats come out exactly as from FFmpeg, the others with differences far below what can be heard. You
-  can plug in a decoder of your own for the rest. A ready adapter connects another Rust library for AAC.
+  can plug in a decoder of your own for the rest. Ready adapters connect other Rust libraries for AAC and Dolby TrueHD. A converter turns the samples of any decoder into the speakers and the rate of your output.
 - **Network:** HTTP/1.1, with reading ahead, retries and logins that expire. The fast reader adapts to the line and the server and can also use HTTP/2 and, as a build option, HTTP/3. All three
   are off by default.
 - **Damaged files:** it leaves out what is broken, reports it and goes on.
 - **For Rust,** and for every language that can call C.
 
-**What it doesn't do:** decode video, convert, edit, play sound or display anything. It has no DRM and no switching between HLS qualities
+**What it doesn't do:** decode video, convert files, edit, play sound or display anything. It has no DRM and no switching between HLS qualities
 or audio renditions during playback. If you need any of these,
 FFmpeg or your platform's player is the better choice.
 

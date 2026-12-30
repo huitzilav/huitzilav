@@ -15,6 +15,7 @@ huitzil-transport-http = { path = "../huitzil-transport-http", optional = true, 
 http = { version = "1", optional = true }
 huitzil-hls = { path = "../huitzil-hls", optional = true }
 huitzil-audio = { path = "../huitzil-audio", optional = true }
+huitzil-audio-convert = { path = "../huitzil-audio-convert", optional = true }
 huitzil-subtitles = { path = "../huitzil-subtitles", optional = true }
 huitzil-core = { path = "../huitzil-core" }
 huitzil-container = { path = "../huitzil-container", default-features=false, features=["isobmff","mpegts","matroska","rawaudio","flac","ogg","wav","avi","srt","webvtt"] }
@@ -22,13 +23,14 @@ huitzil-container = { path = "../huitzil-container", default-features=false, fea
 [features]
 http = ["dep:huitzil-transport-http", "dep:http"]
 http3 = ["http", "huitzil-transport-http/http3"]
-default = ["http3","ass","sup","hls","audio","subtitles"]
+default = ["http3","ass","sup","hls","audio","convert","subtitles"]
 audio = ["dep:huitzil-audio"]
+convert = ["dep:huitzil-audio-convert"]
 subtitles = ["dep:huitzil-subtitles"]
 hls = ["dep:huitzil-hls"]
 sup = ["huitzil-container/sup"]
 ass = ["huitzil-container/ass"]
-fuzzing = ["audio","subtitles"]
+fuzzing = ["audio","convert","subtitles"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

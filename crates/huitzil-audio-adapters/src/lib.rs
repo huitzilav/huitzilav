@@ -23,7 +23,8 @@
 //! and xHE-AAC.
 //!
 //! Before you ship a product that decodes AAC, check whether you need a patent licence for it. `aac` includes HE-AAC, on
-//! which some US patents may run until late 2027. Those on what only `fdk-aac` plays can be newer.
+//! which some US patents may run until late 2027. Those on what only `fdk-aac` plays can be newer. TrueHD is a format of
+//! Dolby, so check that as well.
 #![forbid(unsafe_code)]
 #[cfg(feature = "aac")]
 mod aac;

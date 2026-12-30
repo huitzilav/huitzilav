@@ -20,6 +20,8 @@ use std::{
 };
 #[cfg(feature = "audio")]
 mod audio;
+#[cfg(feature = "convert")]
+mod convert;
 mod extra;
 pub mod ffi;
 #[cfg(feature = "hls")]
@@ -382,7 +384,7 @@ fn call(h: *mut Handle, f: impl FnOnce(&mut State) -> Call) -> i32 {
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_abi_version() -> u32 {
-    catch_unwind(|| (1 << 16) | 19).unwrap_or(0)
+    catch_unwind(|| (1 << 16) | 20).unwrap_or(0)
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
@@ -409,6 +411,7 @@ extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {
             || (name == b"http_hls" && cfg!(all(feature = "http", feature = "hls")))
             || (name == b"http3" && cfg!(feature = "http3"))
             || (name == b"audio" && cfg!(feature = "audio"))
+            || (name == b"convert" && cfg!(feature = "convert"))
         {
             return 1;
         }
@@ -869,6 +872,41 @@ extern "C" fn huitzil_audio_reset(_: Ptr) -> i32 {
 #[cfg(not(feature = "audio"))]
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_audio_destroy(_: Ptr) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "convert"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_converter_open(_: *const ConvertConfig, _: *mut Ptr) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "convert"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_converter_run(_: Ptr, _: *const RawSamples, _: *mut Converted) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "convert"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_converter_finish(_: Ptr, _: *mut Converted) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "convert"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_converter_set_matrix(
+    _: Ptr,
+    _: *const RawSamples,
+    _: *const f32,
+    _: u64,
+) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "convert"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_converter_reset(_: Ptr) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "convert"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_converter_destroy(_: Ptr) -> i32 {
     Status::Unsupported as i32
 }
 #[cfg(not(feature = "subtitles"))]

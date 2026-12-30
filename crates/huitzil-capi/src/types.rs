@@ -256,6 +256,41 @@ pub struct AudioCodec {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+pub struct ConvertConfig {
+    pub struct_size: u32,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub layout: u32,
+    pub bass: f32,
+    pub flags: u32,
+    pub reserved: [u64; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct RawSamples {
+    pub struct_size: u32,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub layout: u32,
+    pub form: u32,
+    pub data: *const c_void,
+    pub planes: *const *const c_void,
+    pub frames: u64,
+    pub reserved: [u64; 3],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Converted {
+    pub struct_size: u32,
+    pub channels: u32,
+    pub data: *const f32,
+    pub frames: u64,
+    pub early_ns: u64,
+    pub reserved: [u64; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub struct Image {
     pub struct_size: u32,
     pub kind: u32,

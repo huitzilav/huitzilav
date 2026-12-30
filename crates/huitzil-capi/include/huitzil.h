@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* ABI 1.19. Zero initialize descriptors and set struct_size = sizeof(object)
+/* ABI 1.20. Zero initialize descriptors and set struct_size = sizeof(object)
  * including on outputs. Future trailing bytes are ignored. All pointers must
  * be aligned, live, and non-overlapping. Serialize calls except for huitzil_interrupt and the network calls below. Callbacks
  * must not throw, reenter (except huitzil_interrupt and login as below), or retain borrowed buffers. Keep opaque contexts
@@ -346,6 +346,41 @@ typedef struct huitzil_audio_codec {
     uint64_t reserved[3];
 } huitzil_audio_codec;
 
+/* Conversion of decoded sound for the output of the app: form of the samples, speakers and rate. It works behind any
+ * decoder. Check the capability "convert". Layouts are WAVE speaker masks, 0 means the usual one for that many channels. */
+typedef struct huitzil_converter huitzil_converter;
+enum { HUITZIL_U8=1, HUITZIL_S16=2, HUITZIL_S32=3, HUITZIL_F32=4, HUITZIL_F64=5 }; /* form of samples, in the byte order of the machine */
+enum { HUITZIL_MAY_EXCEED=1 };
+typedef struct huitzil_convert_config {
+    uint32_t struct_size;
+    uint32_t sample_rate;
+    uint32_t channels;    /* 1 to 8 */
+    uint32_t layout;
+    float bass;           /* how much of the bass channel goes to left and right if the output has none. Normally 0 */
+    uint32_t flags;       /* HUITZIL_MAY_EXCEED: mix fewer speakers at full level, for an app with a limiter. Otherwise it is
+                           * turned down so far that nothing can go beyond full scale */
+    uint64_t reserved[4];
+} huitzil_convert_config;
+typedef struct huitzil_raw_samples {
+    uint32_t struct_size;
+    uint32_t sample_rate;
+    uint32_t channels;    /* 1 to 8 */
+    uint32_t layout;
+    uint32_t form;
+    const void *data;          /* frames x channels, interleaved in WAVE order. 24-bit samples belong in the upper bits of S32 */
+    const void *const *planes; /* or one pointer per channel, to frames samples each. If it isn't NULL, data doesn't count */
+    uint64_t frames;           /* samples per channel */
+    uint64_t reserved[3];
+} huitzil_raw_samples;
+typedef struct huitzil_converted {
+    uint32_t struct_size;
+    uint32_t channels;
+    const float *data;    /* frames x channels, interleaved in WAVE order, NULL without frames */
+    uint64_t frames;      /* a change of rate works in blocks, so there can be none, or more than went in */
+    uint64_t early_ns;    /* how much earlier than the first sample that went in with this call the first one here belongs */
+    uint64_t reserved[3];
+} huitzil_converted;
+
 /* Subtitle drawing. Check the capability "subtitles". */
 typedef struct huitzil_subtitles huitzil_subtitles;
 enum { HUITZIL_RGBA=1, HUITZIL_MASK=2 };          /* kind of an image */
@@ -518,7 +553,7 @@ void huitzil_http_hint(void *, const huitzil_hint *);
 /* Major in high 16 bits. Capabilities are NUL-terminated format names
  * (mkv, mp4, ts, flac, ogg, wav, avi, rawaudio, srt, webvtt, ass, sup, hls) or
  * "resident", "landing", "start_hint", "hls_start_hint", "hls_seek_tolerance",
- * "hls_set_seek_tolerance", "hls_live", "hls_separate_audio", "audio", "subtitles", "captions", "http", "http2", "http3", "http_hls" or "earlier_subtitles". */
+ * "hls_set_seek_tolerance", "hls_live", "hls_separate_audio", "audio", "convert", "subtitles", "captions", "http", "http2", "http3", "http_hls" or "earlier_subtitles". */
 uint32_t huitzil_abi_version(void);
 int32_t huitzil_has_capability(const char *name);
 /* kind 0 = header, 1 = packet. needed includes each NUL. Short buffers are unchanged. */
@@ -619,6 +654,20 @@ int32_t huitzil_audio_decode(huitzil_audio *, const huitzil_packet *, huitzil_sa
 /* Call it after every seek. */
 int32_t huitzil_audio_reset(huitzil_audio *);
 int32_t huitzil_audio_destroy(huitzil_audio *);
+/* A converter for one output. HUITZIL_E_UNSUPPORTED: not 1 to 8 channels, an unknown speaker, a rate of 0 or above
+ * 768000, or neither a centre nor both left and right among the speakers. */
+int32_t huitzil_converter_open(const huitzil_convert_config *, huitzil_converter **);
+/* The samples out live until the next call on this converter. After an error there are none, and the converter is as it
+ * was before. If the format changes between two calls, the rest of the old sound comes first. */
+int32_t huitzil_converter_run(huitzil_converter *, const huitzil_raw_samples *, huitzil_converted *);
+/* What is still inside at the end of the sound. Afterwards the converter is like new. */
+int32_t huitzil_converter_finish(huitzil_converter *, huitzil_converted *);
+/* Factors of the app's own for sound in one format, of which only sample_rate, channels and layout count: one row per
+ * speaker out, with one factor per channel in, count in all. They replace earlier ones, are used as they are and stay after a reset. */
+int32_t huitzil_converter_set_matrix(huitzil_converter *, const huitzil_raw_samples *from, const float *factors, uint64_t count);
+/* Call it after every seek or gap. */
+int32_t huitzil_converter_reset(huitzil_converter *);
+int32_t huitzil_converter_destroy(huitzil_converter *);
 #ifdef __cplusplus
 }
 #endif

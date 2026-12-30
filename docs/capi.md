@@ -1,6 +1,6 @@
 # C interface (`huitzil-capi`)
 
-The engine's C interface (ABI 1.19) includes a shared library, a static library and one hand-written header,
+The engine's C interface (ABI 1.20) includes a shared library, a static library and one hand-written header,
 [huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files on disk and [on the network](#files-from-the-network), [HLS](capi-hls.md), [sound decoders](#sound-decoders) and [subtitle drawing](#subtitle-drawing).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
 
@@ -53,7 +53,7 @@ Most calls return an `int32_t` status code, where 0 and above mean success.
 | `huitzil_state(h)` | `HUITZIL_OK`, or `HUITZIL_E_INTERNAL` on a poisoned handle, so a caller can tell a panic from bad data |
 | `huitzil_destroy(h)` | Accepts NULL and poisoned handles. Releases every allocator buffer still held |
 
-The calls for HLS are in [capi-hls.md](capi-hls.md). `huitzil_ass_font_names` is described [below](#ass-and-ssa), and so are the `huitzil_audio_` calls [for sound](#sound-decoders).
+The calls for HLS are in [capi-hls.md](capi-hls.md). `huitzil_ass_font_names` is described [below](#ass-and-ssa), and so are the `huitzil_audio_` calls [for sound](#sound-decoders) and the `huitzil_converter_` calls [for your output](#sound-for-your-output).
 
 ## Status codes
 
@@ -75,8 +75,8 @@ The calls for HLS are in [capi-hls.md](capi-hls.md). `huitzil_ass_font_names` is
 | `HUITZIL_E_NO_MEDIA` | An ended HLS list had only runs without a map and without a byte |
 | `HUITZIL_E_INTERNAL` | A caught panic. The handle is now poisoned, and every later call except interrupt and destroy returns this code |
 
-On errors outputs stay unchanged, with five exceptions. `huitzil_read_packet` clears the side data pointer and count, `huitzil_audio_decode` clears
-the samples, `huitzil_subtitles_draw` clears the image pointer and count, and `huitzil_ass_font_names` and `huitzil_client_save` still report the size they need.
+On errors outputs stay unchanged, with six exceptions. `huitzil_read_packet` clears the side data pointer and count, `huitzil_audio_decode`,
+`huitzil_converter_run` and `huitzil_converter_finish` clear the samples, `huitzil_subtitles_draw` clears the image pointer and count, and `huitzil_ass_font_names` and `huitzil_client_save` still report the size they need.
 
 ## I/O descriptor
 
@@ -371,6 +371,42 @@ on the demuxer handle, so it must not run at the same time as a read. With your 
 Some decoders are translations of code under other licences: ALAC (Apache-2.0) and Opus (BSD-3-Clause) ask you to pass on their notices with your app. They are in [LICENSES](../LICENSES), and
 [provenance.md](provenance.md) says which files they are about. MP1, MP2 and MP3 come from code in the public domain (CC0-1.0).
 
+## Sound for your output
+
+The default `convert` feature (since ABI 1.20) adds capability `convert`: decoded sound goes in, and 32-bit floats for the speakers and the sample rate of your output come out.
+It works behind any decoder, also one of your own, and has nothing to do with the handles above. Without the feature the calls return `HUITZIL_E_UNSUPPORTED`.
+
+| Call | What it does |
+|---|---|
+| `huitzil_converter_open(config, out)` | Makes a converter for one output: rate, 1 to 8 channels and their speaker mask |
+| `huitzil_converter_run(c, sound, out)` | Converts one packet of samples |
+| `huitzil_converter_finish(c, out)` | The rest at the end of the sound, a few milliseconds if the rate changes |
+| `huitzil_converter_set_matrix(c, from, factors, count)` | Factors of your own instead of those of the standards |
+| `huitzil_converter_reset(c)` | Forgets what is still inside. Call it after every seek or gap |
+| `huitzil_converter_destroy(c)` | Accepts NULL |
+
+```c
+huitzil_convert_config config = {.struct_size = sizeof config, .sample_rate = 48000, .channels = 2};
+huitzil_converter *converter;
+huitzil_converter_open(&config, &converter);
+/* for the samples s of each packet, which begin at the time t: */
+huitzil_raw_samples raw = {.struct_size = sizeof raw, .sample_rate = s.sample_rate, .channels = s.channels, .layout = s.layout,
+                           .form = HUITZIL_F32, .data = s.data, .frames = s.frames};
+huitzil_converted ready = {.struct_size = sizeof ready};
+if (huitzil_converter_run(converter, &raw, &ready) == HUITZIL_OK && ready.frames)
+    play(ready.data, ready.frames, t - ready.early_ns / 1e9);
+```
+
+- **What goes in:** unsigned 8-bit, signed 16 and 32-bit integers, 32 and 64-bit floats, interleaved in `data` or one block per channel in `planes`. Any rate up to 768 kHz.
+- **Time:** a change of rate works in blocks, so a call can give nothing, and the next one more than went in. `early_ns` says how much earlier than the first sample of the call the first one that comes out belongs.
+  Altogether there are exactly as many samples as the two rates say, and the cuts between packets make no difference.
+- **Fewer speakers:** the factors are those of ITU-R BS.775 and ETSI TS 103 190-1, for example 1 for left, 0.7071 for the centre and 0.7071 for the left surround from 5.1 to stereo. The bass channel is left
+  out unless you set `bass`. Then everything is turned down together so far that nothing can go beyond full scale, by 7.7 dB in this example. With `HUITZIL_MAY_EXCEED` it stays at full level, for an app that has a limiter or turns the volume down itself.
+- **More speakers:** channels go straight through and nothing is made up. The surround channels of 5.1 play on the side speakers of 7.1.
+- **Changes in the middle:** just pass on the new format. The rest of the old sound comes out first.
+
+The [rules](rules/audio-convert.md) have every factor and the numbers for the quality.
+
 ## Subtitle drawing
 
 ABI 1.14 (65550) adds the default feature and capability `subtitles`. Without it the calls below return `HUITZIL_E_UNSUPPORTED`.
@@ -451,5 +487,5 @@ HLS has its own capability and [counts differently](capi-hls.md#start-hint).
 
 ## Rust hosts
 
-Rust hosts that link the crate as a Rust library can use `huitzil::ffi` for the descriptors, constants and unsafe C calls. Enable `hls`, `audio` and `subtitles` for
+Rust hosts that link the crate as a Rust library can use `huitzil::ffi` for the descriptors, constants and unsafe C calls. Enable `hls`, `audio`, `convert` and `subtitles` for
 the corresponding declarations. The caller contracts in `huitzil.h` apply unchanged.

@@ -115,7 +115,7 @@ pub fn exercise_hls<F: hls::host::HlsFetch>(
     assert!(info.segment_count > 0);
 }
 
-fn decode(decoder: *mut audio::Audio, p: &Packet) {
+fn decode((decoder, converter): (*mut audio::Audio, *mut convert::Converter), p: &Packet) {
     let mut s = Samples {
         struct_size: size_of::<Samples>() as _,
         ..Default::default()
@@ -127,6 +127,27 @@ fn decode(decoder: *mut audio::Audio, p: &Packet) {
     // SAFETY: the samples live until the next call on this decoder.
     let samples = unsafe { std::slice::from_raw_parts(s.data, count) };
     assert!(samples.iter().all(|s| s.is_finite()));
+    let sound = RawSamples {
+        struct_size: size_of::<RawSamples>() as _,
+        sample_rate: s.sample_rate,
+        channels: s.channels,
+        layout: s.layout,
+        form: ffi::HUITZIL_F32,
+        data: s.data.cast(),
+        frames: s.frames,
+        ..Default::default()
+    };
+    let mut out = Converted {
+        struct_size: size_of::<Converted>() as _,
+        ..Default::default()
+    };
+    // Refused with too many channels, or a rate that only damage can bring.
+    let status = convert::huitzil_converter_run(converter, &sound, &mut out);
+    assert!(matches!(status, 0 | -4));
+    // SAFETY: the samples live until the next call on this converter.
+    let samples = (out.frames != 0)
+        .then(|| unsafe { std::slice::from_raw_parts(out.data, out.frames as usize * 2) });
+    assert!(samples.is_none_or(|s| s.iter().all(|s| s.is_finite())));
 }
 
 extern "C" fn render(
@@ -218,7 +239,17 @@ fn play(
         if sound {
             audio::huitzil_audio_open(&track, ptr::null(), &mut decoder);
         }
-        sounds.push(decoder);
+        let mut converter = ptr::null_mut();
+        if !decoder.is_null() {
+            let stereo = ConvertConfig {
+                struct_size: size_of::<ConvertConfig>() as _,
+                sample_rate: 48000,
+                channels: 2,
+                ..Default::default()
+            };
+            assert_eq!(convert::huitzil_converter_open(&stereo, &mut converter), 0);
+        }
+        sounds.push((decoder, converter));
         let mut sub = ptr::null_mut();
         if track.kind == ffi::HUITZIL_SUBTITLE {
             indices.push(i);
@@ -269,8 +300,9 @@ fn play(
             if huitzil_seek(h, t, 0, &mut landed) == 2 {
                 reopen(h, landed);
             }
-            for &decoder in sounds.iter().filter(|d| !d.is_null()) {
+            for &(decoder, converter) in sounds.iter().filter(|(d, _)| !d.is_null()) {
                 assert_eq!(audio::huitzil_audio_reset(decoder), 0);
+                assert_eq!(convert::huitzil_converter_reset(converter), 0);
             }
         } else if seek_first {
             continue;
@@ -302,8 +334,9 @@ fn play(
     for (sub, _) in subtitles {
         assert_eq!(subtitles::huitzil_subtitles_destroy(sub), 0);
     }
-    for decoder in sounds {
+    for (decoder, converter) in sounds {
         assert_eq!(audio::huitzil_audio_destroy(decoder), 0);
+        assert_eq!(convert::huitzil_converter_destroy(converter), 0);
     }
     let mut stats = Counters {
         struct_size: size_of::<Counters>() as _,

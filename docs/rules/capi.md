@@ -95,3 +95,9 @@ the times that were made up. They take the place of reserved fields, so the size
 
 The functions for subtitle files (`huitzil_subtitles_from_sup`, `huitzil_subtitles_from_vobsub`), the palette switch and CEA-708, two kinds of side data, signed 8-bit PCM and the fields of CAPI-D50.
 A host built for 1.18 runs unchanged. See abi_version and smoke.c.
+
+## CAPI-D52 — Conversion of sound
+
+ABI 1.20 advertises `convert` when built. A converter is a handle of its own for one output, with the rules of [audio-convert.md](audio-convert.md). Read the samples in place: only numbers are asked for, so any bits will do. Refuse a missing or unaligned
+pointer and a size that doesn't fit the address space with −1, and a form, number of channels, speaker or rate that can't be converted with −4. If `planes` is set, `data` doesn't count. Clear the output before converting. The samples stay in the handle until its next call.
+Without the feature return −4. See convert_smoke.c.

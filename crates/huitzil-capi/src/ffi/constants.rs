@@ -172,6 +172,12 @@ pub const HUITZIL_HLS_ROLLING: u32 = 2;
 pub const HUITZIL_HLS_ENDED: u32 = 1;
 
 pub const HUITZIL_BUILTIN_FIRST: u32 = 1;
+pub const HUITZIL_U8: u32 = 1;
+pub const HUITZIL_S16: u32 = 2;
+pub const HUITZIL_S32: u32 = 3;
+pub const HUITZIL_F32: u32 = 4;
+pub const HUITZIL_F64: u32 = 5;
+pub const HUITZIL_MAY_EXCEED: u32 = 1;
 
 pub const HUITZIL_RGBA: u32 = 1;
 pub const HUITZIL_MASK: u32 = 2;

@@ -3,6 +3,8 @@
 //! ownership and threading guarantees in include/huitzil.h.
 #[cfg(feature = "audio")]
 pub use crate::audio::Audio;
+#[cfg(feature = "convert")]
+pub use crate::convert::Converter;
 #[cfg(feature = "subtitles")]
 use crate::subtitles;
 #[cfg(feature = "subtitles")]
@@ -30,6 +32,8 @@ macro_rules! declarations {
 }
 #[cfg(feature = "audio")]
 use crate::audio;
+#[cfg(feature = "convert")]
+use crate::convert;
 #[cfg(feature = "hls")]
 use crate::hls;
 pub use crate::http::{Client, Http};
@@ -78,6 +82,18 @@ declarations! {
     audio::huitzil_audio_reset(h: *mut Audio) -> i32;
     #[cfg(feature="audio")]
     audio::huitzil_audio_destroy(h: *mut Audio) -> i32;
+    #[cfg(feature="convert")]
+    convert::huitzil_converter_open(c: *const ConvertConfig, out: *mut *mut Converter) -> i32;
+    #[cfg(feature="convert")]
+    convert::huitzil_converter_run(h: *mut Converter, sound: *const RawSamples, out: *mut Converted) -> i32;
+    #[cfg(feature="convert")]
+    convert::huitzil_converter_finish(h: *mut Converter, out: *mut Converted) -> i32;
+    #[cfg(feature="convert")]
+    convert::huitzil_converter_set_matrix(h: *mut Converter, from: *const RawSamples, factors: *const f32, count: u64) -> i32;
+    #[cfg(feature="convert")]
+    convert::huitzil_converter_reset(h: *mut Converter) -> i32;
+    #[cfg(feature="convert")]
+    convert::huitzil_converter_destroy(h: *mut Converter) -> i32;
     #[cfg(feature="subtitles")]
     subtitles::huitzil_text_style_default(out: *mut TextStyle) -> i32;
     #[cfg(feature="subtitles")]

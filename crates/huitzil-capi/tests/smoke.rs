@@ -47,6 +47,10 @@ fn compile(sources: &[&str], archive: &Path, exe: &Path) {
             "-DEXPECT_AUDIO={}",
             u8::from(cfg!(feature = "audio"))
         ))
+        .arg(format!(
+            "-DEXPECT_CONVERT={}",
+            u8::from(cfg!(feature = "convert"))
+        ))
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-Iinclude"])
         .args(sources)
         .arg(archive)
@@ -148,6 +152,15 @@ fn c_demux() {
         .unwrap();
     assert!(example.status.success());
     assert_eq!(example.stdout.split(|b| *b == b'\n').count(), 12);
+    fs::remove_file(exe).unwrap();
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "builds with cc and libhuitzil.a")]
+fn c_convert() {
+    let (exe, archive) = (program("convert"), archive());
+    compile(&["tests/convert_smoke.c"], &archive, &exe);
+    assert!(Command::new(&exe).status().unwrap().success());
     fs::remove_file(exe).unwrap();
 }
 
