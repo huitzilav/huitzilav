@@ -132,6 +132,7 @@ fn tables_of_the_standards() {
     };
     let left = [1., 0., 0., 0., 0., 0., 0., 0.];
     seven(0x63f, left, [0., 0., 0., 0., H, 0., H, 0.]);
+    assert_eq!(rows(0x63f, 0x60f, EXACT), rows(0x63f, 0x3f, EXACT));
     let surround = [0., 0., 0., 0., 1., 0., 0., 0.];
     seven(0xff, [1., 0., 0., 0., 0., 0., H, 0.], surround);
     seven(0x503f, [1., 0., 0., 0., 0., 0., H, 0.], surround);
@@ -172,50 +173,61 @@ fn never_beyond_full_scale() {
 
 #[test]
 fn every_speaker_has_its_place() {
-    // Where each speaker is heard if the target doesn't have it: in stereo, in 5.1 and in 7.1.
-    let places: [(u32, u32, u32, u32); 18] = [
-        (0x1, 0x1, 0x1, 0x1),
-        (0x2, 0x2, 0x2, 0x2),
-        (0x4, 0x3, 0x4, 0x4),
-        (0x8, 0x3, 0x8, 0x8),
-        (0x10, 0x1, 0x10, 0x200),
-        (0x20, 0x2, 0x20, 0x400),
-        (0x40, 0x1, 0x1, 0x1),
-        (0x80, 0x2, 0x2, 0x2),
-        (0x100, 0x3, 0x30, 0x30),
-        (0x200, 0x1, 0x10, 0x200),
-        (0x400, 0x2, 0x20, 0x400),
-        (0x800, 0x3, 0x3, 0x3),
-        (0x1000, 0x1, 0x1, 0x1),
-        (0x2000, 0x3, 0x4, 0x4),
-        (0x4000, 0x2, 0x2, 0x2),
-        (0x8000, 0x1, 0x10, 0x200),
-        (0x10000, 0x3, 0x30, 0x30),
-        (0x20000, 0x2, 0x20, 0x400),
+    // Where each speaker is heard and how loud: in stereo, in 5.1 and in 7.1.
+    type Place = (u32, f32);
+    let places: [(u32, Place, Place, Place); 18] = [
+        (0x1, (0x1, 1.0), (0x1, 1.0), (0x1, 1.0)),
+        (0x2, (0x2, 1.0), (0x2, 1.0), (0x2, 1.0)),
+        (0x4, (0x3, H), (0x4, 1.0), (0x4, 1.0)),
+        (0x8, (0x3, 0.25), (0x8, 1.0), (0x8, 1.0)),
+        (0x10, (0x1, H), (0x10, 1.0), (0x200, 1.0)),
+        (0x20, (0x2, H), (0x20, 1.0), (0x400, 1.0)),
+        (0x40, (0x1, H), (0x1, H), (0x1, H)),
+        (0x80, (0x2, H), (0x2, H), (0x2, H)),
+        (0x100, (0x3, 0.5), (0x30, H), (0x30, H)),
+        (0x200, (0x1, H), (0x10, 1.0), (0x200, 1.0)),
+        (0x400, (0x2, H), (0x20, 1.0), (0x400, 1.0)),
+        (0x800, (0x3, 0.5), (0x3, 0.5), (0x3, 0.5)),
+        (0x1000, (0x1, H), (0x1, H), (0x1, H)),
+        (0x2000, (0x3, 0.5), (0x4, H), (0x4, H)),
+        (0x4000, (0x2, H), (0x2, H), (0x2, H)),
+        (0x8000, (0x1, 0.5), (0x10, H), (0x200, H)),
+        (0x10000, (0x3, 0.5 * H), (0x30, 0.5), (0x30, 0.5)),
+        (0x20000, (0x2, 0.5), (0x20, H), (0x400, H)),
     ];
-    let settings = Settings { bass: 0.5, ..EXACT };
-    let heard = |from: u32, to: u32, speaker: u32| {
+    let settings = Settings {
+        bass: 0.25,
+        ..EXACT
+    };
+    let place = |from: u32, to: u32, speaker: u32| {
         let channel = (from & (speaker - 1)).count_ones() as usize;
         let on = rows(from, to, settings);
         let speakers = (0..18).map(|i| 1 << i).filter(|s| to & s != 0);
-        speakers
-            .zip(on)
-            .filter(|(_, row)| row[channel] != 0.0)
-            .fold(0, |mask, (speaker, _)| mask | speaker)
+        let heard = speakers.zip(on).filter(|(_, row)| row[channel] != 0.0);
+        heard.fold((0, 0.0), |(mask, gain), (speaker, row)| {
+            assert!(mask == 0 || gain == row[channel], "{from:x} {to:x}");
+            (mask | speaker, row[channel])
+        })
     };
     for (speaker, stereo, five, seven) in places {
         // With another one, because a single channel is always the centre.
         let from = speaker | if speaker == 0x1 { 0x2 } else { 0x1 };
-        assert_eq!(heard(from, 0x3, speaker), stereo, "{speaker:x}");
-        assert_eq!(heard(from, 0x3f, speaker), five, "{speaker:x}");
-        assert_eq!(heard(from, 0x63f, speaker), seven, "{speaker:x}");
-        assert_eq!(heard(from, 0x4, speaker), 0x4, "{speaker:x}");
+        assert_eq!(place(from, 0x3, speaker), stereo, "{speaker:x}");
+        assert_eq!(place(from, 0x3f, speaker), five, "{speaker:x}");
+        assert_eq!(place(from, 0x63f, speaker), seven, "{speaker:x}");
+        // The name of the only pair makes no difference.
+        let side = match five {
+            (pair @ 0x10..0x40, gain) => (pair << 5, gain),
+            other => other,
+        };
+        assert_eq!(place(from, 0x60f, speaker), side, "{speaker:x}");
+        assert_eq!(place(from, 0x4, speaker).0, 0x4, "{speaker:x}");
     }
     // Every channel of the usual layouts, in every other one that has the same speaker.
     for from in (2..=8).map(|n| AudioFormat::new(1, n).layout) {
         for to in (1..=8).map(|n| AudioFormat::new(1, n).layout) {
             for speaker in (0..11).map(|i| 1 << i).filter(|s| from & s != 0) {
-                let heard = heard(from, to, speaker);
+                let (heard, _) = place(from, to, speaker);
                 assert_ne!(heard, 0);
                 if to & speaker != 0 && speaker & 0x630 == 0 {
                     assert_eq!(heard, speaker);
@@ -224,7 +236,7 @@ fn every_speaker_has_its_place() {
         }
     }
     // Both pairs stay apart if the target has both.
-    assert_eq!(heard(0x63f, 0x63f, 0x10), 0x10);
+    assert_eq!(place(0x63f, 0x63f, 0x10), (0x10, 1.0));
     // Steps multiply.
     let rows = rows(0x8003, 0x3, EXACT);
     assert_eq!(rows, [[1., 0., 0.5], [0., 1., 0.]]);
@@ -289,7 +301,7 @@ fn forms_of_samples() {
         assert_eq!(out.len(), 2);
         assert!(out.iter().all(|x| x.is_finite()));
     }
-    let long: Vec<f32> = noise(1000);
+    let long: Vec<f32> = noise(4000);
     let mut bad = long.clone();
     bad[700] = f32::INFINITY;
     let mut c = Converter::new(stereo).unwrap();
@@ -301,7 +313,11 @@ fn forms_of_samples() {
     let [left, right] = [0, 1].map(|c| long.iter().skip(c).step_by(2).copied().collect::<Vec<_>>());
     let planes = [Block::F32(&left), Block::F32(&right)];
     let converted = c.convert(stereo, Input::Planar(&planes), &mut out).unwrap();
-    assert_eq!((converted.frames, &out), (500, &long));
+    assert_eq!((converted.frames, &out), (2000, &long));
+    c.convert(format(48000, 0x4), Input::Planar(&planes[..1]), &mut out)
+        .unwrap();
+    let both: Vec<f32> = left.iter().flat_map(|&x| [x * H, x * H]).collect();
+    assert!(out == both);
 }
 
 #[test]
@@ -317,6 +333,12 @@ fn damage_does_not_reach_the_library() {
             silenced[i * channels..][..channels].fill(0.0);
         }
         assert!(convert(from, to, &bad, &[1000]) == convert(from, to, &silenced, &[1000]));
+        let loud = convert(from, to, &vec![1e19; 3000 * channels], &[1000]);
+        assert!(
+            loud[2000..4000]
+                .iter()
+                .all(|x| (x / 1e19 - 1.0).abs() < 1e-3)
+        );
         let mut c = Converter::new(to).unwrap();
         c.set_matrix(from, &vec![f32::MAX; 2 * channels]).unwrap();
         let out = feed(&mut c, from, to, &bad, &[1000]);
@@ -524,9 +546,37 @@ fn a_table_of_the_app() {
     assert_eq!(out, [0.5, 0.25]);
     assert_eq!(c.set_matrix(from, &table[..5]), Err(Error::Mismatch));
     assert_eq!(c.set_matrix(from, &[f32::NAN; 6]), Err(Error::Mismatch));
-    // Replaced by one for another format, it is gone.
-    c.set_matrix(to, &[1.0, 0.0, 0.0, 1.0]).unwrap();
+    // One for another format counts from the first sound in that format on. Then the one before is gone.
+    let swap = [0.0, 1.0, 1.0, 0.0];
+    c.set_matrix(to, &swap).unwrap();
+    c.convert(from, input, &mut out).unwrap();
+    assert_eq!(out, [0.5, 0.25]);
+    let two = Input::Interleaved(Block::F32(&sound[..2]));
+    c.convert(to, two, &mut out).unwrap();
+    assert_eq!((c.matrix(), &out[..]), (&swap[..], &[0.5, 0.25][..]));
+    c.convert(from, input, &mut out).unwrap();
     assert_eq!(c.matrix()[0], (1.0 / (1.0 + f64::from(H))) as f32);
+}
+
+/// The rest of the old sound keeps its own factors when the app already has those of the next.
+#[test]
+fn a_table_for_the_next_sound() {
+    let (old, new, to) = (format(44100, 0x3), format(48000, 0x7), format(48000, 0x3));
+    let quiet = [0.25, 0.0, 0.0, 0.25];
+    let sound = noise(2 * 3000);
+    let mut c = Converter::new(to).unwrap();
+    c.set_matrix(old, &quiet).unwrap();
+    let right = feed(&mut c, old, to, &sound, &[1000]);
+    let (mut all, mut out) = (vec![], vec![]);
+    c.convert(old, Input::Interleaved(Block::F32(&sound)), &mut out)
+        .unwrap();
+    all.extend_from_slice(&out);
+    c.set_matrix(new, &[0.0; 6]).unwrap();
+    c.convert(new, Input::Interleaved(Block::F32(&[1.0; 3])), &mut out)
+        .unwrap();
+    all.extend_from_slice(&out);
+    assert_eq!(all.split_off(right.len()), [0.0, 0.0]);
+    assert!(all == right);
 }
 
 #[test]

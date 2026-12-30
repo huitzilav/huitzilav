@@ -347,7 +347,8 @@ typedef struct huitzil_audio_codec {
 } huitzil_audio_codec;
 
 /* Conversion of decoded sound for the output of the app: form of the samples, speakers and rate. It works behind any
- * decoder. Check the capability "convert". Layouts are WAVE speaker masks, 0 means the usual one for that many channels. */
+ * decoder. Check the capability "convert". Layouts are WAVE speaker masks. 0, or one with another number of speakers than
+ * channels, means the usual one for that many channels. */
 typedef struct huitzil_converter huitzil_converter;
 enum { HUITZIL_U8=1, HUITZIL_S16=2, HUITZIL_S32=3, HUITZIL_F32=4, HUITZIL_F64=5 }; /* form of samples, in the byte order of the machine */
 enum { HUITZIL_MAY_EXCEED=1 };
@@ -358,7 +359,8 @@ typedef struct huitzil_convert_config {
     uint32_t layout;
     float bass;           /* how much of the bass channel goes to left and right if the output has none. Normally 0 */
     uint32_t flags;       /* HUITZIL_MAY_EXCEED: mix fewer speakers at full level, for an app with a limiter. Otherwise it is
-                           * turned down so far that nothing can go beyond full scale */
+                           * turned down so far that mixing can't go beyond full scale. A change of rate still can, a little:
+                           * limit or clamp the samples before you turn them into integers */
     uint64_t reserved[4];
 } huitzil_convert_config;
 typedef struct huitzil_raw_samples {
@@ -377,7 +379,8 @@ typedef struct huitzil_converted {
     uint32_t channels;
     const float *data;    /* frames x channels, interleaved in WAVE order, NULL without frames */
     uint64_t frames;      /* a change of rate works in blocks, so there can be none, or more than went in */
-    uint64_t early_ns;    /* how much earlier than the first sample that went in with this call the first one here belongs */
+    uint64_t early_ns;    /* how much earlier than the first sample that went in with this call the first one here belongs.
+                           * After huitzil_converter_finish: than the end of the sound */
     uint64_t reserved[3];
 } huitzil_converted;
 
@@ -655,15 +658,18 @@ int32_t huitzil_audio_decode(huitzil_audio *, const huitzil_packet *, huitzil_sa
 int32_t huitzil_audio_reset(huitzil_audio *);
 int32_t huitzil_audio_destroy(huitzil_audio *);
 /* A converter for one output. HUITZIL_E_UNSUPPORTED: not 1 to 8 channels, an unknown speaker, a rate of 0 or above
- * 768000, or neither a centre nor both left and right among the speakers. */
+ * 768000, a bass that isn't a finite number, or neither a centre nor both left and right among the speakers. */
 int32_t huitzil_converter_open(const huitzil_convert_config *, huitzil_converter **);
 /* The samples out live until the next call on this converter. After an error there are none, and the converter is as it
- * was before. If the format changes between two calls, the rest of the old sound comes first. */
+ * was before. If the format changes between two calls, the rest of the old sound comes first.
+ * HUITZIL_E_UNSUPPORTED: a form, a speaker or a number of channels it doesn't know, or a rate of 0, above 768000, or 256 times
+ * that of the output or more, or the other way round. */
 int32_t huitzil_converter_run(huitzil_converter *, const huitzil_raw_samples *, huitzil_converted *);
 /* What is still inside at the end of the sound. Afterwards the converter is like new. */
 int32_t huitzil_converter_finish(huitzil_converter *, huitzil_converted *);
 /* Factors of the app's own for sound in one format, of which only sample_rate, channels and layout count: one row per
- * speaker out, with one factor per channel in, count in all. They replace earlier ones, are used as they are and stay after a reset. */
+ * speaker out, with one factor per channel in, count in all. They count from the next sound in that format on, replace earlier
+ * ones then, are used as they are and stay after a reset. */
 int32_t huitzil_converter_set_matrix(huitzil_converter *, const huitzil_raw_samples *from, const float *factors, uint64_t count);
 /* Call it after every seek or gap. */
 int32_t huitzil_converter_reset(huitzil_converter *);

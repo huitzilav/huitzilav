@@ -103,6 +103,20 @@ static void forms(void) {
     assert(huitzil_converter_destroy(c)==HUITZIL_OK);
 }
 
+/* The mask counts, on both sides: the third channel out of 4.0 with a back centre is the centre, the fourth the back. */
+static void speakers(void) {
+    huitzil_convert_config config = {.struct_size=sizeof config,.sample_rate=48000,.channels=4,.layout=0x107,.flags=HUITZIL_MAY_EXCEED};
+    huitzil_converter *c = NULL;
+    assert(huitzil_converter_open(&config,&c)==HUITZIL_OK);
+    static const float back[4] = {0,0,0,0.5f};
+    huitzil_raw_samples in = {.struct_size=sizeof in,.sample_rate=48000,.channels=4,.layout=0x107,.form=HUITZIL_F32,.data=back,.frames=1};
+    huitzil_converted out = {.struct_size=sizeof out};
+    assert(huitzil_converter_run(c,&in,&out)==HUITZIL_OK && out.data[2]==0 && out.data[3]==0.5f);
+    in.layout = 0; /* a pair at the back */
+    assert(huitzil_converter_run(c,&in,&out)==HUITZIL_OK && out.data[2]==0 && near(out.data[3],0.35355339));
+    assert(huitzil_converter_destroy(c)==HUITZIL_OK);
+}
+
 /* A second of a tone at 44.1 kHz in packets: as long at 48 kHz, and every packet knows its time. */
 static void rate(void) {
     huitzil_convert_config config = {.struct_size=sizeof config,.sample_rate=48000,.channels=1};
@@ -125,6 +139,11 @@ static void rate(void) {
     assert(given==48000);
     huitzil_converted out = {.struct_size=sizeof out};
     assert(huitzil_converter_finish(c,&out)==HUITZIL_OK && !out.frames && !out.data);
+    /* After a seek nothing of the old sound is left. */
+    static const float some[2000];
+    huitzil_raw_samples in = {.struct_size=sizeof in,.sample_rate=44100,.channels=1,.form=HUITZIL_F32,.data=some,.frames=2000};
+    assert(huitzil_converter_run(c,&in,&out)==HUITZIL_OK && huitzil_converter_reset(c)==HUITZIL_OK);
+    assert(huitzil_converter_finish(c,&out)==HUITZIL_OK && !out.frames);
     assert(huitzil_converter_destroy(c)==HUITZIL_OK);
 }
 
@@ -132,6 +151,7 @@ int main(void) {
     assert(huitzil_has_capability("convert"));
     refused();
     forms();
+    speakers();
     rate();
 }
 #endif

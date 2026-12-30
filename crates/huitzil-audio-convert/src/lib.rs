@@ -56,7 +56,10 @@ pub struct Settings {
     /// How much of the bass channel goes to the left and right speaker if the target has none.
     pub bass: f32,
     /// Leave the factors as the standards have them, even if loud sound then goes beyond full scale. For apps with a
-    /// limiter. Otherwise all factors are made smaller together, so that it can't.
+    /// limiter. Otherwise all factors are made smaller together, so that mixing can't do that.
+    ///
+    /// A change of rate still can with loud music, a little: the new samples lie between the old ones, where the sound
+    /// may go higher. So limit or clamp before you turn the samples into integers.
     pub may_exceed: bool,
 }
 
@@ -72,7 +75,7 @@ pub struct Converted {
 pub struct Converter {
     to: AudioFormat,
     settings: Settings,
-    /// The app's own table and the format it is for.
+    /// The app's own table and the format it is for. The one in use is in `stage`.
     own: Option<(AudioFormat, Vec<f32>)>,
     stage: Option<Stage>,
 }
@@ -137,7 +140,8 @@ impl Converter {
         }
         Ok(self.converted(early, out))
     }
-    /// Replaces `out` with what is still inside. Afterwards the converter is like new.
+    /// Replaces `out` with what is still inside. Afterwards the converter is like new. Nothing goes in here, so
+    /// [`early`](Converted::early) counts from the end of the sound.
     pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<Converted, Error> {
         out.clear();
         self.reserve(self.stage.as_ref().map_or(Some(0), |s| s.left(0)), out)?;
@@ -160,8 +164,8 @@ impl Converter {
         self.stage.as_ref().map_or(&[], |s| &s.table)
     }
     /// Uses the app's own table for sound in the format `from`, laid out as in [`matrix`](Self::matrix), for example with
-    /// the factors that a Dolby track brings along. It replaces an earlier one and stays after a reset. Nothing keeps
-    /// it from going beyond full scale.
+    /// the factors that a Dolby track brings along. It counts from the next sound in that format on, replaces an earlier
+    /// one then, and stays after a reset. Nothing keeps it from going beyond full scale.
     pub fn set_matrix(&mut self, from: AudioFormat, factors: &[f32]) -> Result<(), Error> {
         let from = checked(from)?;
         if factors.len() != usize::from(from.channels) * usize::from(self.to.channels)
@@ -170,11 +174,9 @@ impl Converter {
             return Err(Error::Mismatch);
         }
         self.own = Some((from, factors.to_vec()));
-        if let Some(current) = self.stage.as_ref().map(|s| s.from) {
-            let table = self.table(current);
-            if let Some(stage) = &mut self.stage {
-                stage.table = table;
-            }
+        // CNV-D13. Otherwise the rest of the present sound still needs its table.
+        if let Some(stage) = self.stage.as_mut().filter(|s| s.from == from) {
+            stage.table.copy_from_slice(factors);
         }
         Ok(())
     }

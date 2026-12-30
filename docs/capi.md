@@ -397,13 +397,14 @@ if (huitzil_converter_run(converter, &raw, &ready) == HUITZIL_OK && ready.frames
     play(ready.data, ready.frames, t - ready.early_ns / 1e9);
 ```
 
-- **What goes in:** unsigned 8-bit, signed 16 and 32-bit integers, 32 and 64-bit floats, interleaved in `data` or one block per channel in `planes`. Any rate up to 768 kHz.
-- **Time:** a change of rate works in blocks, so a call can give nothing, and the next one more than went in. `early_ns` says how much earlier than the first sample of the call the first one that comes out belongs.
+- **What goes in:** unsigned 8-bit, signed 16 and 32-bit integers, 32 and 64-bit floats, interleaved in `data` or one block per channel in `planes`. Any rate up to 768 kHz that is less than 256 times that of the output, and the other way round.
+- **Time:** a change of rate works in blocks, so a call can give nothing, and the next one more than went in. `early_ns` says how much earlier than the first sample of the call the first one that comes out belongs. From `huitzil_converter_finish` it counts from the end of the sound, because nothing goes in there.
   Altogether there are exactly as many samples as the two rates say, and the cuts between packets make no difference.
 - **Fewer speakers:** the factors are those of ITU-R BS.775 and ETSI TS 103 190-1, for example 1 for left, 0.7071 for the centre and 0.7071 for the left surround from 5.1 to stereo. The bass channel is left
-  out unless you set `bass`. Then everything is turned down together so far that nothing can go beyond full scale, by 7.7 dB in this example. With `HUITZIL_MAY_EXCEED` it stays at full level, for an app that has a limiter or turns the volume down itself.
+  out unless you set `bass`. Then everything is turned down together so far that mixing can't go beyond full scale, by 7.7 dB in this example. With `HUITZIL_MAY_EXCEED` it stays at full level, for an app that has a limiter or turns the volume down itself.
+- **Above full scale:** a change of rate can go a little beyond full scale with loud sound, because the new samples lie between the old ones. If your output takes integers, limit or clamp the samples first.
 - **More speakers:** channels go straight through and nothing is made up. The surround channels of 5.1 play on the side speakers of 7.1.
-- **Changes in the middle:** just pass on the new format. The rest of the old sound comes out first.
+- **Changes in the middle:** just pass on the new format. The rest of the old sound comes out first. Factors of your own for the new format can be set before that and don't change the rest.
 
 The [rules](rules/audio-convert.md) have every factor and the numbers for the quality.
 
