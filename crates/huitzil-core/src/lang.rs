@@ -215,7 +215,9 @@ pub fn select_subtitle_track(tracks: &[Track], preferred_languages: &[&str]) -> 
 
 fn is_lossless_audio(track: &Track) -> bool {
     match track.codec.codec {
-        CodecId::Flac | CodecId::Alac | CodecId::TrueHd | CodecId::Pcm { .. } => true,
+        CodecId::Flac | CodecId::Alac | CodecId::TrueHd | CodecId::Pcm { .. } | CodecId::PcmS8 => {
+            true
+        }
         CodecId::Dts => matches!(
             track.codec.audio.and_then(|a| a.profile),
             Some(AudioProfile::DtsHdMa | AudioProfile::DtsX)

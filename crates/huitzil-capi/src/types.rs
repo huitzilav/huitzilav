@@ -47,6 +47,7 @@ pub(super) fn codec(id: CodecId) -> u32 {
         CodecId::Ttf => 42,
         CodecId::Otf => 43,
         CodecId::Cea608 => 44,
+        CodecId::PcmS8 => 45,
     }
 }
 /// The other way round, as far as sound goes. `None` for a number that is no sound codec.
@@ -74,6 +75,7 @@ pub(super) fn audio_codec(track: &Track) -> Option<CodecId> {
             float: track.pcm_float != 0,
             big_endian: track.pcm_big_endian != 0,
         },
+        45 => CodecId::PcmS8,
         _ => return None,
     })
 }

@@ -8,6 +8,7 @@ struct Samples {
     bits: u8,
     float: bool,
     be: bool,
+    signed_u8: bool,
 }
 impl Codec for Pcm {
     fn name(&self) -> &str {
@@ -16,25 +17,28 @@ impl Codec for Pcm {
     fn supports(&self, t: &Track) -> bool {
         matches!(
             t.codec.codec,
-            CodecId::Pcm {
-                bits: 8 | 16 | 24 | 32,
-                float: false,
-                ..
-            } | CodecId::Pcm {
-                bits: 32 | 64,
-                float: true,
-                ..
-            }
+            CodecId::PcmS8
+                | CodecId::Pcm {
+                    bits: 8 | 16 | 24 | 32,
+                    float: false,
+                    ..
+                }
+                | CodecId::Pcm {
+                    bits: 32 | 64,
+                    float: true,
+                    ..
+                }
         )
     }
     fn decoder(&self, t: &Track) -> Result<Box<dyn Decoder>, Error> {
-        let CodecId::Pcm {
-            bits,
-            float,
-            big_endian: be,
-        } = t.codec.codec
-        else {
-            return Err(Error::Unsupported);
+        let (bits, float, be, signed_u8) = match t.codec.codec {
+            CodecId::PcmS8 => (8, false, false, true),
+            CodecId::Pcm {
+                bits,
+                float,
+                big_endian,
+            } => (bits, float, big_endian, false),
+            _ => return Err(Error::Unsupported),
         };
         let format = AudioFormat::initial(t);
         if format.channels == 0 || format.sample_rate == 0 || !self.supports(t) {
@@ -45,6 +49,7 @@ impl Codec for Pcm {
             bits,
             float,
             be,
+            signed_u8,
         }))
     }
 }
@@ -72,6 +77,7 @@ impl Decoder for Samples {
         }
         const SCALE_24: f32 = 1.0 / 2_147_483_648.0;
         match (self.float, self.bits, self.be) {
+            (false, 8, _) if self.signed_u8 => read!(1, x, (x[0] as i8) as f32 / 128.),
             (false, 8, _) => read!(1, x, (x[0] as f32 - 128.) / 128.),
             (false, 16, false) => read!(
                 2,

@@ -361,7 +361,14 @@ pub fn parse_mvhd_timescale(payload: &[u8]) -> Option<u32> {
 
 /// How large a packet of several PCM samples may get (`MP4-D53`).
 fn joined_bytes(config: &CodecConfig, limits: &Limits) -> u32 {
-    let (CodecId::Pcm { bits, .. }, Some(audio)) = (&config.codec, &config.audio) else {
+    let (bits, Some(audio)) = (
+        match config.codec {
+            CodecId::Pcm { bits, .. } => bits,
+            CodecId::PcmS8 => 8,
+            _ => return 0,
+        },
+        &config.audio,
+    ) else {
         return 0;
     };
     let frame = u64::from(audio.channels) * u64::from(bits / 8);
@@ -701,12 +708,12 @@ fn parse_sample_entry(box_version: u8, fourcc: FourCc, data: &[u8]) -> Option<Co
         b"c608" => CodecId::Cea608, // MP4-D51
         b"lpcm" => lpcm(data).unwrap_or(CodecId::Unknown(fourcc)),
         b"sowt" | b"twos" => match *data.get(18..20)? {
+            [0, 8] => CodecId::PcmS8,
             [0, bits @ (16 | 24 | 32)] => CodecId::Pcm {
                 bits,
                 float: false,
                 big_endian: &fourcc == b"twos",
             },
-            // Eight bits are signed here (MP4-D47), which CodecId::Pcm can't say.
             _ => CodecId::Unknown(fourcc),
         },
         b"in24" | b"in32" | b"fl32" | b"fl64" | b"raw " => CodecId::Pcm {
@@ -740,6 +747,7 @@ fn parse_sample_entry(box_version: u8, fourcc: FourCc, data: &[u8]) -> Option<Co
         | CodecId::Opus
         | CodecId::Alac
         | CodecId::Pcm { .. }
+        | CodecId::PcmS8
         | CodecId::Flac => parse_audio_sample_entry(codec, box_version, fourcc, data),
         _ => Some(CodecConfig {
             codec,
@@ -869,6 +877,7 @@ fn lpcm(data: &[u8]) -> Option<CodecId> {
         return None;
     }
     match (flags & (FLOAT | SIGNED), bits) {
+        (SIGNED, 8) => Some(CodecId::PcmS8),
         (0, 8) | (SIGNED, 16 | 24 | 32) | (FLOAT, 32 | 64) => Some(CodecId::Pcm {
             bits,
             float: flags & FLOAT != 0,

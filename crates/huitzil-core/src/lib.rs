@@ -322,6 +322,8 @@ pub enum CodecId {
     /// Closed captions in a track of their own. A packet is a QuickTime sample: boxes with byte pairs, `cdat` for the
     /// first field and `cdt2` for the second.
     Cea608,
+    /// Signed 8-bit linear PCM (e.g. QuickTime/MOV `sowt`/`twos`/`lpcm` 8-bit audio).
+    PcmS8,
 }
 
 /// NAL unit framing format for H.264/HEVC streams.

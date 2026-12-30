@@ -73,7 +73,8 @@ enum { HUITZIL_CODEC_UNKNOWN=0,
        HUITZIL_CODEC_TIFF=41,
        HUITZIL_CODEC_TTF=42,
        HUITZIL_CODEC_OTF=43,
-       HUITZIL_CODEC_CEA608=44 /* a QuickTime sample: cdat and cdt2 boxes with byte pairs */
+       HUITZIL_CODEC_CEA608=44, /* a QuickTime sample: cdat and cdt2 boxes with byte pairs */
+       HUITZIL_CODEC_PCM_S8=45
 };
 enum { HUITZIL_PROFILE_UNKNOWN=0,
        HUITZIL_PROFILE_DTSCORE=1,

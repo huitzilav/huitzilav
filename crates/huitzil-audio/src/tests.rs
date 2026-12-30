@@ -219,6 +219,12 @@ fn pcm_formats() {
         }
     }
     let mut out = vec![];
+    // Signed 8-bit PCM (`PcmS8`): -64 -> -0.5, 64 -> +0.5
+    {
+        let mut d = AudioDecoder::new(&track(CodecId::PcmS8)).unwrap();
+        d.decode(&packet(&[(-64i8) as u8, 64u8]), &mut out).unwrap();
+        assert_eq!(out, [-0.5, 0.5]);
+    }
     for bits in [32, 64] {
         let mut d = AudioDecoder::new(&track(CodecId::Pcm {
             bits,

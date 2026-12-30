@@ -209,9 +209,10 @@ fn quicktime_pcm_byte_order() {
     assert_eq!(sound_entry(b"sowt", 16, &[], &[]).codec, pcm(16, false));
     assert_eq!(sound_entry(b"twos", 16, &[], &[]).codec, pcm(16, true));
     assert_eq!(sound_entry(b"raw ", 8, &[], &[]).codec, pcm(8, true));
-    // Eight bits are signed here, unlike anywhere else.
+    // Eight bits are signed here (`PcmS8`), unlike `raw ` (unsigned).
     for kind in [b"sowt", b"twos"] {
-        for bits in [0, 8, 12] {
+        assert_eq!(sound_entry(kind, 8, &[], &[]).codec, CodecId::PcmS8);
+        for bits in [0, 12] {
             assert_eq!(
                 sound_entry(kind, bits, &[], &[]).codec,
                 CodecId::Unknown(*kind)
@@ -2194,8 +2195,8 @@ fn quicktime_lpcm() {
         let audio = cfg.audio.unwrap();
         assert_eq!((audio.sample_rate, audio.channels), (96000, 6));
     }
+    assert_eq!(entry(8, 12, 6).codec, CodecId::PcmS8);
     for (bits, flags, stride) in [
-        (8, 12, 6),
         (16, 8, 12),
         (24, 4, 18),
         (24, 12, 24),

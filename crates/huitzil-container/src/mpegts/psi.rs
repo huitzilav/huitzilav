@@ -488,6 +488,7 @@ pub(crate) fn codec_to_kind(codec: CodecId) -> TrackKind {
         | CodecId::Mlp
         | CodecId::Alac
         | CodecId::Pcm { .. }
+        | CodecId::PcmS8
         | CodecId::Mp1
         | CodecId::Mp2
         | CodecId::Mp3
