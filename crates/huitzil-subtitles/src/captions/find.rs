@@ -61,16 +61,17 @@ fn quicktime(mut data: &[u8]) -> impl Iterator<Item = (u8, [u8; 2])> {
     .flat_map(|(field, body)| body.as_chunks().0.iter().map(move |&pair| (field, pair)))
 }
 
-/// Looks at every third byte as long as they are neither 0 nor 1.
+/// Find the next Annex-B / MPEG-2 start code (`0x00 0x00 0x01`) using SIMD `memchr`.
 pub(super) fn start_code(data: &[u8]) -> Option<usize> {
     let mut i = 2;
-    loop {
-        match *data.get(i)? {
-            0 => i += 1,
-            1 if data[i - 2..i] == [0, 0] => return Some(i - 2),
-            _ => i += 3,
+    while i < data.len() {
+        let pos = i + memchr::memchr(1, &data[i..])?;
+        if data[pos - 2] == 0 && data[pos - 1] == 0 {
+            return Some(pos - 2);
         }
+        i = pos + 1;
     }
+    None
 }
 
 fn number(bytes: &mut impl Iterator<Item = u8>) -> Option<usize> {

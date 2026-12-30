@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 huitzil-core = { path = "../huitzil-core" }
+memchr = "2"
 
 [dev-dependencies]
 huitzil-container = { path = "../huitzil-container" }
