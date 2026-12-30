@@ -615,6 +615,9 @@ pub struct TsDemuxer<S, A> {
     flushed_eof: bool,
     /// Diagnostics accumulated during demuxing.
     diagnostics: Vec<Diagnostic>,
+    /// Reusable scratch buffers for video AU and audio frame splitting.
+    video_aus: Vec<video::VideoAu>,
+    audio_frames: Vec<audio::AudioFrame>,
 }
 
 impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
@@ -686,6 +689,8 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             pending_limit_error: None,
             flushed_eof: false,
             diagnostics: Vec::new(),
+            video_aus: Vec::new(),
+            audio_frames: Vec::new(),
         };
 
         demuxer.probe_open(temporarily_empty)?;
@@ -1494,15 +1499,17 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
 
         // H.264 / HEVC Annex B AU splitting (TS-D23..TS-D27).
         if let Some(splitter) = &mut st.au_splitter {
-            let aus = splitter.push(
+            self.video_aus.clear();
+            splitter.push_into(
                 &mut self.allocator,
                 parsed.payload,
                 pts,
                 dts,
                 raw.pos,
                 raw.corrupt,
+                &mut self.video_aus,
             );
-            for au in aus {
+            for au in self.video_aus.drain(..) {
                 if let Ok(data) = &au.data.buffer {
                     init_video(&mut st.track.codec, data);
                 }
@@ -1529,12 +1536,14 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         // Framed audio splitting (TS-D28, TS-D29).
         if let Some(framer) = &mut st.audio_framer {
             framer.inspect = !self.tracks_frozen;
-            let (frames, updates) = framer.push(
+            self.audio_frames.clear();
+            let updates = framer.push_into(
                 &mut self.allocator,
                 parsed.payload,
                 pts,
                 raw.pos,
                 raw.corrupt,
+                &mut self.audio_frames,
             );
             if let Some(rc) = updates.refined_codec {
                 st.track.codec.codec = rc;
@@ -1550,7 +1559,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             {
                 st.track.codec.extradata = ed;
             }
-            for fr in frames {
+            for fr in self.audio_frames.drain(..) {
                 if st.start_time.is_none()
                     && let Some(p) = fr.pts
                 {
@@ -2165,7 +2174,8 @@ fn init_video(codec: &mut CodecConfig, au: &[u8]) {
         && let Some(ed) = extract_annexb_extradata(codec.codec, au)
     {
         codec.extradata = ed;
-        codec.video = crate::video_stream::parameters(codec.codec, &video::iter_nals(au));
+        let nals: Vec<&[u8]> = video::iter_nals(au).collect();
+        codec.video = crate::video_stream::parameters(codec.codec, &nals);
     }
 }
 

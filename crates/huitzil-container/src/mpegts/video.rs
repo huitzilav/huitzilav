@@ -99,7 +99,8 @@ impl AnnexBSplitter {
     }
 
     /// Pushes a PES payload into the splitter and returns any completed access units.
-    pub(crate) fn push(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_into(
         &mut self,
         allocator: &mut impl huitzil_core::Allocator,
         payload: &[u8],
@@ -107,10 +108,10 @@ impl AnnexBSplitter {
         dts: Option<i64>,
         pos: u64,
         corrupt: bool,
-    ) -> Vec<VideoAu> {
-        let mut out = Vec::new();
+        out: &mut Vec<VideoAu>,
+    ) {
         if payload.is_empty() {
-            return out;
+            return;
         }
         let start = self.dropped + self.buf.len();
         let end = start.saturating_add(payload.len());
@@ -125,14 +126,27 @@ impl AnnexBSplitter {
         });
 
         self.buf.extend_from_slice(payload);
-        self.process(allocator, &mut out);
+        self.process(allocator, out);
 
         // Cap leading garbage before the first start code (TS-D23 / TS-B23).
         if !self.seen_first_sc && self.buf.len() > self.max_leading_garbage {
             let drop_n = self.buf.len() - self.max_leading_garbage;
             self.drain_prefix(drop_n);
         }
+    }
 
+    #[cfg(test)]
+    pub(crate) fn push(
+        &mut self,
+        allocator: &mut impl huitzil_core::Allocator,
+        payload: &[u8],
+        pts: Option<i64>,
+        dts: Option<i64>,
+        pos: u64,
+        corrupt: bool,
+    ) -> Vec<VideoAu> {
+        let mut out = Vec::new();
+        self.push_into(allocator, payload, pts, dts, pos, corrupt, &mut out);
         out
     }
 
@@ -357,27 +371,28 @@ pub(crate) fn find_start_code(data: &[u8], from: usize) -> Option<usize> {
 }
 
 /// Iterates over Annex B NAL unit payloads `(nal_slice)` in `data`.
-pub(super) fn iter_nals(data: &[u8]) -> Vec<&[u8]> {
-    let mut nals = Vec::new();
+pub(super) fn iter_nals(data: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut next = find_start_code(data, 0);
-    while let Some(sc) = next {
-        let nal_start = sc + 3;
-        next = find_start_code(data, nal_start);
-        let nal_end = match next {
-            Some(n) => {
-                if n > nal_start && data[n - 1] == 0x00 {
-                    n - 1
-                } else {
-                    n
+    std::iter::from_fn(move || {
+        while let Some(sc) = next {
+            let nal_start = sc + 3;
+            next = find_start_code(data, nal_start);
+            let nal_end = match next {
+                Some(n) => {
+                    if n > nal_start && data[n - 1] == 0x00 {
+                        n - 1
+                    } else {
+                        n
+                    }
                 }
+                None => data.len(),
+            };
+            if nal_start < nal_end {
+                return Some(&data[nal_start..nal_end]);
             }
-            None => data.len(),
-        };
-        if nal_start < nal_end {
-            nals.push(&data[nal_start..nal_end]);
         }
-    }
-    nals
+        None
+    })
 }
 
 /// H.264 keyframe check (TS-D26 / TS-B26): IDR slice (type 5), or slice (type 1 or 2)

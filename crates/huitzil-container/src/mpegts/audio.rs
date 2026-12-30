@@ -182,16 +182,16 @@ impl AudioFramer {
         self.buf.len() + self.held.as_ref().map_or(0, |h| h.data.len)
     }
 
-    /// Pushes a PES payload and returns any emitted frames plus codec/param updates.
-    pub(crate) fn push(
+    /// Pushes a PES payload into `out` and returns codec/param updates.
+    pub(crate) fn push_into(
         &mut self,
         allocator: &mut impl huitzil_core::Allocator,
         payload: &[u8],
         pts: Option<i64>,
         pos: u64,
         corrupt: bool,
-    ) -> (Vec<AudioFrame>, AudioUpdates) {
-        let mut out = Vec::new();
+        out: &mut Vec<AudioFrame>,
+    ) -> AudioUpdates {
         let mut updates = AudioUpdates::default();
 
         // Release previously held frame when a new PES arrives (TS-D28 / TS-B28).
@@ -200,7 +200,7 @@ impl AudioFramer {
         }
 
         if payload.is_empty() {
-            return (out, updates);
+            return updates;
         }
 
         let start = self.buf.len();
@@ -215,20 +215,30 @@ impl AudioFramer {
             consumed: false,
         });
 
-        let mut produced = Vec::new();
+        let before = out.len();
         while let ParseStep::Frame(frame) = self.try_parse_next(allocator, &mut updates) {
-            produced.push(frame);
+            out.push(frame);
         }
 
-        if uses_frame_hold(self.codec) && !produced.is_empty() {
+        if uses_frame_hold(self.codec) && out.len() > before {
             // Hold the last frame of this PES until the next PES or EOF (TS-D28).
-            let last = produced.pop();
-            out.extend(produced);
-            self.held = last;
-        } else {
-            out.extend(produced);
+            self.held = out.pop();
         }
 
+        updates
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push(
+        &mut self,
+        allocator: &mut impl huitzil_core::Allocator,
+        payload: &[u8],
+        pts: Option<i64>,
+        pos: u64,
+        corrupt: bool,
+    ) -> (Vec<AudioFrame>, AudioUpdates) {
+        let mut out = Vec::new();
+        let updates = self.push_into(allocator, payload, pts, pos, corrupt, &mut out);
         (out, updates)
     }
 
