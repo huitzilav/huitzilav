@@ -319,6 +319,15 @@ pub(crate) fn parse_mpeg_audio_frame_mode<const HEADER: bool>(data: &[u8]) -> Op
 pub(crate) fn parse_dts_frame(data: &[u8]) -> Option<FrameMatch> {
     parse_dts_frame_mode::<false>(data)
 }
+pub(crate) const DTS_EXTENSION_SYNC: [u8; 4] = [0x64, 0x58, 0x20, 0x25];
+/// Length of a DTS extension substream from its first ten bytes (ETSI TS 102 114 §7.4.1).
+pub(crate) fn dts_extension_len(data: &[u8]) -> Option<usize> {
+    let mut b = BitReader::new(data.get(..10)?.strip_prefix(&DTS_EXTENSION_SYNC)?);
+    b.skip(10)?; // user byte, index
+    let (header, length) = if b.flag()? { (12, 20) } else { (8, 16) };
+    b.skip(header)?;
+    Some(b.read_bits(length)? as usize + 1)
+}
 pub(crate) fn parse_dts_frame_mode<const HEADER: bool>(data: &[u8]) -> Option<FrameMatch> {
     if data.len() < 10 {
         if data.starts_with(&[0x7F, 0xFE, 0x80, 0x01][..data.len().min(4)]) {
@@ -370,22 +379,8 @@ pub(crate) fn parse_dts_frame_mode<const HEADER: bool>(data: &[u8]) -> Option<Fr
 
     // Check for immediately following DTS-HD extension substream (0x64582025).
     let mut total_len = fsize;
-    if !HEADER && data.len() >= fsize + 10 && data[fsize..fsize + 4] == [0x64, 0x58, 0x20, 0x25] {
-        // Parse extension substream size (ETSI TS 102 114 §7.4.1).
-        let mut ebr = BitReader::new(&data[fsize + 4..]);
-        let _user = ebr.read_bits(8)?;
-        let _idx = ebr.read_bits(2)?;
-        let blown_up = ebr.read_bits(1)?;
-        let _hdr_size = if blown_up == 1 {
-            ebr.read_bits(12)?
-        } else {
-            ebr.read_bits(8)?
-        };
-        let ext_len = if blown_up == 1 {
-            (ebr.read_bits(20)? as usize) + 1
-        } else {
-            (ebr.read_bits(16)? as usize) + 1
-        };
+    if !HEADER && data.len() >= fsize + 10 && data[fsize..].starts_with(&DTS_EXTENSION_SYNC) {
+        let ext_len = dts_extension_len(&data[fsize..])?;
         if data.len() < fsize + ext_len {
             return Some(FrameMatch::NeedMore);
         }

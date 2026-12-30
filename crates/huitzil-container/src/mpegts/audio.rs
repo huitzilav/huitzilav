@@ -101,6 +101,8 @@ pub(crate) fn is_framed_audio(codec: CodecId) -> bool {
     )
 }
 
+const DTS_CORE_SYNC: [u8; 4] = [0x7F, 0xFE, 0x80, 0x01];
+
 /// First byte of every frame. `None`: TrueHD minor units have no sync word.
 fn frame_start_byte(codec: CodecId) -> Option<u8> {
     match codec {
@@ -127,6 +129,8 @@ pub(crate) struct AudioFramer {
     channels: u16,
     /// Optional held frame for AC-3, E-AC-3, DTS (TS-D28).
     held: Option<AudioFrame>,
+    /// TS-D49. The beginning of an extension substream that belongs to the held DTS frame.
+    extension: Vec<u8>,
     /// TrueHD post-seek major-sync wait state (TS-D29).
     truehd_wait_major_sync: bool,
     truehd_dropped: usize,
@@ -151,6 +155,7 @@ impl AudioFramer {
             sample_rate: if codec == CodecId::Opus { 48_000 } else { 0 },
             channels: 0,
             held: None,
+            extension: Vec::new(),
             truehd_wait_major_sync: false,
             truehd_dropped: 0,
             truehd_saved_pts: None,
@@ -172,6 +177,7 @@ impl AudioFramer {
         self.ts_base = None;
         self.ts_samples = 0;
         self.held = None;
+        self.extension.clear();
         self.truehd_wait_major_sync = after_seek && self.codec == CodecId::TrueHd;
         self.truehd_dropped = 0;
         self.truehd_saved_pts = None;
@@ -179,7 +185,7 @@ impl AudioFramer {
     }
 
     pub(crate) fn buffered_bytes(&self) -> usize {
-        self.buf.len() + self.held.as_ref().map_or(0, |h| h.data.len)
+        self.buf.len() + self.extension.len() + self.held.as_ref().map_or(0, |h| h.data.len)
     }
 
     /// Pushes a PES payload into `out` and returns codec/param updates.
@@ -194,8 +200,15 @@ impl AudioFramer {
     ) -> AudioUpdates {
         let mut updates = AudioUpdates::default();
 
+        let Some(payload) = self.join_extension(allocator, payload, corrupt, &mut updates) else {
+            return updates;
+        };
+
         // Release previously held frame when a new PES arrives (TS-D28 / TS-B28).
         if let Some(h) = self.held.take() {
+            if self.codec == CodecId::Dts {
+                self.update_profile(&h, &mut updates);
+            }
             out.push(h);
         }
 
@@ -249,6 +262,69 @@ impl AudioFramer {
             out.push(h);
         }
         out
+    }
+
+    /// TS-D49. Blu-ray sends the extension substream of a DTS frame, its HD part, in a PES of its own behind that
+    /// of the core. It belongs into the held frame. Gives back what is left for the parser, nothing if all belongs
+    /// to the held frame.
+    fn join_extension<'a>(
+        &mut self,
+        allocator: &mut impl huitzil_core::Allocator,
+        payload: &'a [u8],
+        corrupt: bool,
+        updates: &mut AudioUpdates,
+    ) -> Option<&'a [u8]> {
+        if self.codec != CodecId::Dts || self.held.is_none() {
+            return Some(payload);
+        }
+        if self.extension.is_empty() {
+            if self.buf.len() != 0 || !payload.starts_with(&DTS_EXTENSION_SYNC) {
+                return Some(payload);
+            }
+        } else if payload.starts_with(&DTS_CORE_SYNC) {
+            // The rest of the extension was lost. The core plays without it.
+            self.extension.clear();
+            return Some(payload);
+        }
+        self.extension.extend_from_slice(payload);
+        if self.extension.len() < 10 {
+            return None;
+        }
+        let Some(len) = dts_extension_len(&self.extension) else {
+            self.extension.clear();
+            return Some(payload);
+        };
+        let rest = self.extension.len().checked_sub(len)?;
+        let held = self.held.as_mut()?;
+        if let Ok(core) = &held.data.buffer {
+            let frame = [core.as_slice(), &self.extension[..len]].concat();
+            held.data = super::Payload::copy(allocator, &frame);
+            held.corrupt |= corrupt;
+        }
+        self.extension.clear();
+        if let Some(held) = self.held.take() {
+            self.update_profile(&held, updates);
+            self.held = Some(held);
+        }
+        (rest > 0).then(|| &payload[payload.len() - rest..])
+    }
+
+    /// TS-D44. The profile of a whole DTS frame, extension included.
+    fn update_profile(&self, frame: &AudioFrame, updates: &mut AudioUpdates) {
+        if !self.inspect || self.sample_rate == 0 || self.channels == 0 {
+            return;
+        }
+        if let Ok(data) = &frame.data.buffer {
+            updates.params = Some(AudioParams {
+                profile: merge_profile(
+                    updates.params,
+                    crate::audio_profile(self.codec, data.as_slice()),
+                ),
+                sample_rate: self.sample_rate,
+                channels: self.channels,
+                bits_per_sample: None,
+            });
+        }
     }
 
     fn try_parse_next(
@@ -318,12 +394,14 @@ impl AudioFramer {
                     if info.channels > 0 {
                         self.channels = info.channels;
                     }
+                    // TS-D49. An extension may still follow in the next PES.
+                    let open_end = self.codec == CodecId::Dts && frame_len == self.buf.len();
                     if self.sample_rate > 0 && self.channels > 0 {
                         updates.params = Some(AudioParams {
                             // TS-D44, TS-D45: inspect only the buffered access unit.
                             profile: merge_profile(
                                 updates.params,
-                                self.inspect
+                                (self.inspect && !open_end)
                                     .then(|| {
                                         crate::audio_profile(
                                             self.codec,
