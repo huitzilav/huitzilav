@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 #[cfg(any(feature = "matroska", feature = "isobmff"))]
-use huitzil_core::{ByteSource, IoError, Track, TrackKind};
+use huitzil_core::{ByteSource, IoError};
+#[cfg(any(
+    feature = "matroska",
+    feature = "isobmff",
+    feature = "mpegts",
+    feature = "avi"
+))]
+use huitzil_core::{Track, TrackKind};
 
 /// First presentation times in track order and the earliest audio or video time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,7 +18,12 @@ pub struct FirstTimes {
     pub zero_us: Option<i64>,
 }
 
-#[cfg(any(feature = "matroska", feature = "isobmff"))]
+#[cfg(any(
+    feature = "matroska",
+    feature = "isobmff",
+    feature = "mpegts",
+    feature = "avi"
+))]
 impl FirstTimes {
     pub(crate) fn new(tracks: &[Track], starts: Vec<Option<i64>>) -> Self {
         let zero_us = tracks
@@ -30,7 +42,12 @@ impl FirstTimes {
     }
 }
 
-#[cfg(any(feature = "matroska", feature = "isobmff"))]
+#[cfg(any(
+    feature = "matroska",
+    feature = "isobmff",
+    feature = "mpegts",
+    feature = "avi"
+))]
 fn played(t: &Track) -> bool {
     matches!(t.kind, TrackKind::Audio | TrackKind::Video)
 }

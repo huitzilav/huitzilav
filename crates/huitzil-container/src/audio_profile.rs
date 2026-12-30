@@ -59,6 +59,7 @@ pub(crate) fn dec3_profile(data: &[u8]) -> Option<AudioProfile> {
 }
 
 /// Channels of the main programme from dac3 or dec3 (MP4-D48).
+#[cfg_attr(not(any(feature = "matroska", feature = "isobmff")), allow(dead_code))]
 pub(crate) fn dolby_channels(data: &[u8], eac3: bool) -> Option<u16> {
     let bsid = data.get(if eac3 { 2 } else { 0 })? >> 1 & 31;
     let (mode, extra) = if eac3 {

@@ -42,7 +42,12 @@ pub mod mpegts;
 #[cfg(feature = "matroska")]
 pub mod matroska;
 
-#[cfg(any(feature = "matroska", feature = "isobmff", feature = "mpegts"))]
+#[cfg(any(
+    feature = "matroska",
+    feature = "isobmff",
+    feature = "mpegts",
+    feature = "avi"
+))]
 fn sat_i64(value: i128) -> i64 {
     value.clamp(i64::MIN.into(), i64::MAX.into()) as i64
 }

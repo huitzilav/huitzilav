@@ -156,6 +156,10 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
             Self::Mkv(d) => Ok(d.first_times()?),
             #[cfg(feature = "isobmff")]
             Self::Mp4(d) => Ok(d.first_times()?),
+            #[cfg(feature = "mpegts")]
+            Self::Ts(d) => Ok(d.first_times()),
+            #[cfg(feature = "avi")]
+            Self::Avi(d) => Ok(d.first_times()),
             _ => Err(Error::Unsupported("first times".into())),
         }
     }
@@ -196,6 +200,7 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
     /// Tells the source of an MKV or MP4 that playback goes on from here and soon needs `len`
     /// bytes. They can load while nobody reads.
     pub fn announce_playback(&mut self, len: u64) {
+        let _ = len;
         #[allow(unreachable_patterns)]
         match self {
             #[cfg(feature = "matroska")]
@@ -205,8 +210,7 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
             _ => {}
         }
     }
-    /// For MKV and MP4 only. Return None at EOF or if the next payload
-    /// exceeds the remaining budget. An oversized packet stays available.
+    /// Return None at EOF or (for MKV and MP4) if the next payload exceeds the remaining budget.
     pub fn read_bounded(&mut self, _budget: usize) -> Result<Option<Packet>, Error> {
         #[allow(unreachable_patterns)]
         match self {
@@ -214,6 +218,10 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
             Self::Mkv(d) => Ok(d.read_bounded(_budget)?),
             #[cfg(feature = "isobmff")]
             Self::Mp4(d) => Ok(d.read_bounded(_budget)?),
+            #[cfg(feature = "mpegts")]
+            Self::Ts(d) => Ok(d.read_packet()?),
+            #[cfg(feature = "avi")]
+            Self::Avi(d) => Ok(d.read_packet()?),
             _ => Err(Error::Unsupported("bounded reads".into())),
         }
     }

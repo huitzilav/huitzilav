@@ -747,6 +747,23 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         &self.tracks
     }
 
+    /// Returns the first presentation time of each track (in 90 kHz ticks) and the earliest
+    /// audio/video origin in microseconds.
+    #[must_use]
+    pub fn first_times(&self) -> crate::FirstTimes {
+        let starts = self
+            .tracks
+            .iter()
+            .map(|t| {
+                self.track_states
+                    .get(&t.id)
+                    .and_then(|st| st.start_time)
+                    .map(|s| s.saturating_add(self.timeline_offset_90k))
+            })
+            .collect();
+        crate::FirstTimes::new(&self.tracks, starts)
+    }
+
     /// Drains and returns all diagnostics accumulated since the last call.
     pub fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
         std::mem::take(&mut self.diagnostics)

@@ -182,6 +182,13 @@ impl<S: ByteSource, A: Allocator> AviDemuxer<S, A> {
     pub fn tracks(&self) -> &[Track] {
         &self.tracks
     }
+    /// Returns the first packet time of each stream (in track ticks) and the earliest
+    /// audio/video origin in microseconds.
+    #[must_use]
+    pub fn first_times(&self) -> crate::FirstTimes {
+        let starts = self.clocks.iter().map(|c| Some(c.start)).collect();
+        crate::FirstTimes::new(&self.tracks, starts)
+    }
     pub fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
         std::mem::take(&mut self.r.diagnostics)
     }
