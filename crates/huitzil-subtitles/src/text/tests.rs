@@ -837,3 +837,18 @@ fn any_way_leads_to_the_same_lines() {
         }
     }
 }
+
+#[test]
+fn css_colours_need_ascii() {
+    for colour in ["#€€", "#aé", "#€€aa", "#+1+2+3"] {
+        let (r, rec) = fake_renderer();
+        let mut t = track(CodecId::WebVtt);
+        t.codec.extradata =
+            format!("WEBVTT\n\nSTYLE\n::cue(.a) {{ color: {colour}; }}\n").into_bytes();
+        let mut subs = Subtitles::text(&t, r, TextStyle::default()).unwrap();
+        subs.push(&pkt(0, 2000, b"<c.a>Word</c>")).unwrap();
+        subs.draw(0, (1920, 1080)).unwrap();
+        let lines = dialogue_lines(&rec.lock().unwrap().scripts[0]);
+        assert!(lines[0].ends_with(",,Word"), "{colour}: {}", lines[0]);
+    }
+}

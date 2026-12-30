@@ -136,26 +136,16 @@ fn parse_css_rules(css: &str, out: &mut HashMap<String, ClassStyle>) {
 fn parse_css_color(val: &str) -> Option<[u8; 4]> {
     let v = val.trim();
     if let Some(hex) = v.strip_prefix('#') {
-        if hex.len() == 3 {
-            let b = hex.as_bytes();
-            let d = |c: u8| -> Option<u8> {
-                let n = (c as char).to_digit(16)? as u8;
-                Some(n * 17)
-            };
-            return Some([d(b[0])?, d(b[1])?, d(b[2])?, 255]);
-        }
-        if hex.len() == 6 || hex.len() == 8 {
-            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-            let a = if hex.len() == 8 {
-                u8::from_str_radix(&hex[6..8], 16).ok()?
-            } else {
-                255
-            };
-            return Some([r, g, b, a]);
-        }
-        return None;
+        let digits: Vec<u8> = hex
+            .chars()
+            .map(|c| Some(c.to_digit(16)? as u8))
+            .collect::<Option<_>>()?;
+        return match digits[..] {
+            [r, g, b] => Some([r * 17, g * 17, b * 17, 255]),
+            [r, s, g, h, b, c] => Some([r << 4 | s, g << 4 | h, b << 4 | c, 255]),
+            [r, s, g, h, b, c, a, d] => Some([r << 4 | s, g << 4 | h, b << 4 | c, a << 4 | d]),
+            _ => None,
+        };
     }
     if let Some(inner) = v
         .strip_prefix("rgb(")
