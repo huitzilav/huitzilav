@@ -99,4 +99,4 @@ Matching a family name to a font file means reading the font's `name` table. The
 
 ## Not supported
 
-VobSub files (`.idx` and `.sub`), TTML, MicroDVD and other old text formats, conversion of SRT or WebVTT to ASS, and matching of font names to font files.
+TTML, MicroDVD and other old text formats, conversion of SRT or WebVTT to ASS, and matching of font names to font files.

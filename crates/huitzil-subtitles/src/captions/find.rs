@@ -82,7 +82,7 @@ fn quicktime(mut data: &[u8]) -> impl Iterator<Item = (u8, [u8; 2])> {
 }
 
 /// Find the next Annex-B / MPEG-2 start code (`0x00 0x00 0x01`) using SIMD `memchr`.
-pub(super) fn start_code(data: &[u8]) -> Option<usize> {
+pub(crate) fn start_code(data: &[u8]) -> Option<usize> {
     let mut i = 2;
     while i < data.len() {
         let pos = i + memchr::memchr(1, &data[i..])?;

@@ -10,7 +10,7 @@ use std::any::Any;
 mod cea608;
 mod cea708;
 mod chars;
-mod find;
+pub(crate) mod find;
 mod layout;
 #[cfg(test)]
 mod tests;

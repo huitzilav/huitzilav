@@ -38,11 +38,12 @@ formats come from is in [provenance.md](../provenance.md#image-subtitles). Tests
 | DVD-D02 | [4], [5] | Control sequences take effect after their delay in units of 1024/90000 seconds, so colours and transparency can change while a subtitle is shown. | changes_over_time |
 | DVD-D03 | [4], [5] | Lines alternate between two fields. A run of length zero fills the line, and each line starts at a whole byte. Past the end of the data everything counts as zero. | shows_and_stops, runs |
 | DVD-D04 | Own choice | Without a palette the letters are white, their edge is black and what is in between is grey. Without a size the picture is 720x480, or 720x576 as soon as a line below 480 was used. | without_settings |
-| DVD-D05 | Own choice | Other colours for parts of the picture (command 7) aren't applied. | skips |
+| DVD-D05 | [4], [5] | Command 7 gives parts of lines other colours and transparency, as karaoke does. | chg_colcon_karaoke_wipe |
 | DVD-D06 | Own choice | An area can have at most 1920x1088 pixels. | damage |
 | DVD-D07 | Own choice | A subtitle ends with its stop command or with the packet's duration, whichever is first. With neither it stays until the next one. | ends_with_the_packet |
 | DVD-D08 | Black box | A packet that is shorter than it says continues in the next one, within a second. Files copied from a disc by `ffmpeg` have such packets, sometimes with a slightly later time. | joins_split_packets |
 | DVD-D09 | [4] | A forced start marks the image as forced. | changes_over_time |
+| DVD-D10 | [3], own choice | Of a VobSub pair, each `timestamp` line names the place in the `.sub` file where the search for its packet starts. It goes on up to the next place of the same language, but at most over 32 streams of 33 packs with 2048 bytes. All cues together may read four times the size of the file plus 64 KiB, and what is left then is left out. | work_is_limited |
 
 The numbers are those of the sources in [provenance.md](../provenance.md#image-subtitles).
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standalone VobSub (`.idx` + `.sub`) sidecar pair parser and loader.
-use crate::{Error, Subtitles, timeline::*};
+use crate::{Error, Subtitles, captions::find::start_code, timeline::*};
 use huitzil_core::{CodecConfig, CodecId, Rational, Track, TrackKind};
 
 /// Maximum combined `.idx` + `.sub` size accepted by [`Subtitles::from_vobsub`] (128 MiB).
@@ -11,6 +11,8 @@ const MAX_IDX_BYTES: usize = 16 << 20;
 const MAX_TRACKS: usize = 64;
 /// Maximum number of cues per track.
 const MAX_CUES: usize = MAX_WAITING_PACKETS;
+/// DVD-D10. How far a cue is looked for: 32 streams side by side, each with the 33 packs of the longest packet.
+const MAX_CUE_SPAN: usize = 32 * 33 * 2048;
 
 /// Metadata for one subtitle language track listed in a VobSub `.idx` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,30 +244,30 @@ fn parse_pes(data: &[u8], pos: usize) -> Option<PesPacket<'_>> {
 }
 
 /// Extracts one assembled DVD SPU packet from a `.sub` MPEG-PS slice starting at `start_pos`
-/// and bounded by `end_pos`.
+/// and bounded by `end_pos`. Also says how many bytes were read for it.
 fn extract_spu(
     sub: &[u8],
     start_pos: usize,
     end_pos: usize,
     preferred_substream: u8,
-) -> Option<Vec<u8>> {
-    let end = end_pos.min(sub.len());
-    if start_pos >= end {
-        return None;
-    }
-
+) -> (Option<Vec<u8>>, usize) {
+    let end = end_pos
+        .min(sub.len())
+        .min(start_pos.saturating_add(MAX_CUE_SPAN));
     let mut pos = start_pos;
     let mut spu = Vec::new();
     let mut expected_size: Option<usize> = None;
     let mut active_substream: Option<u8> = None;
 
-    while pos + 4 <= end {
-        // Locate next start code `00 00 01`
-        if sub[pos] != 0 || sub[pos + 1] != 0 || sub[pos + 2] != 1 {
-            pos += 1;
-            continue;
-        }
-        let code = sub[pos + 3];
+    loop {
+        let Some(at) = sub.get(pos..end).and_then(start_code) else {
+            pos = end;
+            break;
+        };
+        pos += at;
+        let Some(&code) = sub[..end].get(pos + 3) else {
+            break;
+        };
         match code {
             0xBA => {
                 // Pack header
@@ -293,26 +295,22 @@ fn extract_spu(
                     substream: priv1,
                 }) = parse_pes(&sub[..end], pos)
                 else {
+                    pos = end;
                     break;
                 };
+                let at = std::mem::replace(&mut pos, next_pos);
                 if let Some((substream_id, chunk)) = priv1
                     && (0x20..=0x3F).contains(&substream_id)
                 {
                     let target = match active_substream {
                         Some(t) => t,
                         None if substream_id == preferred_substream
-                            || pos < start_pos.saturating_add(2048) =>
+                            || at < start_pos.saturating_add(2048) =>
                         {
                             active_substream = Some(substream_id);
                             substream_id
                         }
-                        None => {
-                            if next_pos <= pos {
-                                break;
-                            }
-                            pos = next_pos;
-                            continue;
-                        }
+                        None => continue,
                     };
                     if substream_id == target {
                         spu.extend_from_slice(chunk);
@@ -326,15 +324,10 @@ fn extract_spu(
                         if let Some(sz) = expected_size
                             && spu.len() >= sz
                         {
-                            spu.truncate(sz);
-                            return Some(spu);
+                            break;
                         }
                     }
                 }
-                if next_pos <= pos {
-                    break;
-                }
-                pos = next_pos;
             }
             _ => {
                 pos += 3;
@@ -346,9 +339,9 @@ fn extract_spu(
         && spu.len() >= sz
     {
         spu.truncate(sz);
-        return Some(spu);
     }
-    if spu.len() >= 4 { Some(spu) } else { None }
+    let read = pos.min(end).saturating_sub(start_pos);
+    ((spu.len() >= 4).then_some(spu), read)
 }
 
 /// Lists the subtitle language tracks declared in a VobSub `.idx` file.
@@ -374,6 +367,8 @@ pub struct VobSubIter<'a> {
     cues: Vec<CueEntry>,
     all_positions: Vec<usize>,
     cursor: usize,
+    /// How many bytes may still be read for all cues together (DVD-D10).
+    budget: usize,
 }
 
 impl<'a> VobSubIter<'a> {
@@ -417,6 +412,7 @@ impl<'a> VobSubIter<'a> {
             cues: selected.cues.clone(),
             all_positions,
             cursor: 0,
+            budget: sub.len().saturating_mul(4).saturating_add(64 << 10),
         })
     }
 
@@ -432,7 +428,7 @@ impl Iterator for VobSubIter<'_> {
     type Item = (i64, Vec<u8>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.cursor < self.cues.len() {
+        while self.cursor < self.cues.len() && self.budget > 0 {
             let cue = &self.cues[self.cursor];
             self.cursor += 1;
             let start = cue.filepos;
@@ -452,7 +448,9 @@ impl Iterator for VobSubIter<'_> {
                 .filter(|&p| p > start)
                 .unwrap_or(self.sub.len());
             let end = same_track_next.max(next_pos).min(self.sub.len());
-            if let Some(spu) = extract_spu(self.sub, start, end, self.preferred_substream) {
+            let (spu, read) = extract_spu(self.sub, start, end, self.preferred_substream);
+            self.budget = self.budget.saturating_sub(read);
+            if let Some(spu) = spu {
                 return Some((cue.time_us, spu));
             }
         }
@@ -712,5 +710,24 @@ mod tests {
             panic!("expected RGBA");
         };
         assert_eq!(&rgba[..4], &[0x12, 0x34, 0x56, 0xFF]);
+    }
+
+    /// DVD-D10. Cues that all point to the same place without any packet.
+    #[test]
+    fn work_is_limited() {
+        let sub = vec![0xff; 16 << 20];
+        let mut idx = String::from("id: en, index: 0\n");
+        for i in 0..60_000 {
+            idx += &format!(
+                "timestamp: 00:00:{:02}:{:03}, filepos: 0\n",
+                i / 1000,
+                i % 1000
+            );
+        }
+        let mut s = Subtitles::from_vobsub(idx.as_bytes(), &sub, None).unwrap();
+        assert!(s.draw(1_000_000, (9, 9)).unwrap().images.is_empty());
+        // The same with something to find: a packet header in front of each wrong place.
+        let sub = [0, 0, 1, 0xbd, 0, 0].repeat(1 << 17);
+        assert!(Subtitles::from_vobsub(idx.as_bytes(), &sub, None).is_ok());
     }
 }

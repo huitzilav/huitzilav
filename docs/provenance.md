@@ -119,5 +119,14 @@ The decoders in `huitzil-subtitles` were written from these public descriptions.
 - [4] dvd.sourceforge.net/dvdinfo/spu.html: header, control sequences, commands and run-length code of DVD subtitles.
 - [5] sam.zoy.org/writings/dvd/subtitles: the same with a decoded example.
 
+VobSub pairs (`vobsub.rs`), checked against these texts on 30 December 2026:
+
+| Fact | Origin |
+|---|---|
+| The lines `size`, `palette`, `langidx`, `id`, `delay` and `timestamp` with `filepos` of the `.idx` file | The example in [3] |
+| Start codes, the pack header with its stuffing, the end code, private stream 1 and the length of the packet header | ITU-T H.222.0, §2.4.3.6, §2.5.3 |
+| The first byte of the data is the number of the stream, 0x20 to 0x3F for subtitles. A pack has 2048 bytes | dvd.sourceforge.net/dvdinfo, pages on packet headers and on MPEG in DVDs |
+| The older pack and packet headers of MPEG-1 | No free text was at hand for them, and no test covers them |
+
 What they leave open was found by giving small files, written by hand, to the finished `ffmpeg` program and looking at the picture. No decoder, player or
 subtitle tool source was read.
