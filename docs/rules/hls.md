@@ -251,6 +251,15 @@ have another one. So the same address after a change of key counts as another se
 
 Tests: `aes128_setup_segments_with_changing_keys`
 
+## HLS-D48 — A request beside the announced segment
+
+A decryption key is asked for after the segment was announced. The C interface's fetcher takes an announced download only for the same address, range and kind. A key
+request leaves the others running, and so does asking again for the segment before the announced one. A request for any other segment ends the announced download.
+The order of requests stays the key, the setup segment, the segment. So far the C interface opens no list that is encrypted from the start (HLS-D06), so this
+matters to a growing list that gets a key later.
+
+Tests: `a_key_request_leaves_the_announced_segment` in the C interface
+
 ## HLS-D49 — Character references in a DASH manifest (XML 1.0 §§2.2, 4.1, 4.6)
 
 Addresses and attributes of a manifest are decoded before use: `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` and decimal and hexadecimal character references. A name

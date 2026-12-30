@@ -78,6 +78,20 @@ impl Fetcher {
         self.ahead = self.prepare(req, Some(segment));
         self.ahead.is_some().then_some(init)
     }
+    /// HLS-D48. Takes the announced request if it is this one. A key leaves the others alone, and so
+    /// does the segment before the announced one, which is asked for again after an error.
+    fn announced(&mut self, req: &SegmentRequest<'_>) -> Option<Announcement> {
+        let RequestKind::Media { sequence } = req.kind else {
+            return self.init.take_if(|a| a.matches(req));
+        };
+        self.init = None;
+        let next = RequestKind::Media {
+            sequence: sequence.saturating_add(1),
+        };
+        self.ahead
+            .take_if(|a| a.kind != next)
+            .filter(|a| a.matches(req))
+    }
     fn fresh(
         &self,
         req: &SegmentRequest<'_>,
@@ -132,9 +146,7 @@ impl SegmentFetcher for Fetcher {
         self.fresh(init, turn)
     }
     fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Stream, IoError> {
-        self.init = None;
-        if let Some(a) = self.ahead.take()
-            && a.matches(req)
+        if let Some(a) = self.announced(req)
             && let Ok(source) = self.session.wait(a.pending, true)
         {
             return Ok(Stream {
@@ -230,3 +242,6 @@ impl ByteSource for Stream {
         self.session.read(&mut self.source, at, &mut buf[..n])
     }
 }
+
+#[cfg(test)]
+mod tests;
