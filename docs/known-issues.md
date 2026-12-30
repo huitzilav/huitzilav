@@ -80,14 +80,13 @@ Off by default. [http3.md](http3.md#open) has its own list. The most important p
 
 ## Drawing subtitles
 
-- **Closed captions** are drawn from CEA-608 inside H.264, HEVC and MPEG-2 video, and from MP4 tracks with them. CEA-708, captions on DVDs, in AV1 and in VC-1, and the older
-  form SCTE 20 are missing. After a skip, a caption that began before the new place is missing until the next one. Roll-up captions jump by a row instead of sliding.
+- **Closed captions** are drawn from CEA-608 and CEA-708 inside H.264, HEVC and MPEG-2 video, and CEA-608 from MP4 tracks too.
+  Of CEA-708, the colours, borders and effects of windows are missing. Captions on DVDs, in AV1 and in VC-1, and the older form SCTE 20 are missing. After a skip, a caption that began before the new place is missing until the next one. Roll-up captions jump by a row instead of sliding.
 - **After a skip,** a subtitle that began before the place where reading resumes appears only in MKV files whose index lists the subtitles, as mkvmerge and FFmpeg write it. In
   other files it is missing until the next one. On a distant server the first skip may read only a part of a long index, which can miss a text that has been there for minutes.
 - **SRT and WebVTT:** when two lines overlap in time and the first one ends, the second moves into its place.
-- **WebVTT:** styles from the file's header, regions and vertical writing are ignored. The words that belong above others (ruby) follow in brackets.
+- **WebVTT:** of the styles in the file's header, those for classes count. Regions and vertical writing are ignored. The words that belong above others (ruby) follow in brackets.
 - **ASS:** only the words are shown, at the bottom of the picture.
-- **DVD:** changes of colour for single parts of a line, as in karaoke, are not applied.
 - **`ass-rs`** needs up to a quarter of a second to find the fonts of the system, and once more when a line needs letters of another script. Boxes behind the text have small gaps
   between the words. On a system without fontconfig's settings (`/etc/fonts`) it finds no font for `sans-serif`, draws nothing and reports no error.
 
