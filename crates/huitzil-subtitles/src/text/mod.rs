@@ -132,6 +132,12 @@ impl LastPicture {
         }
     }
 
+    /// A reset frees the images. The renderer may draw differently afterwards, for example with other fonts.
+    pub fn forget(&mut self) {
+        self.script.clear();
+        self.images.clear();
+    }
+
     pub fn draw<'a>(
         &mut self,
         cues: impl IntoIterator<Item = &'a Cue>,
@@ -321,6 +327,11 @@ impl Format for Text {
     }
 
     fn reset(&mut self) {
+        self.rewind();
+        self.picture.forget();
+    }
+
+    fn rewind(&mut self) {
         self.cues.clear();
     }
 }

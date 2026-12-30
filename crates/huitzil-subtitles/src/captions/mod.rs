@@ -252,6 +252,7 @@ impl Format for Captions {
     fn reset(&mut self) {
         self.rewind();
         self.times = Times::default();
+        self.picture.forget();
     }
 
     // CC-D10: how far the captions are complete has nothing to do with the clock.
@@ -359,6 +360,7 @@ impl Format for Captions708 {
     fn reset(&mut self) {
         self.rewind();
         self.times = Times::default();
+        self.picture.forget();
     }
 
     fn rewind(&mut self) {
