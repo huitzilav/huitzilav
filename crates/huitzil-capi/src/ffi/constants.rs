@@ -154,6 +154,8 @@ pub const HUITZIL_BLOCK_MAPPING: u32 = 2;
 pub const HUITZIL_BLOCK_ADDITIONAL: u32 = 3;
 pub const HUITZIL_HDR10_PLUS: u32 = 4;
 pub const HUITZIL_NEW_EXTRADATA: u32 = 5;
+pub const HUITZIL_HDR_VIVID: u32 = 6;
+pub const HUITZIL_DOLBY_VISION_RPU: u32 = 7;
 
 pub const HUITZIL_DV_BL: u32 = 1;
 pub const HUITZIL_DV_EL: u32 = 2;

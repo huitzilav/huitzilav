@@ -635,6 +635,8 @@ extern "C" fn huitzil_read_packet(h: *mut Handle, out: *mut Packet) -> i32 {
                         huitzil_core::SideDataKind::BlockAdditional => 3,
                         huitzil_core::SideDataKind::Hdr10Plus => 4,
                         huitzil_core::SideDataKind::NewExtradata => 5,
+                        huitzil_core::SideDataKind::HdrVivid => 6,
+                        huitzil_core::SideDataKind::DolbyVisionRpu => 7,
                     };
                     h.packet_entries.push(Side::entry(
                         kind,
