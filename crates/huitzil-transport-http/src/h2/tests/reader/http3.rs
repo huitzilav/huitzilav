@@ -342,10 +342,20 @@ fn parts_reuse_http2_connection_concurrently() {
     let reader = SharedReader::new(&tcp.client, cfg);
 
     let p1 = reader
-        .part(&url, crate::Mode::Progressive, false, crate::Interrupter::new())
+        .part(
+            &url,
+            crate::Mode::Progressive,
+            false,
+            crate::Interrupter::new(),
+        )
         .unwrap();
     let p2 = reader
-        .part(&url, crate::Mode::Progressive, false, crate::Interrupter::new())
+        .part(
+            &url,
+            crate::Mode::Progressive,
+            false,
+            crate::Interrupter::new(),
+        )
         .unwrap();
     let mut s1 = p1.open().unwrap();
     let mut s2 = p2.open().unwrap();
@@ -354,7 +364,11 @@ fn parts_reuse_http2_connection_concurrently() {
     let expected = bytes(0, 16 << 10);
     read_all(&mut s1, &expected);
     read_all(&mut s2, &expected);
-    assert_eq!(tcp.log.accepted.load(Relaxed), 1, "expected one shared HTTP/2 connection");
+    assert_eq!(
+        tcp.log.accepted.load(Relaxed),
+        1,
+        "expected one shared HTTP/2 connection"
+    );
     assert_eq!(tcp.log.requests.load(Relaxed), 2);
 }
 
@@ -370,7 +384,12 @@ fn parts_use_http2_and_upgrade_to_http3() {
 
     // First part opens over HTTP/2 and learns Alt-Svc for HTTP/3.
     let p1 = reader
-        .part(&url, crate::Mode::Progressive, false, crate::Interrupter::new())
+        .part(
+            &url,
+            crate::Mode::Progressive,
+            false,
+            crate::Interrupter::new(),
+        )
         .unwrap();
     let mut s1 = p1.open().unwrap();
     assert_eq!(s1.size(), Some(16 << 10));
@@ -382,10 +401,20 @@ fn parts_use_http2_and_upgrade_to_http3() {
 
     // Next two parts upgrade to HTTP/3 and multiplex concurrently over one QUIC session.
     let p2 = reader
-        .part(&url, crate::Mode::Progressive, false, crate::Interrupter::new())
+        .part(
+            &url,
+            crate::Mode::Progressive,
+            false,
+            crate::Interrupter::new(),
+        )
         .unwrap();
     let p3 = reader
-        .part(&url, crate::Mode::Progressive, false, crate::Interrupter::new())
+        .part(
+            &url,
+            crate::Mode::Progressive,
+            false,
+            crate::Interrupter::new(),
+        )
         .unwrap();
     let mon2 = p2.monitor();
     let mon3 = p3.monitor();
@@ -395,5 +424,9 @@ fn parts_use_http2_and_upgrade_to_http3() {
     read_all(&mut s3, &expected);
     assert_eq!(mon2.stats().http3_bytes, 16 << 10);
     assert_eq!(mon3.stats().http3_bytes, 16 << 10);
-    assert_eq!(both.tcp.log.requests.load(Relaxed), 1, "subsequent parts stayed off TCP");
+    assert_eq!(
+        both.tcp.log.requests.load(Relaxed),
+        1,
+        "subsequent parts stayed off TCP"
+    );
 }

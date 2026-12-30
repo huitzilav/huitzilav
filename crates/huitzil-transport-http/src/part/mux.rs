@@ -27,7 +27,10 @@ pub(crate) struct MuxPool {
 
 impl MuxPool {
     pub fn clear(&self) {
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     fn get(&self, host: &str, port: u16, want_h3: bool) -> Option<Session> {
@@ -45,9 +48,7 @@ impl MuxPool {
 
     fn put(&self, host: String, port: u16, session: Session) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries.retain(|((h, p), s)| {
-            s.usable() && !(h.eq_ignore_ascii_case(&host) && *p == port)
-        });
+        entries.retain(|((h, p), s)| s.usable() && !(h.eq_ignore_ascii_case(&host) && *p == port));
         if entries.len() >= MAX_ORIGINS {
             entries.remove(0);
         }
@@ -277,7 +278,13 @@ fn dial_h3(
 }
 
 #[cfg(feature = "http3")]
-fn learn_alt_svc(client: &HttpClient, host: &str, port: u16, headers: &HeaderMap, stats: &Arc<StatsInner>) {
+fn learn_alt_svc(
+    client: &HttpClient,
+    host: &str,
+    port: u16,
+    headers: &HeaderMap,
+    stats: &Arc<StatsInner>,
+) {
     let values = headers.get_all("alt-svc").iter().map(|v| v.as_bytes());
     let age = headers
         .get("age")
@@ -357,11 +364,14 @@ pub(super) fn try_open(part: &HttpPart) -> Result<Option<HttpSource>, IoError> {
         };
         let port = current_uri.port_u16().unwrap_or(443);
         let until = Instant::now() + connect_timeout;
-        let session = match dial_session(&part.client, host, port, part.cfg.http3, until, &part.stats) {
-            Ok(Some(s)) => s,
-            Ok(None) | Err(_) => return Ok(None),
-        };
-        let mut req = Request::builder().method("GET").uri(current_uri.to_string());
+        let session =
+            match dial_session(&part.client, host, port, part.cfg.http3, until, &part.stats) {
+                Ok(Some(s)) => s,
+                Ok(None) | Err(_) => return Ok(None),
+            };
+        let mut req = Request::builder()
+            .method("GET")
+            .uri(current_uri.to_string());
         for (k, v) in part.cfg.headers.iter().chain(&auth) {
             if (trusted || k.eq_ignore_ascii_case("user-agent"))
                 && let (Ok(name), Ok(val)) = (
@@ -424,10 +434,7 @@ pub(super) fn try_open(part: &HttpPart) -> Result<Option<HttpSource>, IoError> {
         if part.cfg.http3 && !session.quic() {
             learn_alt_svc(&part.client, host, port, &headers, &part.stats);
         }
-        if matches!(
-            status.as_u16(),
-            301 | 302 | 303 | 307 | 308
-        ) {
+        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
             session.cancel(stream_id);
             let Some(loc) = headers.get("location").and_then(|v| v.to_str().ok()) else {
                 return Ok(None);
