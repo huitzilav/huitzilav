@@ -398,7 +398,10 @@ impl Subtitles {
         if stale {
             let page = result
                 .and_then(|()| self.format.show(time_us, size))
-                .inspect_err(|_| self.drop_page())?;
+                .inspect_err(|_| {
+                    self.drop_page();
+                    self.page_since = self.page_since.max(time_us);
+                })?;
             self.changed |= page.images != self.page.images
                 || !page.images.is_empty() && page.canvas != self.page.canvas;
             let empty = page.images.is_empty();

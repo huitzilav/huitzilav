@@ -322,3 +322,18 @@ fn draw_replay_preserves_same_start_order() {
     assert_eq!(pic.images[0].x, 3);
     assert!(pic.changed);
 }
+
+#[test]
+fn draw_replays_after_damaged_packet_when_time_goes_back() {
+    let (mut s, _) = dots();
+    s.push(&packet(1_000, 2_000, vec![1, 200])).unwrap();
+    // Damaged packet (len 1) at 5 s.
+    s.push(&packet(5_000, 0, vec![1])).unwrap();
+    assert_eq!(s.draw(1_500_000, (1280, 720)).unwrap().images[0].x, 1);
+    assert_eq!(s.draw(6_000_000, (1280, 720)).err(), Some(Error::Damaged));
+    // Stepping back before the damaged packet replays the earlier valid subtitle.
+    let pic = s.draw(2_000_000, (1280, 720)).unwrap();
+    assert_eq!(pic.images.len(), 1);
+    assert_eq!(pic.images[0].x, 1);
+    assert!(pic.changed);
+}
