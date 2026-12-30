@@ -289,9 +289,26 @@ const MAX_SUP_BYTES: usize = 128 << 20;
 ///
 /// Yields `Ok((pts_90k, display_set_bytes))` for each complete display set (ending at `0x80`),
 /// so callers with very large or incrementally-loaded `.sup` files can feed packets on demand.
+///
+/// Damage gives one `Err(Damaged)`. The next call goes on with the next complete display set.
 pub struct SupIter<'a> {
     bytes: &'a [u8],
     first_pts: Option<u32>,
+    /// How much was left at the last header that couldn't be read.
+    failed: Option<usize>,
+}
+
+/// The segment type and the body of the `.sup` segment that `bytes` begins with.
+fn sup_segment(bytes: &[u8]) -> Option<(u8, &[u8])> {
+    let head = bytes.get(..13).filter(|h| h.starts_with(b"PG"))?;
+    let kind = head[10];
+    // The end of a set never has a body, so another length is damage.
+    let len = if kind == 0x80 {
+        0
+    } else {
+        usize::from(u16::from_be_bytes([head[11], head[12]]))
+    };
+    Some((kind, bytes.get(13..13 + len)?))
 }
 
 impl<'a> SupIter<'a> {
@@ -301,7 +318,26 @@ impl<'a> SupIter<'a> {
         Self {
             bytes,
             first_pts: None,
+            failed: None,
         }
+    }
+
+    /// Goes on at the next display set. `before` begins with the segment before the unreadable header:
+    /// a wrong length there hides the headers inside. The second time at the same place it isn't tried again.
+    fn resync(&mut self, before: &'a [u8]) {
+        let left = self.bytes.len();
+        let from = if self.failed.replace(left) == Some(left) {
+            self.bytes
+        } else {
+            before
+        };
+        self.bytes = (1..from.len())
+            .map(|at| &from[at..])
+            .find(|b| {
+                matches!(sup_segment(b), Some((0x16, body))
+                    if b.len() == 13 + body.len() || sup_segment(&b[13 + body.len()..]).is_some())
+            })
+            .unwrap_or(&[]);
     }
 }
 
@@ -311,28 +347,24 @@ impl Iterator for SupIter<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         let mut set_data = Vec::new();
         let mut set_pts: Option<i64> = None;
+        let mut before = self.bytes;
 
         while self.bytes.len() >= 13 {
-            if &self.bytes[..2] != b"PG" {
-                self.bytes = &[];
-                return Some(Err(Error::Damaged));
-            }
-            let raw_pts =
-                u32::from_be_bytes([self.bytes[2], self.bytes[3], self.bytes[4], self.bytes[5]]);
-            let kind = self.bytes[10];
-            let seg_len = usize::from(u16::from_be_bytes([self.bytes[11], self.bytes[12]]));
-            let Some(body) = self.bytes.get(13..13 + seg_len) else {
-                self.bytes = &[];
+            let Some((kind, body)) = sup_segment(self.bytes) else {
+                self.resync(before);
                 return Some(Err(Error::Damaged));
             };
+            before = self.bytes;
+            let raw_pts =
+                u32::from_be_bytes([self.bytes[2], self.bytes[3], self.bytes[4], self.bytes[5]]);
             let anchor = *self.first_pts.get_or_insert(raw_pts);
             let pts_90k = i64::from(anchor) + i64::from(raw_pts.wrapping_sub(anchor));
             set_pts.get_or_insert(pts_90k);
 
             set_data.push(kind);
-            set_data.extend_from_slice(&(seg_len as u16).to_be_bytes());
+            set_data.extend_from_slice(&(body.len() as u16).to_be_bytes());
             set_data.extend_from_slice(body);
-            self.bytes = &self.bytes[13 + seg_len..];
+            self.bytes = &self.bytes[13 + body.len()..];
 
             if kind == 0x80 {
                 return Some(Ok((set_pts.unwrap_or(0), set_data)));
@@ -390,8 +422,12 @@ impl Subtitles {
             block_addition_mappings: Vec::new(),
         };
         let mut subs = Self::new(&track)?;
+        let mut damaged = false;
         for item in SupIter::new(bytes) {
-            let (pts_90k, data) = item?;
+            let Ok((pts_90k, data)) = item else {
+                damaged = true;
+                continue;
+            };
             let start = subs.time(pts_90k);
             let w = Waiting {
                 start,
@@ -408,6 +444,9 @@ impl Subtitles {
             subs.bytes += b;
             let at = subs.waiting.partition_point(|x| x.start <= w.start);
             subs.waiting.insert(at, w);
+        }
+        if damaged && subs.waiting.is_empty() {
+            return Err(Error::Damaged);
         }
         Ok(subs)
     }

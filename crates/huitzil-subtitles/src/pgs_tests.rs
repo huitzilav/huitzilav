@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{
-    Error, Picture, Subtitles,
+    Error, Picture, Subtitles, SupIter,
     tests::{draw, packet, rgba, track},
 };
 use huitzil_core::CodecId;
@@ -284,6 +284,73 @@ fn from_sup_loads_display_sets_and_pq_palette() {
     let pq_px = rgba(&pq.images[0]).1;
     assert!(pq_px[0][0] >= 245, "got {:?}", pq_px[0]);
     assert_eq!(pq_px[1], BLACK);
+}
+
+#[test]
+fn sup_goes_on_behind_damage() {
+    let wrap = |seg: &[u8]| [b"PG".as_slice(), &[0, 1, 95, 144], &[0; 4], seg].concat();
+    let one = |id: u8| -> Vec<Vec<u8>> {
+        [
+            composition(START, 0, &[place(0, 0, 10, 20, &[])]),
+            colours(),
+            object(0, 2, 1, &[id, 2, 0, 0]),
+            segment(0x80, &[]),
+        ]
+        .map(|s| wrap(&s))
+        .into()
+    };
+    let sets: Vec<_> = (1..=4).map(one).collect();
+    let read = |file: &[u8]| {
+        let (mut good, mut bad) = (vec![], 0);
+        for item in SupIter::new(file) {
+            match item {
+                Ok((_, set)) => good.push(set),
+                Err(e) => {
+                    assert_eq!(e, Error::Damaged);
+                    bad += 1;
+                }
+            }
+        }
+        (good, bad)
+    };
+    let all = read(&sets.concat().concat());
+    assert_eq!((all.0.len(), all.1), (4, 0));
+    let without_second = [&all.0[..1], &all.0[2..]].concat();
+    // Each segment of the second set in turn: no magic, a length far beyond the file, and lengths that
+    // end inside a later set.
+    for n in 0..4 {
+        for (at, bytes) in [
+            (0, [0, 0]),
+            (11, [0xff, 0xff]),
+            (11, [0, 40]),
+            (11, [0, 91]),
+        ] {
+            let mut sets = sets.clone();
+            sets[1][n][at..at + 2].copy_from_slice(&bytes);
+            let (good, bad) = read(&sets.concat().concat());
+            // The length of an end marker isn't needed.
+            if n == 3 && at == 11 {
+                assert!(good == all.0 && bad == 0);
+                continue;
+            }
+            assert!(
+                good == without_second && bad >= 1,
+                "{n} {at} {bytes:?}: {} {bad}",
+                good.len()
+            );
+        }
+    }
+    // The file ends in the middle of its last set.
+    let file = sets.concat().concat();
+    let (good, bad) = read(&file[..file.len() - 20]);
+    assert!(good == all.0[..3] && bad == 1);
+
+    let mut s = Subtitles::from_sup(&[b"junk".as_slice(), &file].concat()).unwrap();
+    assert_eq!(s.draw(1_000_000, (0, 0)).unwrap().images.len(), 1);
+    assert!(matches!(
+        Subtitles::from_sup(&[7; 500]),
+        Err(Error::Damaged)
+    ));
 }
 
 #[test]
