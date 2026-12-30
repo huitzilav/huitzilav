@@ -214,7 +214,7 @@ fn live_reload_errors() {
     for format in FORMATS {
         let s = Server::new(format);
         let mut d = s.open_reader(Some(0));
-        s.0.borrow_mut().tags = "#EXT-X-KEY:METHOD=AES-128,URI=\"key\"".into();
+        s.0.borrow_mut().tags = "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"key\"".into();
         assert!(matches!(
             drain(&mut d),
             Error::Unsupported("encrypted HLS stream")

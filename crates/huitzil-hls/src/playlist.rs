@@ -68,6 +68,23 @@ impl KeyInfo {
     pub fn is_encrypted(&self) -> bool {
         !self.method.eq_ignore_ascii_case("NONE")
     }
+
+    /// Returns `true` if this key uses supported RFC 8216 `METHOD=AES-128` with identity key format.
+    #[must_use]
+    pub fn is_aes128(&self) -> bool {
+        self.method.eq_ignore_ascii_case("AES-128")
+            && self.uri.is_some()
+            && self
+                .key_format
+                .as_deref()
+                .is_none_or(|f| f.eq_ignore_ascii_case("identity"))
+    }
+
+    /// Returns `true` if the segment uses an encryption method we cannot decrypt (e.g. `SAMPLE-AES`).
+    #[must_use]
+    pub fn is_unsupported_encryption(&self) -> bool {
+        self.is_encrypted() && !self.is_aes128()
+    }
 }
 
 /// A single media segment in a [`MediaPlaylist`].

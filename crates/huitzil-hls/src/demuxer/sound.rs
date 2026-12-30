@@ -540,7 +540,11 @@ fn anticipate<F: SegmentFetcher>(
     }
 }
 fn announce<F: SegmentFetcher>(fetcher: &mut F, s: &crate::MediaSegment, cached: bool) {
-    if s.gap || s.key.as_ref().is_some_and(|k| k.is_encrypted()) {
+    if s.gap
+        || s.key
+            .as_ref()
+            .is_some_and(|k| k.is_unsupported_encryption())
+    {
         return;
     }
     let init = s.map.as_ref().filter(|_| !cached).map(|m| SegmentRequest {

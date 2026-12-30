@@ -242,7 +242,7 @@ fn sound_reload_errors() {
         )
         .unwrap();
         a.0.borrow_mut().next =
-            Some(b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n#EXTINF:1,\nx".to_vec());
+            Some(b"#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"key\"\n#EXTINF:1,\nx".to_vec());
         assert!(matches!(d.refresh(), Err(Error::Unsupported(_))));
         for i in 0..3 {
             update(&a, &audio, 0, 4, false);

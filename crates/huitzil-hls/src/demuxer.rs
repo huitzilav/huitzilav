@@ -87,6 +87,26 @@ impl<A: Allocator> Allocator for SharedAllocator<A> {
     }
 }
 
+struct SegDecrypt {
+    dec: crate::aes128::Aes128CbcDecryptor,
+    plain: Vec<u8>,
+    plain_pos: usize,
+    started: bool,
+    eof: bool,
+}
+
+impl SegDecrypt {
+    fn new(key: [u8; 16], iv: [u8; 16]) -> Self {
+        Self {
+            dec: crate::aes128::Aes128CbcDecryptor::new(key, iv),
+            plain: Vec::new(),
+            plain_pos: 0,
+            started: false,
+            eof: false,
+        }
+    }
+}
+
 /// State shared between `HlsDemuxer` and the active forward-only `ChainSource`.
 struct SharedChain<F: SegmentFetcher> {
     #[cfg(test)]
@@ -119,6 +139,8 @@ struct SharedChain<F: SegmentFetcher> {
     seg_starts: VecDeque<(u64, usize)>,
     seg_source: Option<F::Source>,
     seg_pos: u64,
+    seg_decrypt: Option<SegDecrypt>,
+    key_cache: std::collections::BTreeMap<String, [u8; 16]>,
     run_ended: bool,
     /// Lists received since the open. A fetcher that answers without asking doesn't count.
     reloads: u64,
@@ -155,12 +177,44 @@ impl<F: SegmentFetcher> SharedChain<F> {
         self.seg_starts.clear();
         self.seg_source = None;
         self.seg_pos = 0;
+        self.seg_decrypt = None;
         self.run_ended = false;
         self.virtual_pos = 0;
         self.peek_buf.clear();
         self.peek_pos = 0;
         self.pending_event = None;
         self.current_sequence = self.playlist.get(start_idx).map(|s| s.sequence);
+    }
+
+    fn fetch_aes128_key(&mut self, uri: &str) -> Result<[u8; 16], IoError> {
+        if let Some(&key) = self.key_cache.get(uri) {
+            return Ok(key);
+        }
+        let req = SegmentRequest {
+            uri,
+            byte_range: None,
+            kind: RequestKind::Init,
+        };
+        let mut src = self.fetcher.open(&req).map_err(|e| self.segment_error(e))?;
+        let mut buf = [0u8; 17];
+        let mut len = 0usize;
+        while len < buf.len() {
+            match src.read_at(len as u64, &mut buf[len..]) {
+                Ok(0) => break,
+                Ok(n) => len += n,
+                Err(e) => return Err(self.segment_error(e)),
+            }
+        }
+        if len != 16 {
+            self.pending_event = Some(Error::InvalidPlaylist("AES-128 key must be 16 bytes"));
+            return Err(IoError::Other("AES-128 key must be 16 bytes".into()));
+        }
+        let key: [u8; 16] = buf[..16].try_into().unwrap();
+        if self.key_cache.len() >= 64 {
+            self.key_cache.clear();
+        }
+        self.key_cache.insert(uri.to_owned(), key);
+        Ok(key)
     }
 
     /// The segment that a packet at `pos` came from.
@@ -281,14 +335,31 @@ impl<F: SegmentFetcher> SharedChain<F> {
 
             // 4. Open current media segment if not yet open (`HLS-D17` retry-safe).
             if self.seg_source.is_none() {
-                let seg = self.playlist.get(self.seg_idx).unwrap();
-                self.current_sequence = Some(seg.sequence);
+                let (seg_uri, seg_range, seg_seq, aes_key_info) = {
+                    let seg = self.playlist.get(self.seg_idx).unwrap();
+                    let aes = seg
+                        .key
+                        .as_ref()
+                        .filter(|k| k.is_aes128())
+                        .and_then(|k| Some((k.uri.clone()?, k.iv.clone())));
+                    (seg.uri.clone(), seg.byte_range, seg.sequence, aes)
+                };
+                self.current_sequence = Some(seg_seq);
+                if let Some((key_uri, iv_attr)) = aes_key_info {
+                    let key_bytes = self.fetch_aes128_key(&key_uri)?;
+                    let iv = crate::aes128::parse_iv(iv_attr.as_deref(), seg_seq).map_err(|e| {
+                        self.pending_event = Some(e);
+                        IoError::Other("invalid AES-128 IV".into())
+                    })?;
+                    self.seg_decrypt = Some(SegDecrypt::new(key_bytes, iv));
+                    self.seg_pos = 0;
+                } else {
+                    self.seg_decrypt = None;
+                }
                 let req = SegmentRequest {
-                    uri: &seg.uri,
-                    byte_range: seg.byte_range,
-                    kind: RequestKind::Media {
-                        sequence: seg.sequence,
-                    },
+                    uri: &seg_uri,
+                    byte_range: seg_range,
+                    kind: RequestKind::Media { sequence: seg_seq },
                 };
                 let mut src = self.fetcher.open(&req).map_err(|e| self.segment_error(e))?;
                 if self.seg_pos > 0 && !src.seekable() {
@@ -303,8 +374,77 @@ impl<F: SegmentFetcher> SharedChain<F> {
                 }
             }
 
-            // 5. Read from current media segment.
-            if let Some(src) = self.seg_source.as_mut() {
+            // 5. Read from current media segment (with streaming AES-128-CBC decryption if active).
+            if self.seg_decrypt.is_some() {
+                loop {
+                    let sd = self.seg_decrypt.as_mut().unwrap();
+                    if sd.plain_pos < sd.plain.len() {
+                        let avail = &sd.plain[sd.plain_pos..];
+                        let n = avail.len().min(buf.len());
+                        buf[..n].copy_from_slice(&avail[..n]);
+                        sd.plain_pos += n;
+                        let first_byte = !sd.started;
+                        sd.started = true;
+                        self.active_seg_idx = self.seg_idx;
+                        if first_byte {
+                            if self.seg_starts.len() == MAX_SEG_STARTS {
+                                self.seg_starts.pop_front();
+                            }
+                            self.seg_starts.push_back((self.virtual_pos, self.seg_idx));
+                        }
+                        self.virtual_pos = self.virtual_pos.saturating_add(n as u64);
+                        return Ok(n);
+                    }
+                    if sd.eof {
+                        break;
+                    }
+                    sd.plain.clear();
+                    sd.plain_pos = 0;
+                    let mut cbuf = [0u8; 4096];
+                    let read_res = self
+                        .seg_source
+                        .as_mut()
+                        .unwrap()
+                        .read_at(self.seg_pos, &mut cbuf);
+                    match read_res {
+                        Ok(n) if n > 0 => {
+                            self.seg_pos = self.seg_pos.saturating_add(n as u64);
+                            let sd = self.seg_decrypt.as_mut().unwrap();
+                            sd.dec.push(&cbuf[..n], &mut sd.plain);
+                        }
+                        Ok(_) => {
+                            let sd = self.seg_decrypt.as_mut().unwrap();
+                            if let Err(e) = sd.dec.finish(&mut sd.plain) {
+                                self.seg_source = None;
+                                self.seg_decrypt = None;
+                                self.seg_pos = 0;
+                                self.pending_event = Some(e);
+                                return Err(IoError::Other("AES-128 decrypt error".into()));
+                            }
+                            sd.eof = true;
+                        }
+                        Err(e) => {
+                            self.seg_source = None;
+                            self.seg_decrypt = None;
+                            self.seg_pos = 0;
+                            return Err(self.segment_error(e));
+                        }
+                    }
+                }
+                self.seg_source = None;
+                self.seg_decrypt = None;
+                self.seg_pos = 0;
+                self.seg_idx += 1;
+                if self
+                    .playlist
+                    .run(self.seg_idx)
+                    .is_some_and(|run| run != self.run)
+                {
+                    self.run_ended = true;
+                    return Ok(0);
+                }
+                continue;
+            } else if let Some(src) = self.seg_source.as_mut() {
                 match src.read_at(self.seg_pos, buf) {
                     Ok(n) if n > 0 => {
                         self.active_seg_idx = self.seg_idx;
@@ -626,9 +766,13 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     ) -> Result<Self, Error> {
         let imports = options.imports;
         let seek_tolerance_us = i64::try_from(options.seek_tolerance_us).unwrap_or(i64::MAX);
-        // HLS-D06: encryption is out of scope.
+        // HLS-D06: SAMPLE-AES and DRM key formats remain out of scope; AES-128 is supported.
         for seg in &playlist.segments {
-            if seg.key.as_ref().is_some_and(|k| k.is_encrypted()) {
+            if seg
+                .key
+                .as_ref()
+                .is_some_and(|k| k.is_unsupported_encryption())
+            {
                 return Err(Error::Unsupported("encrypted HLS stream"));
             }
         }
@@ -668,6 +812,8 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             seg_starts: VecDeque::new(),
             seg_source: None,
             seg_pos: 0,
+            seg_decrypt: None,
+            key_cache: std::collections::BTreeMap::new(),
             run_ended: false,
             reloads: 0,
             virtual_pos: 0,
