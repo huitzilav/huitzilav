@@ -15,6 +15,8 @@ December 2026:
 | fdk-aac-rs and its parts `fdk-aac-rs-…` | FDK-AAC, see [below](#the-licence-of-fdk-aac-rs) | Decoding more kinds of AAC | `fdk-aac` (adapter crate) |
 | opus-pure | BSD-3-Clause | Decoding Opus | `opus` (adapter crate) |
 | rubato, rustfft, realfft and their helpers | MIT or Apache-2.0, realfft and windowfunctions: MIT only. Helpers for building also Unicode-3.0 | Changing the rate of sound | always (`huitzil-audio-convert`) |
+| truehd, oamd | Apache-2.0 | Decoding TrueHD and MLP | `truehd` (adapter crate) |
+| anyhow, bitstream-io, no_std_io2, thiserror | MIT or Apache-2.0 | Helpers of truehd | `truehd` (adapter crate) |
 | miniz_oxide, adler2 | MIT, Zlib or Apache-2.0. adler2 also 0BSD | Compressed Matroska tracks | `matroska` |
 | ureq, ureq-proto, http, httparse, base64, bytes, itoa, log, once_cell, percent-encoding, utf8-zero | MIT or Apache-2.0. bytes: MIT | HTTP/1.1 | always (network crate) |
 | rustls, rustls-pki-types, zeroize | Apache-2.0 or MIT. rustls also ISC | TLS | `tls` |

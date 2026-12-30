@@ -42,7 +42,7 @@ behind the same interface.
 | `huitzil-capi` | The C interface with its header `huitzil.h`. See [capi.md](capi.md) | core, audio, container, HLS, subtitles |
 | `huitzil-packet-source` | An HLS worker thread with a packet queue behind a small C table. See [its rules](rules/packet-source.md) | `huitzil-capi` |
 | `huitzil-audio` | `AudioDecoder`, the `Codec` and `Decoder` traits and the default features `pcm`, `flac`, `alac`, `mp3`, `vorbis` and `opus` | core |
-| `huitzil-audio-adapters` | `Ruaac` and `FdkAac` for AAC and `OpusPure` for Opus, each behind a feature that is off by default. See [its rules](rules/audio-adapters.md) | core, audio |
+| `huitzil-audio-adapters` | `Ruaac` and `FdkAac` for AAC, `OpusPure` for Opus and `TrueHd` for Dolby TrueHD and MLP, each behind a feature that is off by default. See [its rules](rules/audio-adapters.md) | core, audio |
 | `huitzil-audio-convert` | `Converter`, which turns decoded sound into 32-bit floats for the speakers and the rate of the output. See [its rules](rules/audio-convert.md) | audio, only for the format |
 | `huitzil-subtitles` | `Subtitles`, which draws one track, and the `TextRenderer` trait for letters. See the rules for [images](rules/subtitle-images.md), [DVB](rules/subtitle-images-dvb.md), [text](rules/subtitle-text.md) and [closed captions](rules/closed-captions.md) | core |
 | `huitzil-probe` | Command line tool that shows tracks and packets and exports sound to WAV | core, audio, container, HLS, HTTP |
