@@ -251,3 +251,37 @@ fn trailing_bytes_after_end_and_empty_crop() {
     let mut s = subtitles(&[empty_crop]);
     assert_eq!(places(&draw(&mut s, 0)), [[10, 20, 2, 2]]);
 }
+
+#[test]
+fn from_sup_loads_display_sets_and_pq_palette() {
+    let wrap_sup = |pts_90k: u32, seg: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(10 + seg.len());
+        out.extend_from_slice(b"PG");
+        out.extend_from_slice(&pts_90k.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(seg);
+        out
+    };
+    let mut sup = Vec::new();
+    for seg in [
+        composition(START, 0, &[place(0, 0, 10, 20, &[])]),
+        // Entry 1: Y=146 (~203-nit PQ white), Entry 2: Y=16 (black).
+        palette(0, &[[1, 146, 128, 128, 255], [2, 16, 128, 128, 255]]),
+        object(0, 2, 1, &[1, 2, 0, 0]),
+        segment(0x80, &[]),
+    ] {
+        sup.extend(wrap_sup(90_000, &seg));
+    }
+    let mut s = Subtitles::from_sup(&sup).unwrap();
+    assert!(s.draw(500_000, (0, 0)).unwrap().images.is_empty());
+    let sdr = s.draw(1_000_000, (0, 0)).unwrap();
+    assert_eq!(sdr.images.len(), 1);
+    let sdr_px = rgba(&sdr.images[0]).1.to_vec();
+    // Under SDR, Y=146 is mid-grey (~151); under PQ (203-nit graphics white), it maps near 255.
+    assert!(sdr_px[0][0] < 170);
+    s.set_pq_palette(true);
+    let pq = s.draw(1_000_000, (0, 0)).unwrap();
+    let pq_px = rgba(&pq.images[0]).1;
+    assert!(pq_px[0][0] >= 245, "got {:?}", pq_px[0]);
+    assert_eq!(pq_px[1], BLACK);
+}

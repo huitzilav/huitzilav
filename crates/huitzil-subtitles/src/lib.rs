@@ -239,6 +239,8 @@ trait Format: Send {
     }
     /// Forget the packets so far.
     fn reset(&mut self);
+    /// Enable or disable BT.2020 PQ palette conversion (for UHD Blu-ray PGS tracks).
+    fn set_pq_palette(&mut self, _pq: bool) {}
 }
 
 struct Waiting {
@@ -275,6 +277,8 @@ pub struct Subtitles {
     size: (u32, u32),
     /// The page is another one and the app doesn't know yet.
     changed: bool,
+    /// Force `format.show()` on the next `draw()` (e.g. after toggling PQ palette mode).
+    redraw: bool,
 }
 impl Subtitles {
     /// For the formats that are images: PGS, DVB and DVD.
@@ -290,14 +294,132 @@ impl Subtitles {
         )
     }
 
+    /// Loads a standalone Blu-ray `.sup` sidecar file directly into a PGS [`Subtitles`] instance.
+    ///
+    /// Segments are grouped into display sets (ending at each `0x80` END segment) and queued
+    /// at their 90 kHz PTS timestamps, ready for [`draw`](Self::draw) identically to embedded PGS.
+    pub fn from_sup(mut bytes: &[u8]) -> Result<Self, Error> {
+        let track = Track {
+            id: 0,
+            kind: huitzil_core::TrackKind::Subtitle,
+            time_base: Rational::new(1, 90_000),
+            codec: huitzil_core::CodecConfig {
+                codec: CodecId::HdmvPgs,
+                extradata: Vec::new(),
+                video: None,
+                audio: None,
+                nal_format: None,
+            },
+            language: None,
+            default: true,
+            duration: None,
+            name: None,
+            forced: false,
+            hearing_impaired: false,
+            visual_impaired: false,
+            original: false,
+            commentary: false,
+            codec_delay_ns: None,
+            seek_preroll_ns: None,
+            block_addition_mappings: Vec::new(),
+        };
+        let mut subs = Self::new(&track)?;
+        let mut set_data = Vec::new();
+        let mut set_pts: Option<i64> = None;
+        let mut first_pts: Option<u32> = None;
+
+        while bytes.len() >= 13 {
+            if &bytes[..2] != b"PG" {
+                return Err(Error::Damaged);
+            }
+            let raw_pts = u32::from_be_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]);
+            let kind = bytes[10];
+            let seg_len = usize::from(u16::from_be_bytes([bytes[11], bytes[12]]));
+            let Some(body) = bytes.get(13..13 + seg_len) else {
+                return Err(Error::Damaged);
+            };
+            let anchor = *first_pts.get_or_insert(raw_pts);
+            let pts_90k = i64::from(anchor) + i64::from(raw_pts.wrapping_sub(anchor));
+            set_pts.get_or_insert(pts_90k);
+
+            set_data.push(kind);
+            set_data.extend_from_slice(&(seg_len as u16).to_be_bytes());
+            set_data.extend_from_slice(body);
+            bytes = &bytes[13 + seg_len..];
+
+            if kind == 0x80 {
+                let pkt = Packet {
+                    track_id: 0,
+                    pts: set_pts.take(),
+                    dts: None,
+                    duration: 0,
+                    keyframe: true,
+                    pos: 0,
+                    data: huitzil_core::PacketBuf::from_vec(std::mem::take(&mut set_data)),
+                    side_data: Vec::new(),
+                    trim_start_samples: 0,
+                    trim_end_samples: 0,
+                };
+                subs.push(&pkt)?;
+            }
+        }
+        if !set_data.is_empty() {
+            let pkt = Packet {
+                track_id: 0,
+                pts: set_pts.take(),
+                dts: None,
+                duration: 0,
+                keyframe: true,
+                pos: 0,
+                data: huitzil_core::PacketBuf::from_vec(set_data),
+                side_data: Vec::new(),
+                trim_start_samples: 0,
+                trim_end_samples: 0,
+            };
+            subs.push(&pkt)?;
+        }
+        Ok(subs)
+    }
+
+    /// Configures whether PGS palette entries should be decoded as BT.2020 PQ (for UHD Blu-ray
+    /// HDR10/Dolby Vision discs) and mapped to sRGB against 203-nit graphics white.
+    pub fn set_pq_palette(&mut self, pq: bool) {
+        self.format.set_pq_palette(pq);
+        self.redraw = true;
+    }
+
     /// For the formats that are text: SRT, WebVTT, and the bare words of ASS without styles and effects.
     pub fn text(
         track: &Track,
         renderer: Box<dyn TextRenderer>,
         style: TextStyle,
     ) -> Result<Self, Error> {
-        let format = text::Text::new(track.codec.codec, renderer, style)?;
-        Self::with(track, Box::new(format))
+        let format = text::Text::new(
+            track.codec.codec,
+            track.language.as_deref(),
+            renderer,
+            style,
+        )?;
+        let mut subs = Self::with(track, Box::new(format))?;
+        if track.codec.codec == CodecId::Ass && !track.codec.extradata.is_empty() {
+            for ev in text::ass::lift_header_events(&track.codec.extradata) {
+                let w = Waiting {
+                    start: ev.start_us,
+                    end: Some(ev.end_us),
+                    data: ev.block,
+                    side_data: Vec::new(),
+                };
+                let b = w.bytes();
+                if subs.waiting.len() < MAX_WAITING_PACKETS
+                    && subs.bytes.saturating_add(b) <= MAX_WAITING_BYTES
+                {
+                    subs.bytes += b;
+                    let at = subs.waiting.partition_point(|x| x.start <= w.start);
+                    subs.waiting.insert(at, w);
+                }
+            }
+        }
+        Ok(subs)
     }
 
     fn with(track: &Track, format: Box<dyn Format>) -> Result<Self, Error> {
@@ -315,6 +437,7 @@ impl Subtitles {
             page: Page::default(),
             size: (0, 0),
             changed: false,
+            redraw: false,
         })
     }
 
@@ -369,7 +492,9 @@ impl Subtitles {
             }
         }
         let expired_until = self.page.until.filter(|&t| t <= time_us);
-        let mut stale = expired_until.is_some() || size != self.size && self.format.scales();
+        let mut stale = std::mem::take(&mut self.redraw)
+            || expired_until.is_some()
+            || size != self.size && self.format.scales();
         let mut last_start = None;
         let mut result = Ok(());
         // IMG-D02

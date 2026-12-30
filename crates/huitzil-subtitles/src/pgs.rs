@@ -54,6 +54,7 @@ pub struct Pgs {
     open: Option<(u16, Object)>,
     bytes: usize,
     scratch: Vec<Rgba>,
+    pq_palette: bool,
 }
 
 fn u16_at(d: &[u8], at: usize) -> Option<u16> {
@@ -68,8 +69,10 @@ impl Pgs {
         // PGS-D02
         if state == EPOCH_START {
             let scratch = std::mem::take(&mut self.scratch);
+            let pq_palette = self.pq_palette;
             *self = Self::default();
             self.scratch = scratch;
+            self.pq_palette = pq_palette;
         }
         self.canvas = (u16_at(d, 0)?, u16_at(d, 2)?);
         self.palette = palette;
@@ -278,7 +281,11 @@ impl Format for Pgs {
         if !self.placed.is_empty()
             && let Some(palette) = self.palettes.get(&self.palette)
         {
-            let colours = palette.map(|[y, cr, cb, a]| colour::from_ycbcr(y, cb, cr, a, hd));
+            let colours = if self.pq_palette {
+                palette.map(|[y, cr, cb, a]| colour::from_ycbcr_pq(y, cb, cr, a))
+            } else {
+                palette.map(|[y, cr, cb, a]| colour::from_ycbcr(y, cb, cr, a, hd))
+            };
             let mut scratch = std::mem::take(&mut self.scratch);
             // PGS-D08
             for p in &self.placed {
@@ -298,7 +305,13 @@ impl Format for Pgs {
     }
 
     fn reset(&mut self) {
+        let pq_palette = self.pq_palette;
         *self = Self::default();
+        self.pq_palette = pq_palette;
+    }
+
+    fn set_pq_palette(&mut self, pq: bool) {
+        self.pq_palette = pq;
     }
 }
 
