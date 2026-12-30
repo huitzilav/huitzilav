@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use huitzil_container::SeekOutcome;
 use huitzil_container::isobmff::Mp4Demuxer;
 use huitzil_container::mpegts::TsDemuxer;
+use huitzil_container::{RepairStats, SeekOutcome};
 use huitzil_core::{
     AllocError, Allocator, ByteSource, Diagnostic, IoError, Limits, Packet, PacketBuf, Rational,
     Track, TrackKind,
@@ -33,9 +33,12 @@ use listed::Listed;
 use reload::Diagnostics;
 mod opening;
 mod start;
+mod timings;
 use init::InitCache;
 use opening::OpeningRun;
 pub use start::OpenOptions;
+use timings::Marks;
+pub use timings::OpenTimings;
 #[cfg(test)]
 mod seek_parity;
 
@@ -139,6 +142,7 @@ struct SharedChain<F: SegmentFetcher> {
     seg_starts: VecDeque<(u64, usize)>,
     seg_source: Option<F::Source>,
     seg_pos: u64,
+    /// Belongs to `seg_pos`: a segment that goes on in the middle needs what was decrypted before.
     seg_decrypt: Option<SegDecrypt>,
     key_cache: std::collections::BTreeMap<String, [u8; 16]>,
     run_ended: bool,
@@ -154,6 +158,8 @@ struct SharedChain<F: SegmentFetcher> {
     pending_event: Option<Error>,
     /// Sequence number of the segment currently being read (for `HLS-D05` error context).
     current_sequence: Option<u64>,
+    marks: Marks,
+    repairs: RepairStats,
 }
 
 impl<F: SegmentFetcher> SharedChain<F> {
@@ -279,6 +285,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
                 self.init_source = None;
                 self.init_pending = false;
                 self.init_pos = 0;
+                Marks::set(&mut self.marks.init);
             }
 
             if self.run_ended {
@@ -345,7 +352,9 @@ impl<F: SegmentFetcher> SharedChain<F> {
                     (seg.uri.clone(), seg.byte_range, seg.sequence, aes)
                 };
                 self.current_sequence = Some(seg_seq);
-                if let Some((key_uri, iv_attr)) = aes_key_info {
+                if self.seg_pos > 0 && self.seg_decrypt.is_some() {
+                    // HLS-D17. Go on in the middle.
+                } else if let Some((key_uri, iv_attr)) = aes_key_info {
                     let key_bytes = self.fetch_aes128_key(&key_uri)?;
                     let iv = crate::aes128::parse_iv(iv_attr.as_deref(), seg_seq).map_err(|e| {
                         self.pending_event = Some(e);
@@ -408,25 +417,24 @@ impl<F: SegmentFetcher> SharedChain<F> {
                         .read_at(self.seg_pos, &mut cbuf);
                     match read_res {
                         Ok(n) if n > 0 => {
+                            Marks::set(&mut self.marks.first_byte);
                             self.seg_pos = self.seg_pos.saturating_add(n as u64);
                             let sd = self.seg_decrypt.as_mut().unwrap();
                             sd.dec.push(&cbuf[..n], &mut sd.plain);
                         }
                         Ok(_) => {
                             let sd = self.seg_decrypt.as_mut().unwrap();
+                            // Everything but the last block was handed out, so the next read goes on
+                            // behind this segment.
+                            sd.eof = true;
                             if let Err(e) = sd.dec.finish(&mut sd.plain) {
-                                self.seg_source = None;
-                                self.seg_decrypt = None;
-                                self.seg_pos = 0;
                                 self.pending_event = Some(e);
                                 return Err(IoError::Other("AES-128 decrypt error".into()));
                             }
-                            sd.eof = true;
                         }
                         Err(e) => {
+                            // HLS-D17, as below.
                             self.seg_source = None;
-                            self.seg_decrypt = None;
-                            self.seg_pos = 0;
                             return Err(self.segment_error(e));
                         }
                     }
@@ -449,6 +457,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
                     Ok(n) if n > 0 => {
                         self.active_seg_idx = self.seg_idx;
                         if self.seg_pos == 0 {
+                            Marks::set(&mut self.marks.first_byte);
                             if self.seg_starts.len() == MAX_SEG_STARTS {
                                 self.seg_starts.pop_front();
                             }
@@ -586,7 +595,15 @@ impl<F: SegmentFetcher, A: Allocator> InnerDemuxer<F, A> {
     ) -> Result<Option<Packet>, Error> {
         match self {
             Self::Empty => Ok(None),
-            Self::Mp4(d) => d.read_packet().map_err(|e| map_mp4_err(e, shared)),
+            Self::Mp4(d) => {
+                let before = d.repair_stats();
+                let result = d.read_packet().map_err(|e| map_mp4_err(e, shared));
+                let now = d.repair_stats();
+                let sum = &mut shared.borrow_mut().repairs;
+                sum.packets_sanitized += now.packets_sanitized - before.packets_sanitized;
+                sum.pts_repaired += now.pts_repaired - before.pts_repaired;
+                result
+            }
             Self::Ts(d) => d.read_packet().map_err(|e| map_ts_err(e, shared)),
         }
     }
@@ -764,6 +781,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         options: OpenOptions,
         mode: sound::Mode,
     ) -> Result<Self, Error> {
+        let marks = Marks::new(options.asked_at);
         let imports = options.imports;
         let seek_tolerance_us = i64::try_from(options.seek_tolerance_us).unwrap_or(i64::MAX);
         // HLS-D06: SAMPLE-AES and DRM key formats remain out of scope; AES-128 is supported.
@@ -821,6 +839,8 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             peek_pos: 0,
             pending_event: None,
             current_sequence: None,
+            marks,
+            repairs: RepairStats::default(),
             run: 0,
         }));
 
@@ -977,6 +997,9 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             return Err(Error::BehindWindow);
         }
         let result = self.read_joined();
+        if matches!(result, Ok(Some(_))) {
+            Marks::set(&mut self.shared.borrow_mut().marks.first_packet);
+        }
         self.behind = matches!(result, Err(Error::BehindWindow));
         if self.behind && self.sound.is_some() {
             // HLS-D44. The window needs both lists as they are now. An error comes back with the

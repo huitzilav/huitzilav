@@ -12,6 +12,9 @@ pub struct OpenOptions {
     pub seek_tolerance_us: u64,
     /// Time from the listed start. Seek to `start_us() + hint` after open.
     pub start_time_us: Option<i64>,
+    /// HLS-D46. When the host asked for the first list. [`OpenTimings`] count from here, or from
+    /// the open without it.
+    pub asked_at: Option<std::time::Instant>,
 }
 
 // HLS-D28: probe only the selected segment, then scan within the current snapshot.

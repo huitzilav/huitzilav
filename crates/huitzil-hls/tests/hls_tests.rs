@@ -12,7 +12,8 @@ use std::thread;
 
 use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, Packet};
 use huitzil_hls::{
-    Error, HlsDemuxer, Playlist, RequestKind, SeekOutcome, SegmentFetcher, SegmentRequest, parse,
+    Error, HlsDemuxer, MediaPlaylist, OpenOptions, Playlist, RequestKind, SeekOutcome,
+    SegmentFetcher, SegmentRequest, parse,
 };
 use huitzil_transport_http::{HttpConfig, HttpSource, Mode};
 
@@ -498,8 +499,10 @@ fn encrypted_playlist_returns_unsupported() {
     assert!(matches!(err, Error::Unsupported(_)));
 }
 
-#[test]
-fn aes128_encrypted_ts_vod_matches_plaintext_packets() {
+type Files = std::collections::HashMap<String, Vec<u8>>;
+
+/// The segments of `ts_vod` as they are and encrypted, each with a list of its own.
+fn encrypted_vod() -> (Files, [MediaPlaylist; 2]) {
     // Minimal FIPS 197 AES-128-CBC + PKCS#7 encryptor for test fixture encryption.
     const SBOX: [u8; 256] = [
         0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab,
@@ -590,7 +593,6 @@ fn aes128_encrypted_ts_vod_matches_plaintext_packets() {
         out
     };
 
-    // Read reference plaintext ts_vod packets.
     let ts_dir = fixtures_dir().join("ts_vod");
     let plain_m3u8 = fs::read(ts_dir.join("index.m3u8")).unwrap();
     let Playlist::Media(plain_pl) =
@@ -598,22 +600,9 @@ fn aes128_encrypted_ts_vod_matches_plaintext_packets() {
     else {
         panic!("expected media");
     };
-    let mut plain_demux = HlsDemuxer::open(
-        LocalFetcher::new(),
-        HeapAllocator,
-        Limits::default(),
-        plain_pl.clone(),
-    )
-    .unwrap();
-    let mut expected = Vec::new();
-    while let Some(p) = plain_demux.read_packet().unwrap() {
-        expected.push((p.track_id, p.pts, p.dts, p.data.as_slice().to_vec()));
-    }
-    assert!(!expected.is_empty());
-
     // Encrypt every segment with a 16-byte key and implicit sequence-number IV.
     let key: [u8; 16] = *b"HuitzilAes128Key";
-    let mut files: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    let mut files = Files::new();
     files.insert("https://example.test/key.bin".into(), key.to_vec());
     let mut enc_m3u8 = String::from(
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n\
@@ -626,52 +615,169 @@ fn aes128_encrypted_ts_vod_matches_plaintext_packets() {
         let cipher = encrypt_cbc(key, iv, &raw);
         let name = format!("seg{i}.ts");
         files.insert(format!("https://example.test/{name}"), cipher);
+        files.insert(format!("https://example.test/plain/{name}"), raw);
         enc_m3u8.push_str(&format!("#EXTINF:{},\n{name}\n", seg.duration_secs));
     }
     enc_m3u8.push_str("#EXT-X-ENDLIST\n");
 
-    struct MemSrc {
-        data: Vec<u8>,
-    }
-    impl ByteSource for MemSrc {
-        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
-            let start = (offset as usize).min(self.data.len());
-            let n = (self.data.len() - start).min(buf.len());
-            buf[..n].copy_from_slice(&self.data[start..start + n]);
-            Ok(n)
-        }
-        fn size(&self) -> Option<u64> {
-            Some(self.data.len() as u64)
-        }
-        fn seekable(&self) -> bool {
-            false
-        }
-    }
-    struct MemFetcher(std::collections::HashMap<String, Vec<u8>>);
-    impl SegmentFetcher for MemFetcher {
-        type Source = MemSrc;
-        fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Self::Source, IoError> {
-            let data = self
-                .0
-                .get(req.uri)
-                .ok_or_else(|| IoError::Other(format!("missing {}", req.uri)))?
-                .clone();
-            Ok(MemSrc { data })
-        }
-    }
-
-    let Playlist::Media(enc_pl) =
-        parse(enc_m3u8.as_bytes(), "https://example.test/index.m3u8").unwrap()
-    else {
-        panic!("expected media");
+    let plain = enc_m3u8.replace("#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n", "");
+    let list = |text: &str, address| {
+        let Playlist::Media(list) = parse(text.as_bytes(), address).unwrap() else {
+            panic!("expected media");
+        };
+        list
     };
-    let mut enc_demux =
-        HlsDemuxer::open(MemFetcher(files), HeapAllocator, Limits::default(), enc_pl).unwrap();
-    let mut actual = Vec::new();
-    while let Some(p) = enc_demux.read_packet().unwrap() {
-        actual.push((p.track_id, p.pts, p.dts, p.data.as_slice().to_vec()));
+    let lists = [
+        list(&plain, "https://example.test/plain/index.m3u8"),
+        list(&enc_m3u8, "https://example.test/index.m3u8"),
+    ];
+    (files, lists)
+}
+
+/// Forward only. `fail` cuts one segment once, `closed` refuses one as long as it is set.
+#[derive(Clone, Default)]
+struct MemFetcher(std::rc::Rc<MemState>);
+#[derive(Default)]
+struct MemState {
+    files: Files,
+    fail: std::cell::Cell<Option<(u64, u64)>>,
+    closed: std::cell::Cell<Option<u64>>,
+}
+struct MemSrc(Vec<u8>, Option<u64>);
+impl ByteSource for MemSrc {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        if self.1.is_some_and(|cut| offset >= cut) {
+            return Err(IoError::Other("cut".into()));
+        }
+        let start = (offset as usize).min(self.0.len());
+        let end = self.1.map_or(self.0.len(), |cut| cut as usize);
+        let n = (end - start).min(buf.len());
+        buf[..n].copy_from_slice(&self.0[start..start + n]);
+        Ok(n)
     }
-    assert_eq!(actual, expected);
+    fn size(&self) -> Option<u64> {
+        Some(self.0.len() as u64)
+    }
+    fn seekable(&self) -> bool {
+        false
+    }
+}
+impl SegmentFetcher for MemFetcher {
+    type Source = MemSrc;
+    fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Self::Source, IoError> {
+        let mut cut = None;
+        if let RequestKind::Media { sequence } = req.kind {
+            if self.0.closed.get() == Some(sequence) {
+                return Err(IoError::Other("refused".into()));
+            }
+            if let Some((n, at)) = self.0.fail.get()
+                && n == sequence
+            {
+                self.0.fail.set(None);
+                cut = Some(at);
+            }
+        }
+        let data = self.0.files.get(req.uri).expect("known address").clone();
+        Ok(MemSrc(data, cut))
+    }
+}
+type Shape = (u32, Option<i64>, Option<i64>, Vec<u8>);
+/// Reads up to `most` packets and passes over errors of the network, but not endlessly.
+fn shapes(d: &mut HlsDemuxer<MemFetcher, HeapAllocator>, most: usize) -> (Vec<Shape>, usize) {
+    let (mut out, mut errors) = (vec![], 0);
+    while out.len() < most {
+        match d.read_packet() {
+            Ok(Some(p)) => out.push((p.track_id, p.pts, p.dts, p.data.as_slice().to_vec())),
+            Ok(None) => break,
+            Err(Error::Io(_)) if errors < 10 => errors += 1,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    (out, errors)
+}
+
+#[test]
+fn aes128_like_the_plain_segments() {
+    let (files, lists) = encrypted_vod();
+    // Whole, then with a segment cut in the middle of a block, at a block and before its first byte (HLS-D17).
+    for fail in [None, Some((1, 8199)), Some((1, 8192)), Some((2, 0))] {
+        let [plain, encrypted] = lists.clone().map(|list| {
+            let net = MemFetcher(std::rc::Rc::new(MemState {
+                files: files.clone(),
+                ..Default::default()
+            }));
+            net.0.fail.set(fail);
+            let mut d =
+                HlsDemuxer::open(net, HeapAllocator, Limits::default(), list).expect("opens");
+            let (packets, errors) = shapes(&mut d, usize::MAX);
+            assert_eq!(errors, usize::from(fail.is_some()));
+            packets
+        });
+        assert!(plain.len() > 100);
+        assert!(
+            plain == encrypted,
+            "{fail:?}: {} {}",
+            plain.len(),
+            encrypted.len()
+        );
+    }
+}
+
+#[test]
+fn aes128_goes_on_after_a_failed_skip() {
+    let (files, lists) = encrypted_vod();
+    let [plain, encrypted] = lists.map(|mut list| {
+        list.end_list = false;
+        let net = MemFetcher(std::rc::Rc::new(MemState {
+            files: files.clone(),
+            ..Default::default()
+        }));
+        let state = net.0.clone();
+        let target = 1_000_000
+            * list.segments[..2]
+                .iter()
+                .map(|s| s.duration_secs as i64)
+                .sum::<i64>();
+        let mut d = HlsDemuxer::open(net, HeapAllocator, Limits::default(), list).expect("opens");
+        let (mut packets, _) = shapes(&mut d, 5);
+        state.closed.set(Some(2));
+        assert!(d.seek(d.start_us() + target + 500_000).is_err());
+        state.closed.set(None);
+        packets.extend(shapes(&mut d, 60).0);
+        packets
+    });
+    assert!(plain.len() > 60);
+    assert!(plain == encrypted);
+}
+
+#[test]
+fn times_of_the_opening() {
+    let (files, [plain, _]) = encrypted_vod();
+    let net = MemFetcher(std::rc::Rc::new(MemState {
+        files,
+        ..Default::default()
+    }));
+    let ago = std::time::Duration::from_millis(500);
+    let mut options = OpenOptions::default();
+    options.asked_at = std::time::Instant::now().checked_sub(ago);
+    let mut d = HlsDemuxer::open_with(net, HeapAllocator, Limits::default(), plain, options)
+        .expect("opens");
+    let t = d.open_timings();
+    assert!(t.playlist_us >= Some(500_000) && t.first_segment_byte_us >= t.playlist_us);
+    // TS has no setup segment.
+    assert_eq!((t.init_us, t.first_packet_us), (None, None));
+    d.read_packet().unwrap().unwrap();
+    let first = d.open_timings();
+    assert!(first.first_packet_us >= t.first_segment_byte_us);
+    d.read_packet().unwrap().unwrap();
+    assert_eq!(d.open_timings(), first);
+
+    let mut d = open_fixture("fmp4_vod", "");
+    d.read_packet().unwrap().unwrap();
+    let t = d.open_timings();
+    assert_eq!(t.playlist_us, None); // nobody said when it was asked for
+    assert!(t.init_us.is_some() && t.init_us <= t.first_segment_byte_us);
+    assert_eq!(d.repair_stats(), Default::default());
 }
 
 #[test]

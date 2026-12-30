@@ -234,3 +234,11 @@ See sound_growth, sound_rolling, sound_late_seek, sound_reload_errors and list_w
 
 Before opening or seeking the picture, announce a likely sound segment and its uncached map.
 A host can overlap both downloads. Match the actual request before using either response. See sound_hints.
+
+## HLS-D46 — Where the time of the opening goes
+
+`HlsDemuxer::open_timings` gives four times, all in microseconds from the start of the open (`OpenOptions::asked_at`, or the call itself): when the lists were read, when the
+setup segment was read, when the first byte of the first media segment came, and when the first packet was ready. A step that never came is `None`, a list without a setup
+segment for example. Only the first run of each step counts, so a later skip changes nothing.
+
+Tests: times_of_the_opening

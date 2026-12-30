@@ -16,6 +16,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
                 track: None,
             });
             self.seg_source = None;
+            self.seg_decrypt = None;
             self.seg_pos = 0;
             self.seg_idx += 1;
             self.run_ended = true;
@@ -56,6 +57,7 @@ pub(super) fn detect_run<F: SegmentFetcher>(
         );
         let starts = std::mem::take(&mut st.seg_starts);
         let sequence = st.current_sequence;
+        let decrypt = st.seg_decrypt.take();
         move |st: &mut SharedChain<F>| {
             st.run_map = map;
             (st.init_pending, st.init_pos) = init;
@@ -66,6 +68,7 @@ pub(super) fn detect_run<F: SegmentFetcher>(
             st.seg_starts = starts;
             st.current_sequence = sequence;
             st.seg_source = None;
+            st.seg_decrypt = decrypt;
         }
     });
     st.reset_for_run(start);

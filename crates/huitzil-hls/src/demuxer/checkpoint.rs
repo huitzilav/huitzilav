@@ -21,6 +21,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
         );
         let peek = (std::mem::take(&mut self.peek_buf), self.peek_pos);
         let starts = std::mem::take(&mut self.seg_starts);
+        let decrypt = self.seg_decrypt.take();
         move |s| {
             // Drop the failed sources. HLS-D17 resumes the old streams by offset.
             s.init_source = None;
@@ -33,6 +34,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
             }
             (s.run, s.run_first_idx, s.run_ended, s.current_sequence) = run;
             (s.seg_idx, s.active_seg_idx, s.seg_pos, s.virtual_pos) = cursor;
+            s.seg_decrypt = decrypt;
             (s.peek_buf, s.peek_pos) = peek;
             s.seg_starts = starts;
         }
