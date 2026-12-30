@@ -1,7 +1,7 @@
 # Benchmarks
 
 What HuitzilAV does quicker than other readers, what it does slower, and how it was measured. Three comparisons are here:
-[FFmpeg on a PC](#ffmpeg), [FFmpeg on a small processor](#files-on-a-small-processor) and [Android's players](#android-media3) on a phone. Results for single parts of the network code are in
+[FFmpeg on a PC](#ffmpeg), [FFmpeg on a small processor](#files-on-a-small-processor) (also [for sound](#decoding-sound-on-a-small-processor)) and [Android's players](#android-media3) on a phone. Results for single parts of the network code are in
 [line-speed.md](line-speed.md), [http2.md](http2.md), [http3.md](http3.md), [long-mp4.md](long-mp4.md) and [own-connections.md](own-connections.md).
 
 Keep in mind:
@@ -78,6 +78,23 @@ The first picture of a two-hour film (6.6 GB) took **0.9** / 42 ms in an MKV and
 
 - Most of what is left is the system copying the file. Reading it without looking inside takes 0.5 s for the 552 MB.
 - While a film plays, that is 0.1 to 0.3 % of one small core for 1080p, and 0.8 % for 4K.
+
+## Decoding sound on a small processor
+
+Measured on 2026-12-29 on the same small core. One minute of music in each format, all packets in memory, one thread. Medians of 3 runs in turn. Processor time, HuitzilAV / FFmpeg 9.1 with its own decoders:
+
+| Format | Stereo | 5.1 |
+|---|---|---|
+| ALAC, 24 bits | **0.39** / 0.70 s | **1.19** / 1.96 s |
+| FLAC, 24 bits | 0.21 / **0.20** s | **0.64** / 0.72 s |
+| MP2, 256 kbit/s | **0.11** / 0.23 s | |
+| MP3, 192 kbit/s | **0.22** / 0.28 s | |
+| Vorbis, 116 and 320 kbit/s | 0.24 / **0.19** s | 0.87 / **0.65** s |
+| Opus, 130 and 366 kbit/s | 0.52 / **0.45** s | 1.56 / **1.24** s |
+
+- The most expensive one, Opus 5.1, takes 2.6 % of one small core while a film plays.
+- FFmpeg has parts written by hand for ARM. HuitzilAV leaves the vector instructions to the compiler.
+- HuitzilAV always hands out interleaved floating-point samples, FFmpeg what each decoder makes. For PCM that is most of the work: 0.11 / 0.04 s for 5.1.
 
 ## Android: Media3
 
