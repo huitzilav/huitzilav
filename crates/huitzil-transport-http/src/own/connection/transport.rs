@@ -22,16 +22,58 @@ pub(crate) fn direct(
     (d.register_shutdown)(Arc::downgrade(&shutdown))?;
     let conn =
         Conn::connected(&t, tcp, rtt, network, until, false).map_err(|e| error(e, d.timeout))?;
-    Ok(Box::new(Direct {
-        conn,
-        _shutdown: shutdown,
-        buffers: LazyBuffers::new(d.config.input_buffer_size(), d.config.output_buffer_size()),
-    }))
+    Ok(Direct::boxed(conn, shutdown, d.config))
 }
+
+/// A connection for playlists and segments, by what the server chose to speak.
+#[cfg(feature = "http2")]
+pub(crate) enum PartDial {
+    /// With the time of a round trip.
+    Http2(crate::own::Session, Duration),
+    /// As `direct` would have made it.
+    Http1(Box<dyn Transport>),
+}
+
+/// Offers HTTP/2 and HTTP/1.1. `config` is that of the agent that gets an HTTP/1.1 connection.
+#[cfg(feature = "http2")]
+pub(crate) fn dial_part(
+    network: &crate::Network,
+    uri: &Uri,
+    until: Instant,
+    stream_window: u32,
+    config: &ureq::config::Config,
+) -> io::Result<PartDial> {
+    let t = Target::endpoint(uri.clone()).ok_or(io::ErrorKind::InvalidInput)?;
+    let addresses: Vec<_> = (t.host.as_str(), t.port).to_socket_addrs()?.collect();
+    let (tcp, rtt) = network.dialer.connect(&t.host, t.port, &addresses, until)?;
+    let shutdown = Arc::new(tcp.try_clone()?);
+    let conn = Conn::connected(&t, tcp, rtt, network, until, true)?;
+    if !conn.multiplexed() {
+        return Ok(PartDial::Http1(Direct::boxed(conn, shutdown, config)));
+    }
+    let link = Arc::new(conn).into_session(stream_window);
+    let link = link.map_err(|_| io::ErrorKind::NotConnected)?;
+    Ok(PartDial::Http2(link.session, link.rtt))
+}
+
 struct Direct {
     conn: Conn,
     _shutdown: Arc<dyn ShutdownHandle>,
     buffers: LazyBuffers,
+}
+impl Direct {
+    fn boxed(
+        conn: Conn,
+        shutdown: Arc<dyn ShutdownHandle>,
+        config: &ureq::config::Config,
+    ) -> Box<dyn Transport> {
+        let (input, output) = (config.input_buffer_size(), config.output_buffer_size());
+        Box::new(Self {
+            conn,
+            _shutdown: shutdown,
+            buffers: LazyBuffers::new(input, output),
+        })
+    }
 }
 impl std::fmt::Debug for Direct {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -225,6 +225,81 @@ pub(crate) fn check_lost(source: &mut HttpSource, monitor: &TransportMonitor) {
     assert_eq!(error, Some(HttpErrorKind::StreamLost { at }));
 }
 
+/// HTTP-D109: it takes neither the 30 s after which a request counts as lost nor another protocol.
+#[test]
+fn a_dead_connection_costs_a_moment() {
+    quick(Duration::from_secs(1), || {
+        let s = server(true, 30_000);
+        s.fetch("/one");
+        s.log.forgotten.store(1, Relaxed);
+        let start = Instant::now();
+        s.fetch("/two");
+        s.fetch("/three");
+        assert_eq!(s.log.accepted.load(Relaxed), 2);
+        assert_eq!(s.log.classic.load(Relaxed), 0);
+        (start.elapsed(), ())
+    });
+}
+
+/// HTTP-D109: a server that takes its time still answers pings, so it keeps its connection.
+#[test]
+fn a_slow_server_keeps_its_connection() {
+    let s = server(true, 1000);
+    s.fetch("/one");
+    let (_, stats) = s.part("/never", 1 << 20);
+    // Then the request went out once more, over HTTP/1.1.
+    assert_eq!(s.log.accepted.load(Relaxed), 2);
+    assert_eq!(s.log.classic.load(Relaxed), 1);
+    assert_eq!(stats.stats().requests, 2);
+}
+
+/// HTTP-D109: the next request doesn't wait on a connection that let one down.
+#[test]
+fn a_connection_that_ran_into_a_timeout_is_closed() {
+    let s = server(true, 300);
+    s.part("/never", 1 << 20);
+    let closed = |n| {
+        let start = Instant::now();
+        while s.log.closed_by_client.load(Relaxed) < n {
+            assert!(start.elapsed() < Duration::from_secs(5), "{n}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    closed(1);
+    let (mut source, monitor) = s.part("/stall", 1 << 20);
+    check_lost(&mut source, &monitor);
+    drop(source);
+    closed(2);
+    s.fetch("/two");
+    // One of them for the first request over HTTP/1.1.
+    assert_eq!(s.log.accepted.load(Relaxed), 4);
+}
+
+/// HTTP-D107: what a foreign host does over HTTP/1.1 says nothing about the first request.
+#[test]
+fn a_redirect_into_the_fallback_keeps_the_login() {
+    let foreign = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let s = server(true, 3000);
+    let target = format!("http://{}/x", foreign.local_addr().unwrap());
+    *s.log.parts.location.lock().unwrap() = target.clone();
+    let answers = thread::spawn(move || {
+        let mut r = BufReader::new(foreign.accept().unwrap().0);
+        let mut request = String::new();
+        while !request.ends_with("\r\n\r\n") {
+            assert_ne!(r.read_line(&mut request).unwrap(), 0);
+        }
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {SMALL}\r\n\r\n");
+        r.get_mut().write_all(head.as_bytes()).unwrap();
+        r.get_mut().write_all(&bytes(0, SMALL)).unwrap();
+        request.to_lowercase()
+    });
+    let (mut source, _) = s.part("/away", 1 << 20);
+    check_part(&mut source, 0, SMALL, true);
+    assert_eq!(source.final_url(), target);
+    assert!(!source.part_trusted());
+    assert!(!answers.join().unwrap().contains("x-login"));
+}
+
 /// HTTP-D108.
 #[test]
 fn an_answer_that_nobody_reads_stays_within_its_buffer() {
@@ -265,6 +340,16 @@ fn a_large_buffer_lets_much_be_under_way() {
         let window = s.log.parts.window.load(Relaxed);
         assert!((least..=most).contains(&window), "{buffer}: {window}");
     }
+}
+
+/// HTTP-D110.
+#[test]
+fn a_server_without_http2_is_asked_once() {
+    let s = server(false, 3000);
+    for _ in 0..5 {
+        s.fetch("/one");
+    }
+    assert_eq!(s.log.accepted.load(Relaxed), 1);
 }
 
 /// HTTP-D111.

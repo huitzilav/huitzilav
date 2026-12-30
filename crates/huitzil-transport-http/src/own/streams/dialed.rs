@@ -20,7 +20,7 @@ impl Dialed {
     }
     pub fn into_link(self) -> Result<Link, Failure> {
         match self {
-            Self::Tcp(c) => c.into_session(),
+            Self::Tcp(c) => c.into_session(crate::h2::STREAM_WINDOW),
             #[cfg(feature = "http3")]
             Self::Quic(h) => Ok(Link {
                 rtt: h.rtt,

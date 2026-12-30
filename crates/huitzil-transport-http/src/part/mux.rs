@@ -1,326 +1,264 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Multiplexed HTTP/2 and HTTP/3 transport for `HttpPart` (HLS playlists and segments).
+//! Multiplexed HTTP/2 and HTTP/3 transport for `HttpPart` (HLS playlists and segments), HTTP-D107.
 use super::HttpPart;
-use crate::http::{InterruptInner, StatsInner};
-use crate::own::Session;
+use crate::h2::StreamError;
+use crate::http::InterruptInner;
 use crate::redirect::{self, MAX_REDIRECTS};
-use crate::{Backend, HttpClient, HttpErrorKind, HttpSource, Mode};
+use crate::{Backend, HttpErrorKind, HttpSource, Mode};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use huitzil_core::IoError;
-use std::io;
-use std::net::ToSocketAddrs;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Release};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 use ureq::http::Uri;
 
+mod dial;
 mod pool;
 mod stream;
+use dial::Target;
 pub(crate) use pool::MuxPool;
 use pool::{PartSession, stream_window};
 pub(crate) use stream::MuxReader;
 use stream::Stream;
 
-fn dial_session(
-    client: &HttpClient,
-    host: &str,
-    port: u16,
-    allow_h3: bool,
-    stream_window: u32,
-    until: Instant,
-    stats: &Arc<StatsInner>,
-) -> io::Result<Option<Arc<PartSession>>> {
-    #[cfg(feature = "http3")]
-    let h3_offer = if allow_h3 {
-        client
-            .alternatives
-            .find(host, port, std::time::SystemTime::now(), Instant::now())
-            .filter(|o| o.handshake.is_some())
-    } else {
-        None
-    };
-    #[cfg(not(feature = "http3"))]
-    let _ = (allow_h3, stats);
-
-    #[cfg(feature = "http3")]
-    let want_h3 = h3_offer.is_some();
-    #[cfg(not(feature = "http3"))]
-    let want_h3 = false;
-
-    if let Some(session) = client.mux.get(host, port, stream_window, want_h3) {
-        return Ok(Some(session));
-    }
-
-    #[cfg(feature = "http3")]
-    if let Some(offer) = h3_offer
-        && let Ok(session) = dial_h3(client, host, port, offer.port, stream_window, until, stats)
-    {
-        client.mux.put(host.to_owned(), port, session.clone());
-        return Ok(Some(session));
-    }
-
-    // Dial TCP + TLS with ALPN h2, http/1.1.
-    let addresses: Vec<_> = (host, port).to_socket_addrs()?.collect();
-    let (tcp, rtt) = client
-        .network
-        .dialer
-        .connect(host, port, &addresses, until)?;
-    tcp.set_nodelay(true)?;
-    let cfg = crate::own::h2_config(&client.network)
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-    let server_name = host
-        .to_owned()
-        .try_into()
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let mut tls = rustls::ClientConnection::new(cfg, server_name)
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    let mut transport = crate::tls_record::Handshake::with_deadline(&tcp, until);
-    while tls.is_handshaking() {
-        tls.complete_io(&mut transport)?;
-    }
-    if tls.alpn_protocol() != Some(b"h2") {
-        return Ok(None);
-    }
-    let session = Session::H2(crate::h2::Session::start(tcp, tls, rtt, stream_window)?);
-    let session = Arc::new(PartSession::new(session, stream_window));
-    client.mux.put(host.to_owned(), port, session.clone());
-    Ok(Some(session))
-}
-
-#[cfg(feature = "http3")]
-fn dial_h3(
-    client: &HttpClient,
-    host: &str,
-    port: u16,
-    h3_port: u16,
-    stream_window: u32,
-    until: Instant,
-    stats: &Arc<StatsInner>,
-) -> io::Result<Arc<PartSession>> {
-    let addresses: Vec<_> = (host, h3_port).to_socket_addrs()?.collect();
-    let tls = crate::own::quic_config(&client.network)
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-    let name = host.to_owned();
-    let st = stats.clone();
-    let res = client
-        .network
-        .dialer
-        .open(host, h3_port, &addresses, until, move |addr, left| {
-            let until = Instant::now() + left;
-            crate::h3::connect(addr, &name, tls.clone(), until, st.clone(), stream_window)
-        });
-    match res {
-        Ok((handshaken, took)) => {
-            client
-                .alternatives
-                .connected(host, port, h3_port, took, Instant::now());
-            let session = Session::H3(crate::h3::Session::start(handshaken)?);
-            Ok(Arc::new(PartSession::new(session, stream_window)))
-        }
-        Err(e) => {
-            client
-                .alternatives
-                .failed(host, port, Some(h3_port), Instant::now());
-            Err(e)
-        }
-    }
-}
-
-#[cfg(feature = "http3")]
-fn learn_alt_svc(
-    client: &HttpClient,
-    host: &str,
-    port: u16,
-    headers: &HeaderMap,
-    stream_window: u32,
-    stats: &Arc<StatsInner>,
-) {
-    let values = headers.get_all("alt-svc").iter().map(|v| v.as_bytes());
-    let age = headers
-        .get("age")
-        .and_then(|v| v.to_str().ok()?.trim().parse().ok())
-        .unwrap_or(0);
-    let now_sys = std::time::SystemTime::now();
-    let now = Instant::now();
-    client.alternatives.learn(host, port, values, age, now_sys);
-    if let Some(h3_port) = client.alternatives.unproven(host, port, now_sys, now) {
-        let client = client.clone();
-        let host = host.to_owned();
-        let stats = stats.clone();
-        let _ = std::thread::Builder::new()
-            .name("hz-h3-probe".into())
-            .spawn(move || {
-                let until = Instant::now() + crate::alternatives::PATIENCE;
-                if let Ok(session) =
-                    dial_h3(&client, &host, port, h3_port, stream_window, until, &stats)
-                {
-                    client.mux.put(host, port, session);
-                }
-            });
-    }
-}
+/// How often a request goes to another connection after one that others used before.
+const TRIES: usize = 3;
 
 /// Try opening an `HttpPart` over a shared multiplexed HTTP/2 or HTTP/3 session.
-/// Returns `Ok(None)` when the request should fall back to the HTTP/1.1 `ureq` path.
+/// Returns `Ok(None)` when the request should fall back to the HTTP/1.1 `ureq` path, which then
+/// starts at the first address again.
 pub(super) fn try_open(part: &HttpPart) -> Result<Option<HttpSource>, IoError> {
     if part.mode != Mode::Progressive || !part.cfg.http2 || part.cfg.proxy.is_some() {
         return Ok(None);
     }
-    let interrupter = part
-        .cfg
-        .interrupter
-        .as_ref()
-        .map(|i| i.inner.clone())
-        .unwrap_or_else(|| Arc::new(InterruptInner::new()));
-    let mut current_uri: Uri = match part.cfg.url.parse() {
-        Ok(u) => u,
-        Err(_) => return Ok(None),
+    let Ok(url) = part.cfg.url.parse::<Uri>() else {
+        return Ok(None);
     };
-    let origin_uri = part
-        .cancel
-        .part
-        .as_ref()
-        .map(|p| p.uri.clone())
-        .unwrap_or_else(|| current_uri.clone());
-    let mut trusted = redirect::allow_hop(&origin_uri, &origin_uri, &current_uri, true);
-    if let Some(p) = &part.cancel.part {
-        if !trusted {
-            p.trusted.store(false, Release);
+    Opening::new(part).follow(url)
+}
+
+/// One part on its way to an answer.
+struct Opening<'a> {
+    part: &'a HttpPart,
+    interrupter: Arc<InterruptInner>,
+    login: Vec<(String, String)>,
+    stream_window: u32,
+}
+
+/// What became of a request.
+enum Outcome {
+    Answer(StatusCode, HeaderMap),
+    /// Another connection was there first.
+    Overtaken(Arc<PartSession>),
+    /// The connection has ended.
+    Gone,
+    Failed,
+}
+
+impl<'a> Opening<'a> {
+    fn new(part: &'a HttpPart) -> Self {
+        let interrupter = part.cfg.interrupter.as_ref().map(|i| i.inner.clone());
+        let login = if part.cancel.shared {
+            part.cancel.request_login().snapshot().1
+        } else {
+            let auth = part.cfg.auth.as_ref();
+            auth.map(|a| a.headers()).unwrap_or_default()
+        };
+        let buffer = part.cancel.capacity(part.cfg.stream_buffer as usize);
+        Self {
+            part,
+            interrupter: interrupter.unwrap_or_else(|| Arc::new(InterruptInner::new())),
+            login,
+            stream_window: stream_window(buffer),
         }
-        trusted &= p.trusted.load(Acquire);
     }
-    let auth = if part.cancel.shared {
-        part.cancel.request_login().snapshot().1
-    } else {
-        part.cfg
-            .auth
-            .as_ref()
-            .map(|a| a.headers())
-            .unwrap_or_default()
-    };
-    let connect_timeout = Duration::from_millis(u64::from(part.cfg.connect_timeout_ms).max(1));
-    let read_timeout = Duration::from_millis(u64::from(part.cfg.read_timeout_ms).max(1));
 
-    let stream_buffer = part.cfg.stream_buffer as usize;
-    let stream_window = stream_window(part.cancel.capacity(stream_buffer));
-
-    for _ in 0..=MAX_REDIRECTS {
-        if part.cancel.is_cancelled() {
-            return Err(IoError::Aborted);
-        }
-        if interrupter.is_interrupted() {
-            return Err(IoError::Interrupted);
-        }
-        if current_uri.scheme_str() != Some("https") {
-            return Ok(None);
-        }
-        let Some(host) = current_uri.host() else {
-            return Ok(None);
-        };
-        let port = current_uri.port_u16().unwrap_or(443);
-        let until = Instant::now() + connect_timeout;
-        let Ok(Some(session)) = dial_session(
-            &part.client,
-            host,
-            port,
-            part.cfg.http3,
-            stream_window,
-            until,
-            &part.stats,
-        ) else {
-            return Ok(None);
-        };
-        let mut req = Request::builder()
-            .method("GET")
-            .uri(current_uri.to_string());
-        for (k, v) in part.cfg.headers.iter().chain(&auth) {
-            if (trusted || k.eq_ignore_ascii_case("user-agent"))
-                && let (Ok(name), Ok(val)) = (
-                    HeaderName::from_bytes(k.as_bytes()),
-                    HeaderValue::from_str(v),
-                )
-            {
-                req = req.header(name, val);
-            }
-        }
-        let Ok(req) = req.body(()) else {
-            return Ok(None);
-        };
-        let sent = Stream::send(session, req, &part.cancel, stream_buffer, &part.stats);
-        let Some(stream) = sent else {
-            return Ok(None);
-        };
-        let deadline = Instant::now() + read_timeout;
-        let (status, headers) = loop {
-            match stream.head() {
-                Some(Ok(head)) => break head,
-                Some(Err(_)) => return Ok(None),
-                None => {}
-            }
-            if part.cancel.is_cancelled() {
-                return Err(IoError::Aborted);
-            }
-            if interrupter.is_interrupted() {
-                return Err(IoError::Interrupted);
-            }
-            if Instant::now() >= deadline {
-                return Ok(None);
-            }
-        };
-        #[cfg(feature = "http3")]
-        if part.cfg.http3 && !stream.session.quic() {
-            learn_alt_svc(
-                &part.client,
-                host,
-                port,
-                &headers,
-                stream_window,
-                &part.stats,
-            );
-        }
-        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
-            let Some(loc) = headers.get("location").and_then(|v| v.to_str().ok()) else {
+    /// Follows redirects (HTTP-D50). Whether the login may still go along is only for this attempt: the
+    /// fallback begins at the first address again and finds out by itself.
+    fn follow(self, mut uri: Uri) -> Result<Option<HttpSource>, IoError> {
+        let shared = self.part.cancel.part.as_ref();
+        let origin = shared.map_or_else(|| uri.clone(), |p| p.uri.clone());
+        let mut trusted = redirect::allow_hop(&origin, &origin, &uri, true)
+            && shared.is_none_or(|p| p.trusted.load(Acquire));
+        for _ in 0..=MAX_REDIRECTS {
+            self.check()?;
+            let Some((stream, status, headers)) = self.ask(&uri, trusted)? else {
                 return Ok(None);
             };
-            let Some(next) = redirect::resolve(&current_uri, loc) else {
-                return Ok(None);
-            };
-            if !redirect::allow_hop(&origin_uri, &current_uri, &next, true) {
-                trusted = false;
-                if let Some(p) = &part.cancel.part {
-                    p.trusted.store(false, Release);
-                }
+            if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+                let location = headers.get("location").and_then(|v| v.to_str().ok());
+                let Some(next) = location.and_then(|to| redirect::resolve(&uri, to)) else {
+                    return Ok(None);
+                };
+                trusted &= redirect::allow_hop(&origin, &uri, &next, true);
+                uri = next;
+                continue;
             }
-            current_uri = next;
-            continue;
+            if status != StatusCode::OK {
+                let error = HttpErrorKind::Status(status.as_u16());
+                self.part.stats.set_error(error);
+                return Ok(None);
+            }
+            if let Some(p) = shared.filter(|_| !trusted) {
+                p.trusted.store(false, Release);
+            }
+            return Ok(Some(self.source(&uri, stream, &headers)));
         }
-        if status != StatusCode::OK {
-            part.stats.set_error(HttpErrorKind::Status(status.as_u16()));
-            return Ok(None);
-        }
+        Ok(None)
+    }
+
+    fn source(self, uri: &Uri, stream: Stream, headers: &HeaderMap) -> HttpSource {
         let size = headers
             .get("content-length")
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok());
-        let reader = MuxReader {
-            stream,
-            size,
-            pos: 0,
-            current: Bytes::new(),
-            cancel: part.cancel.clone(),
-            interrupter: interrupter.clone(),
-            patience: read_timeout,
+        let config = &self.part.client.config;
+        let patience = match config.stall_timeout_ms {
+            0 => config.read_timeout_ms,
+            ms => ms,
         };
-        return Ok(Some(HttpSource {
-            final_url: current_uri.to_string(),
+        let cancel = &self.part.cancel;
+        HttpSource {
+            final_url: uri.to_string(),
             size,
             seekable: false,
-            backend: Backend::Multiplexed(reader),
-            stats: part.stats.clone(),
-            cancel: part.cancel.clone(),
-            interrupter,
-        }));
+            backend: Backend::Multiplexed(MuxReader {
+                stream,
+                size,
+                pos: 0,
+                current: Bytes::new(),
+                cancel: cancel.clone(),
+                interrupter: self.interrupter.clone(),
+                patience: Duration::from_millis(patience.into()),
+            }),
+            stats: self.part.stats.clone(),
+            cancel: cancel.clone(),
+            interrupter: self.interrupter,
+        }
     }
-    Ok(None)
+
+    fn check(&self) -> Result<(), IoError> {
+        if self.part.cancel.is_cancelled() {
+            return Err(IoError::Aborted);
+        }
+        if self.interrupter.is_interrupted() {
+            return Err(IoError::Interrupted);
+        }
+        Ok(())
+    }
+
+    fn request(&self, uri: &Uri, trusted: bool) -> Option<Request<()>> {
+        let mut request = Request::builder().method("GET").uri(uri.to_string());
+        for (k, v) in self.part.cfg.headers.iter().chain(&self.login) {
+            if (trusted || k.eq_ignore_ascii_case("user-agent"))
+                && let Ok(name) = HeaderName::from_bytes(k.as_bytes())
+                && let Ok(value) = HeaderValue::from_str(v)
+            {
+                request = request.header(name, value);
+            }
+        }
+        request.body(()).ok()
+    }
+
+    /// The answer from this address, whatever it says. `None` is for the fallback.
+    fn ask(
+        &self,
+        uri: &Uri,
+        trusted: bool,
+    ) -> Result<Option<(Stream, StatusCode, HeaderMap)>, IoError> {
+        let Some(target) = Target::new(self.part, uri, self.stream_window) else {
+            return Ok(None);
+        };
+        let Some((mut session, mut reused)) = target.session() else {
+            return Ok(None);
+        };
+        for _ in 0..TRIES {
+            let Some(request) = self.request(uri, trusted) else {
+                return Ok(None);
+            };
+            let before = session.received();
+            let buffer = self.part.cfg.stream_buffer as usize;
+            let (cancel, stats) = (&self.part.cancel, &self.part.stats);
+            let sent = Stream::send(session.clone(), request, cancel, buffer, stats);
+            let outcome = match &sent {
+                Some(stream) if reused => self.wait(stream, Some((&target, before)))?,
+                Some(stream) => self.wait(stream, None)?,
+                None => Outcome::Gone,
+            };
+            (session, reused) = match outcome {
+                Outcome::Answer(status, headers) => {
+                    #[cfg(feature = "http3")]
+                    if !session.quic() {
+                        target.learn(&headers);
+                    }
+                    return Ok(sent.map(|stream| (stream, status, headers)));
+                }
+                Outcome::Overtaken(other) => (other, false),
+                // The server may have closed it just when the request went out.
+                Outcome::Gone if reused => {
+                    session.retire();
+                    match target.session() {
+                        Some(next) => next,
+                        None => return Ok(None),
+                    }
+                }
+                Outcome::Gone | Outcome::Failed => return Ok(None),
+            };
+        }
+        Ok(None)
+    }
+
+    /// Waits for the head of an answer. A connection that others used before may be dead by now
+    /// (HTTP-D109). `kept` has what it had received before this request.
+    fn wait(&self, stream: &Stream, kept: Option<(&Target, u64)>) -> Result<Outcome, IoError> {
+        let start = Instant::now();
+        let patience = Duration::from_millis(self.part.client.config.read_timeout_ms.into());
+        let session = &stream.session;
+        let soon = Duration::from_millis(100).max(4 * session.rtt);
+        let mut beside = None;
+        if kept.is_some() {
+            session.ping();
+        }
+        loop {
+            match stream.head() {
+                Some(Ok((status, headers))) => return Ok(Outcome::Answer(status, headers)),
+                Some(Err(StreamError::GoAway | StreamError::Lost)) => return Ok(Outcome::Gone),
+                Some(Err(_)) => return Ok(Outcome::Failed),
+                None => {}
+            }
+            self.check()?;
+            let silent = start.elapsed();
+            if silent >= patience {
+                session.retire();
+                return Ok(Outcome::Failed);
+            }
+            // Anything that comes, also just the answer to the ping, shows that it is the server that
+            // takes its time.
+            let Some((target, _)) = kept.filter(|(_, before)| session.received() == *before) else {
+                continue;
+            };
+            if silent < soon {
+                continue;
+            }
+            if let Some(other) = target.pooled().filter(|s| !Arc::ptr_eq(s, session)) {
+                session.retire();
+                return Ok(Outcome::Overtaken(other));
+            }
+            let dialed = beside.get_or_insert_with(|| target.beside(session));
+            let dialed = match dialed.try_recv() {
+                Err(TryRecvError::Empty) => continue,
+                other => other.ok().flatten(),
+            };
+            session.retire();
+            return Ok(match dialed {
+                Some(other) => {
+                    target.keep(&other);
+                    Outcome::Overtaken(other)
+                }
+                None => Outcome::Failed,
+            });
+        }
+    }
 }

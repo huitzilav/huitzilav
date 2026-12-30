@@ -33,6 +33,12 @@ impl Key {
             details.config.proxy().cloned(),
         ))
     }
+
+    /// Without a proxy.
+    #[cfg(feature = "http2")]
+    pub fn direct(uri: &ureq::http::Uri) -> Option<Self> {
+        Some(Self(uri.scheme()?.clone(), uri.authority()?.clone(), None))
+    }
 }
 
 pub(crate) struct Socket {

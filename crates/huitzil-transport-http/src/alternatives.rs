@@ -20,6 +20,13 @@ pub(crate) struct Offer {
     pub handshake: Option<Duration>,
 }
 
+impl Offer {
+    /// It has worked, and nothing has raised a doubt since.
+    pub fn settled(&self) -> bool {
+        self.handshake.is_some_and(|took| !took.is_zero())
+    }
+}
+
 struct Service {
     port: u16,
     until: SystemTime,
@@ -132,6 +139,24 @@ impl Alternatives {
     /// The port to try if it isn't known yet whether that works. Only one caller gets it, who then
     /// reports `connected` or `failed`.
     pub fn unproven(&self, host: &str, port: u16, now: SystemTime, clock: Instant) -> Option<u16> {
+        self.ask(host, port, now, clock, |handshake| handshake.is_none())
+    }
+
+    /// The same, also after `doubt`. Parts make no connections over QUIC until that is settled.
+    pub fn unsettled(&self, host: &str, port: u16, now: SystemTime, clock: Instant) -> Option<u16> {
+        self.ask(host, port, now, clock, |handshake| {
+            handshake.is_none_or(|took| took.is_zero())
+        })
+    }
+
+    fn ask(
+        &self,
+        host: &str,
+        port: u16,
+        now: SystemTime,
+        clock: Instant,
+        open: impl Fn(Option<Duration>) -> bool,
+    ) -> Option<u16> {
         let mut entries = self.entries();
         let i = position(&entries, host, port)?;
         let entry = &mut entries[i];
@@ -139,7 +164,7 @@ impl Alternatives {
             return None;
         }
         let service = entry.service.as_mut()?;
-        if service.until <= now || service.handshake.is_some() || service.asked {
+        if service.until <= now || !open(service.handshake) || service.asked {
             return None;
         }
         service.asked = true;

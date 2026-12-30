@@ -129,6 +129,19 @@ works: the first request takes the best, the second the next. Redirects and retr
 Tests: `idle::tests::{a_later_first_request_gets_the_open_connection,a_turn_does_not_outlast_its_partner}`,
 `first_segment_gets_the_open_connection` in the C interface.
 
+## HTTP-D107 — Playlists and segments over shared connections
+
+With `http2` set and no proxy, progressive parts of an https address go over HTTP/2, or over HTTP/3 where HTTP-D84 allows it. All parts of one client
+share one connection for each origin and window (HTTP-D108), for up to 8 of them. If that way brings no answer 200, the part starts again at its first address
+over HTTP/1.1, with the retries that belong to it. That includes a plain http address after a redirect. Whether a redirect has led to a foreign host
+(HTTP-D50) only counts for the part once its answer comes from there, so this second attempt has the login again. The foreign host never gets it.
+
+Without a connection over QUIC, a part gives QUIC the head start of HTTP-D85 and then uses TCP. If QUIC is silent or needs longer it is in doubt, and parts
+use TCP until a handshake has worked again. The next answer over HTTP/2 that repeats the offer starts one in the background. It only counts as failed if TCP worked at the same time.
+
+Tests: `h2::tests::reader::http3::{parts_reuse_http2_connection_concurrently,parts_use_http2_and_upgrade_to_http3,parts_return_to_http3_after_a_doubt,a_part_uses_http3_only_if_it_may}`,
+`parts::a_redirect_into_the_fallback_keeps_the_login`
+
 ## HTTP-D108 — Window and memory of shared parts
 
 An answer that nobody reads holds no more than its buffer (HTTP-D53). Half of the buffer, as a power of two between 64 KiB and 8 MiB, is what
@@ -142,6 +155,26 @@ window can't be taken back. After the server has closed an HTTP/2 connection, wh
 
 Tests: `parts::{an_answer_that_nobody_reads_stays_within_its_buffer,a_large_buffer_lets_much_be_under_way}` for HTTP/2,
 `h3::tests::parts::an_answer_that_nobody_reads_stays_within_its_buffer`, `h2::tests::a_complete_answer_waits_for_its_reader_after_the_end`
+
+## HTTP-D109 — A shared connection that is dead
+
+As in HTTP-D93, a ping goes along with a part's request on a connection that others have used before. If nothing at all has come after four round trips, at least 100 ms,
+the part takes a newer connection if there is one, or dials over TCP beside the silent one. The first of the two to show life is used, and the dead one is closed.
+A server that answers the ping only takes its time and keeps its connection. If the connection had ended just before the request, the part asks again on
+another one, three times in all.
+
+A connection on which an answer didn't begin within `read_timeout_ms`, or then paused for longer than `stall_timeout_ms`, gets no further requests. It closes at once,
+or after the last of the other answers on it. Both times are those of the client.
+
+Tests: `parts::{a_dead_connection_costs_a_moment,a_slow_server_keeps_its_connection,a_connection_that_ran_into_a_timeout_is_closed}`,
+`h2::tests::reader::http3::a_part_without_udp_costs_a_moment`
+
+## HTTP-D110 — Parts from servers without HTTP/2
+
+What a server chose in the TLS handshake is remembered for the origin, together with films (HTTP-D64). Where it was HTTP/1.1, parts go there at once.
+The connection that found it out goes into the HTTP/1.1 pool, so the request uses it and nothing was dialed in vain.
+
+Test: `parts::a_server_without_http2_is_asked_once`
 
 ## HTTP-D111 — A part that ends early
 

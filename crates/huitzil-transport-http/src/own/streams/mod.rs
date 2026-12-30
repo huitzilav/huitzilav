@@ -72,9 +72,8 @@ impl File {
 impl File {
     /// What the server speaks over TCP.
     fn protocol(&self, h2: bool) {
-        let mut p = self.client.history.get(&self.key());
-        p.h2 = Some(h2);
-        self.client.history.put(self.key(), p);
+        let t = &self.target;
+        self.client.history.spoke_http2(&t.host, t.port, h2);
     }
     fn timeout(&self, body: bool) -> Duration {
         let cfg = &self.client.config;

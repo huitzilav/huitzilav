@@ -46,10 +46,10 @@ pub(crate) struct ProbeConnector {
 }
 
 impl ProbeConnector {
-    pub fn new(network: Arc<crate::Network>, proxy: bool) -> Self {
+    pub fn new(network: Arc<crate::Network>, proxy: bool, idle: Arc<Store>) -> Self {
         Self {
             dial: DefaultConnector::default(),
-            idle: Arc::new(Store::new(&network.config)),
+            idle,
             network,
             proxy,
         }

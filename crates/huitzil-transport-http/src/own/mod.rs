@@ -16,7 +16,7 @@ mod multiplex;
 #[cfg(feature = "http2")]
 mod streams;
 #[cfg(feature = "http2")]
-pub(crate) use connection::h2_config;
+pub(crate) use connection::{PartDial, dial_part};
 #[cfg(feature = "http2")]
 pub(crate) use streams::Session;
 #[cfg(feature = "http2")]
@@ -218,6 +218,18 @@ impl History {
         }
         list.push_front((key, p));
         list.truncate(64);
+    }
+    /// Whether the server speaks HTTP/2 over TCP, if that is known.
+    #[cfg(feature = "http2")]
+    pub(crate) fn http2(&self, host: &str, port: u16) -> Option<bool> {
+        self.get(&(true, host.to_owned(), port)).h2
+    }
+    #[cfg(feature = "http2")]
+    pub(crate) fn spoke_http2(&self, host: &str, port: u16, h2: bool) {
+        let key = (true, host.to_owned(), port);
+        let mut p = self.get(&key);
+        p.h2 = Some(h2);
+        self.put(key, p);
     }
     /// A fast server that has been used before.
     #[cfg(test)]

@@ -261,6 +261,7 @@ impl MuxReader {
             }
             self.check()?;
             if Instant::now() >= until {
+                self.stream.session.retire();
                 return Err(self.lost());
             }
         }

@@ -579,11 +579,13 @@ pub(crate) fn build_agent(
     cfg: &HttpClientConfig,
     proxy: Option<&str>,
 ) -> Result<ureq::Agent, IoError> {
-    agent_for(crate::Network::new(cfg), proxy)
+    let idle = Arc::new(crate::idle::Store::new(cfg));
+    agent_for(crate::Network::new(cfg), proxy, idle)
 }
 pub(crate) fn agent_for(
     network: Arc<crate::Network>,
     proxy: Option<&str>,
+    idle: Arc<crate::idle::Store>,
 ) -> Result<ureq::Agent, IoError> {
     let cfg = &network.config;
     // HTTP-D27: stall_timeout_ms bounds each socket read (it restarts on every read), never the
@@ -607,7 +609,7 @@ pub(crate) fn agent_for(
     {
         return Err(IoError::Other("expected an http:// CONNECT proxy".into()));
     }
-    let connector = crate::probe::ProbeConnector::new(network.clone(), proxy.is_some());
+    let connector = crate::probe::ProbeConnector::new(network.clone(), proxy.is_some(), idle);
     #[cfg_attr(not(feature = "tls"), allow(unused_mut))]
     let mut builder = ureq::Agent::config_builder()
         .proxy(proxy)

@@ -2,6 +2,8 @@
 use super::*;
 mod transport;
 pub(crate) use transport::direct;
+#[cfg(feature = "http2")]
+pub(crate) use transport::{PartDial, dial_part};
 
 use crate::gather::{Flow, Need, Needed};
 #[cfg(feature = "tls")]
@@ -298,12 +300,6 @@ fn session(t: &Target, client: &crate::Network, _offer: bool) -> Option<rustls::
     rustls::ClientConnection::new(config.clone()?, t.host.clone().try_into().ok()?).ok()
 }
 
-#[cfg(feature = "http2")]
-pub(crate) fn h2_config(client: &crate::Network) -> Option<Arc<rustls::ClientConfig>> {
-    let new = || tls_config(client, &[b"h2", b"http/1.1"], rustls::DEFAULT_VERSIONS);
-    client.h2_tls.get_or_init(new).clone()
-}
-
 /// QUIC only has TLS 1.3. A film's login never goes out before the handshake is complete.
 #[cfg(feature = "http3")]
 pub(crate) fn quic_config(client: &crate::Network) -> Option<Arc<rustls::ClientConfig>> {
@@ -454,14 +450,17 @@ impl Conn {
             .as_ref()
             .is_some_and(|tls| tls.lock().unwrap().alpn_protocol() == Some(b"h2"))
     }
-    pub(super) fn into_session(self: Arc<Self>) -> Result<super::streams::Link, Failure> {
+    pub(super) fn into_session(
+        self: Arc<Self>,
+        stream_window: u32,
+    ) -> Result<super::streams::Link, Failure> {
         let c = Arc::try_unwrap(self).map_err(|_| Failure::Lost)?;
         let tls = c
             .tls
             .ok_or(Failure::Lost)?
             .into_inner()
             .map_err(|_| Failure::Lost)?;
-        let session = crate::h2::Session::start(c.tcp, tls, c.rtt, crate::h2::STREAM_WINDOW)?;
+        let session = crate::h2::Session::start(c.tcp, tls, c.rtt, stream_window)?;
         Ok(super::streams::Link {
             session: super::streams::Session::H2(session),
             rtt: c.rtt,

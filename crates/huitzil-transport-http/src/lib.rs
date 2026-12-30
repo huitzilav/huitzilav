@@ -312,6 +312,9 @@ pub struct HttpClient {
     alternatives: Arc<alternatives::Alternatives>,
     config: Arc<HttpClientConfig>,
     agent: ureq::Agent,
+    /// Where `agent` keeps its idle connections.
+    #[cfg(feature = "http2")]
+    http1: Arc<idle::Store>,
 }
 
 #[derive(Default)]
@@ -376,10 +379,13 @@ impl HttpClient {
     /// Builds a new host-owned HTTP client with the given client-level configuration.
     pub fn new(cfg: &HttpClientConfig) -> Result<Self, IoError> {
         let network = Network::new(cfg);
-        let agent = http::agent_for(network.clone(), None)?;
+        let http1 = Arc::new(idle::Store::new(cfg));
+        let agent = http::agent_for(network.clone(), None, http1.clone())?;
         Ok(Self {
             agent,
             config: network.config.clone(),
+            #[cfg(feature = "http2")]
+            http1,
             network,
             history: Default::default(),
             idle: Arc::new(idle::Store::new(cfg)),

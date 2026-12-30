@@ -430,3 +430,68 @@ fn parts_use_http2_and_upgrade_to_http3() {
         "subsequent parts stayed off TCP"
     );
 }
+
+/// After a first part, which finds out that HTTP/3 works there.
+fn after_a_part_over_quic() -> Both {
+    let both = Both::new(Mode::Normal, Quic::Normal);
+    part(&both);
+    wait("the handshake", || confirmed(&both.tcp));
+    assert!(part(&both) > 0);
+    both
+}
+/// Reads one and returns what came over HTTP/3.
+fn part(both: &Both) -> u64 {
+    let url = format!("https://{}/file", both.tcp.addr);
+    let mut cfg = HttpConfig::new(url.clone());
+    (cfg.own_connections, cfg.http2, cfg.http3) = (true, true, true);
+    let reader = SharedReader::new(&both.tcp.client, cfg);
+    let mode = crate::Mode::Progressive;
+    let part = reader.part(&url, mode, false, crate::Interrupter::new());
+    let part = part.unwrap();
+    let monitor = part.monitor();
+    read_all(&mut part.open().unwrap(), &bytes(0, 16 << 10));
+    monitor.stats().http3_bytes
+}
+
+/// HTTP-D109, with a connection that rested and with a new one.
+#[test]
+fn a_part_without_udp_costs_a_moment() {
+    for kept in [true, false] {
+        quick(Duration::from_secs(1), || {
+            let both = after_a_part_over_quic();
+            // The server confirms the last packets late, which looks like an answer to a ping.
+            thread::sleep(Duration::from_millis(100));
+            both.block();
+            if !kept {
+                both.tcp.client.mux.clear();
+            }
+            let start = Instant::now();
+            assert_eq!(part(&both), 0);
+            assert_eq!(part(&both), 0);
+            let took = start.elapsed();
+            assert_eq!(both.tcp.log.classic.load(Relaxed), 0);
+            (took, ())
+        });
+    }
+}
+
+/// HTTP-D109: one doubt doesn't end HTTP/3 for good.
+#[test]
+fn parts_return_to_http3_after_a_doubt() {
+    let both = after_a_part_over_quic();
+    let (host, port) = address(&both.tcp);
+    both.tcp.client.mux.clear();
+    both.tcp.client.alternatives.doubt(&host, port);
+    assert_eq!(part(&both), 0);
+    wait("HTTP/3", || part(&both) > 0);
+}
+
+/// HTTP-D84 counts for parts too.
+#[test]
+fn a_part_uses_http3_only_if_it_may() {
+    let both = after_a_part_over_quic();
+    let (host, port) = address(&both.tcp);
+    let known = &both.tcp.client.alternatives;
+    known.failed(&host, port, None, Instant::now());
+    assert_eq!(part(&both), 0);
+}
