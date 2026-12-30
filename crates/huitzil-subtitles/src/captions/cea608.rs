@@ -27,13 +27,13 @@ fn empty() -> Row {
     [Cell::default(); 32]
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Screen {
     pub rows: [Row; 15],
     pub pop: bool,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Default, PartialEq, Clone)]
 enum Mode {
     #[default]
     Pop,
@@ -41,7 +41,7 @@ enum Mode {
     Roll(usize),
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Decoder {
     pub screen: Screen,
     hidden: Screen,
@@ -65,17 +65,17 @@ impl Decoder {
         }
     }
 
-    /// CC-D12: takes away what types along once nothing follows. Returns when that will be.
-    pub fn expire(&mut self, time: i64) -> Option<i64> {
-        let end = self.last.saturating_add(SILENCE);
-        if self.screen.pop || self.screen.rows.iter().flatten().all(|c| c.ch == '\0') {
-            return None;
+    /// CC-D12: when what types along goes if nothing follows.
+    pub fn silence(&self) -> Option<i64> {
+        let empty = self.screen.rows.iter().flatten().all(|c| c.ch == '\0');
+        (!self.screen.pop && !empty).then_some(self.last.saturating_add(SILENCE))
+    }
+
+    fn hear(&mut self, time: i64) {
+        if self.silence().is_some_and(|end| end <= time) {
+            self.screen = Screen::default();
         }
-        if time < end {
-            return Some(end);
-        }
-        self.screen = Screen::default();
-        None
+        self.last = time;
     }
 
     // CC-D04: a bad first byte may still be the redundant copy of a good command.
@@ -108,7 +108,7 @@ impl Decoder {
             let interrupted = self.second != second || self.text;
             self.second = x & 8 != 0;
             if self.second == second {
-                self.last = time;
+                self.hear(time);
                 self.command(code, y, misc, interrupted)
             }
             return;
@@ -121,7 +121,7 @@ impl Decoder {
             return;
         }
         if self.second == second && !self.text && !self.xds {
-            self.last = time;
+            self.hear(time);
             for value in [a, b] {
                 let byte = value.unwrap_or(127);
                 if byte >= 32 {

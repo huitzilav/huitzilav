@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standalone VobSub (`.idx` + `.sub`) sidecar pair parser and loader.
-use crate::{Error, MAX_WAITING_PACKETS, Subtitles, Waiting};
+use crate::{Error, Subtitles, timeline::*};
 use huitzil_core::{CodecConfig, CodecId, Rational, Track, TrackKind};
 
 /// Maximum combined `.idx` + `.sub` size accepted by [`Subtitles::from_vobsub`] (128 MiB).
@@ -494,23 +494,16 @@ impl Subtitles {
             block_addition_mappings: Vec::new(),
         };
         let mut subs = Self::new(&track)?;
+        let mut cues = vec![];
+        let mut bytes = 0;
         for (start, data) in iter {
-            let w = Waiting {
-                start,
-                end: None,
-                data,
-                side_data: Vec::new(),
-            };
-            let b = w.bytes();
-            if subs.waiting.len() >= MAX_WAITING_PACKETS
-                || subs.bytes.saturating_add(b) > MAX_VOBSUB_BYTES
-            {
+            bytes += data.len();
+            if bytes > MAX_VOBSUB_BYTES {
                 return Err(Error::Full);
             }
-            subs.bytes += b;
-            let at = subs.waiting.partition_point(|x| x.start <= w.start);
-            subs.waiting.insert(at, w);
+            cues.push(Waiting::new(start, None, data));
         }
+        subs.timeline = Timeline::own(cues);
         Ok(subs)
     }
 }

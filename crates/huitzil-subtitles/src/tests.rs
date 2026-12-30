@@ -88,7 +88,10 @@ impl Format for Dots {
     }
     fn show(&mut self, time: i64, size: (u32, u32)) -> Result<Page, Error> {
         let Some((x, red, end)) = self.now.filter(|n| n.2 > time) else {
-            return Ok(Page::default());
+            return Ok(Page {
+                since: self.now.map(|n| n.2),
+                ..Page::default()
+            });
         };
         if self.kept.is_empty() {
             self.kept.extend(Image::trimmed(
@@ -102,6 +105,7 @@ impl Format for Dots {
         Ok(Page {
             canvas: size,
             images: self.kept.clone(),
+            since: None,
             until: Some(end),
         })
     }
@@ -336,4 +340,30 @@ fn draw_replays_after_damaged_packet_when_time_goes_back() {
     assert_eq!(pic.images.len(), 1);
     assert_eq!(pic.images[0].x, 1);
     assert!(pic.changed);
+}
+
+/// IMG-D05, IMG-D07.
+#[test]
+fn damage_is_reported_once() {
+    let (mut s, _) = dots();
+    s.push(&packet(1000, 9000, vec![1, 200])).unwrap();
+    s.push(&packet(2000, 0, vec![1])).unwrap();
+    assert_eq!(s.draw(2_000_000, (9, 9)).err(), Some(Error::Damaged));
+    for _ in 0..3 {
+        assert_eq!(s.draw(1_990_000, (9, 9)).unwrap().images.len(), 1);
+        let there = s.draw(2_010_000, (9, 9)).unwrap();
+        assert!(there.changed && there.images.is_empty());
+    }
+}
+
+/// IMG-D07. A packet that comes late takes its place before those that were shown already.
+#[test]
+fn late_packets_keep_their_order() {
+    let (mut s, _) = dots();
+    s.push(&packet(1000, 9000, vec![1, 1])).unwrap();
+    s.push(&packet(3000, 9000, vec![3, 1])).unwrap();
+    assert_eq!(draw(&mut s, 4000).images[0].x, 3);
+    s.push(&packet(2000, 9000, vec![2, 1])).unwrap();
+    assert_eq!(draw(&mut s, 4000).images[0].x, 3);
+    assert_eq!(draw(&mut s, 2500).images[0].x, 2);
 }

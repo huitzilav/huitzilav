@@ -6,7 +6,7 @@ const MAX_ROW_CHARS: usize = 42;
 const MAX_ROWS: usize = 15;
 
 /// Reassembles DTVCC channel packets from A/53 `cc_type` 3 (start) and 2 (data) triplets.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct DtvccAssembler {
     buf: Vec<u8>,
     expected: usize,
@@ -188,6 +188,7 @@ fn color_708(byte: u8) -> [u8; 3] {
 }
 
 /// Decodes one CEA-708 service (1..=63) into visible window text.
+#[derive(Clone)]
 pub(super) struct Decoder {
     service: u8,
     windows: [Option<Window>; 8],

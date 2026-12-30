@@ -315,3 +315,20 @@ fn chg_colcon_karaoke_wipe() {
         [RED, RED, GREEN, GREEN]
     );
 }
+
+/// IMG-D07. A fade goes back with the clock.
+#[test]
+fn steps_go_back() {
+    let steps = [
+        (0, start(area(0, 3, 0, 0), 2)),
+        (88, vec![3, 0x11, 0x10]),
+        (176, vec![2]),
+    ];
+    let mut s = subtitles(SETTINGS, &[(0, 0, unit(&LINE, &[], &steps))]);
+    assert_eq!(rgba(&draw(&mut s, 1500).images[0]).1, [RED; 4]);
+    let p = draw(&mut s, 900);
+    assert_eq!(rgba(&p.images[0]).1, [RED, GREEN, GREEN, BLUE]);
+    assert!(draw(&mut s, 2100).images.is_empty());
+    assert_eq!(rgba(&draw(&mut s, 1500).images[0]).1, [RED; 4]);
+    assert!(!draw(&mut s, 1400).changed);
+}

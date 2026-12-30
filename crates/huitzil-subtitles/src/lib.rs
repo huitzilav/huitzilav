@@ -20,7 +20,7 @@
 //! subtitle stays the same.
 #![forbid(unsafe_code)]
 use huitzil_core::{CodecId, Packet, Rational, SideData, Track};
-use std::{collections::VecDeque, fmt, sync::Arc};
+use std::{any::Any, fmt, sync::Arc};
 
 mod captions;
 pub use captions::{CaptionChannel, caption_channels};
@@ -31,7 +31,9 @@ mod pgs;
 #[cfg(test)]
 mod tests;
 mod text;
+mod timeline;
 pub use text::{TextRenderer, TextStyle};
+use timeline::{MAX_WAITING_BYTES, MAX_WAITING_PACKETS, Timeline, Waiting};
 mod vobsub;
 pub use vobsub::{VobSubIter, VobSubTrackInfo, vobsub_tracks};
 
@@ -199,8 +201,33 @@ impl Picture<'_> {
 struct Page {
     canvas: (u32, u32),
     images: Vec<Image>,
+    /// From when on it has looked like this, if that isn't since the last packet.
+    since: Option<i64>,
     /// When it has to be asked again, in microseconds, if no packet comes first.
     until: Option<i64>,
+}
+impl Page {
+    /// Takes over the images of another page that look the same, so that the app needn't upload them again.
+    fn reuse(&mut self, old: &Page) {
+        for (new, old) in self.images.iter_mut().zip(&old.images) {
+            let size = |i: &Image| (i.width, i.height);
+            let same = size(new) == size(old)
+                && match (&new.pixels, &old.pixels) {
+                    (Pixels::Rgba(a), Pixels::Rgba(b)) => a == b,
+                    (
+                        Pixels::Mask { coverage, color },
+                        Pixels::Mask {
+                            coverage: old,
+                            color: old_color,
+                        },
+                    ) => color == old_color && coverage == old,
+                    _ => false,
+                };
+            if same {
+                new.pixels = old.pixels.clone();
+            }
+        }
+    }
 }
 
 /// One subtitle format. All times are in microseconds.
@@ -212,11 +239,11 @@ trait Format: Send {
         pts: Option<i64>,
         end: Option<i64>,
     ) -> Result<Vec<Waiting>, Error> {
+        let start = pts.ok_or(Error::Damaged)?;
+        let data = packet.data.as_slice().to_vec();
         Ok(vec![Waiting {
-            start: pts.ok_or(Error::Damaged)?,
-            end,
-            data: packet.data.as_slice().to_vec(),
             side_data: packet.side_data.clone(),
+            ..Waiting::new(start, end, data)
         }])
     }
     /// Even pictures without captions tell us how far ahead we may draw.
@@ -233,48 +260,42 @@ trait Format: Send {
         start: i64,
         end: Option<i64>,
     ) -> Result<(), Error>;
-    /// What the packets so far show at this time, which never goes back without a reset.
+    /// What the packets so far show at this time. It is never before the last of them.
     fn show(&mut self, time: i64, size: (u32, u32)) -> Result<Page, Error>;
     /// Whether the picture depends on the size.
     fn scales(&self) -> bool {
         false
     }
-    /// Forget the packets so far.
+    /// Forget everything about the packets, those that wait included.
     fn reset(&mut self);
+    /// Forget only those that were read. They come again.
+    fn rewind(&mut self) {
+        self.reset();
+    }
+    /// Whether nothing of the packets before this one is needed any more. The last of them comes along.
+    fn stands_alone(&self, _packet: &Waiting, _before: Option<&Waiting>) -> bool {
+        false
+    }
+    /// When a packet stops to matter for all that follows, if that is known without reading it.
+    fn end(&self, _packet: &Waiting) -> Option<i64> {
+        None
+    }
+    /// What the packets so far left behind, for formats whose packets never stand alone and never end.
+    fn save(&self) -> Option<Box<dyn Any + Send>> {
+        None
+    }
+    fn restore(&mut self, _state: &dyn Any) {}
     /// Enable or disable BT.2020 PQ palette conversion (for UHD Blu-ray PGS tracks).
     fn set_pq_palette(&mut self, _pq: bool) {}
 }
-
-struct Waiting {
-    start: i64,
-    end: Option<i64>,
-    data: Vec<u8>,
-    side_data: Vec<SideData>,
-}
-impl Waiting {
-    fn bytes(&self) -> usize {
-        self.data.len() + self.side_data.iter().map(|s| s.data.len()).sum::<usize>()
-    }
-}
-
-// IMG-D01
-const MAX_WAITING_BYTES: usize = 32 << 20;
-const MAX_WAITING_PACKETS: usize = 1 << 16;
-
-const MAX_PLAYED_BYTES: usize = 4 << 20;
-const MAX_PLAYED_PACKETS: usize = 4096;
 
 /// Draws one subtitle track.
 pub struct Subtitles {
     format: Box<dyn Format>,
     time_base: Rational,
-    waiting: VecDeque<Waiting>,
-    bytes: usize,
-    /// Already-read packets since the last reset, so draw() can recover if the clock moves back.
-    played: VecDeque<Waiting>,
-    played_bytes: usize,
-    /// Earliest time at which the current `page` is known to be valid without replaying.
-    page_since: i64,
+    timeline: Timeline,
+    /// Whether the last packet could be read.
+    readable: bool,
     page: Page,
     size: (u32, u32),
     /// The page is another one and the app doesn't know yet.
@@ -423,31 +444,21 @@ impl Subtitles {
         };
         let mut subs = Self::new(&track)?;
         let mut damaged = false;
+        let mut sets = vec![];
         for item in SupIter::new(bytes) {
             let Ok((pts_90k, data)) = item else {
                 damaged = true;
                 continue;
             };
-            let start = subs.time(pts_90k);
-            let w = Waiting {
-                start,
-                end: None,
-                data,
-                side_data: Vec::new(),
-            };
-            let b = w.bytes();
-            if subs.waiting.len() >= MAX_WAITING_PACKETS
-                || subs.bytes.saturating_add(b) > MAX_SUP_BYTES
-            {
+            if sets.len() >= MAX_WAITING_PACKETS {
                 return Err(Error::Full);
             }
-            subs.bytes += b;
-            let at = subs.waiting.partition_point(|x| x.start <= w.start);
-            subs.waiting.insert(at, w);
+            sets.push(Waiting::new(subs.time(pts_90k), None, data));
         }
-        if damaged && subs.waiting.is_empty() {
+        if damaged && sets.is_empty() {
             return Err(Error::Damaged);
         }
+        subs.timeline = Timeline::own(sets);
         Ok(subs)
     }
 
@@ -473,22 +484,12 @@ impl Subtitles {
         )?;
         let mut subs = Self::with(track, Box::new(format))?;
         if track.codec.codec == CodecId::Ass && !track.codec.extradata.is_empty() {
-            for ev in text::ass::lift_header_events(&track.codec.extradata) {
-                let w = Waiting {
-                    start: ev.start_us,
-                    end: Some(ev.end_us),
-                    data: ev.block,
-                    side_data: Vec::new(),
-                };
-                let b = w.bytes();
-                if subs.waiting.len() < MAX_WAITING_PACKETS
-                    && subs.bytes.saturating_add(b) <= MAX_WAITING_BYTES
-                {
-                    subs.bytes += b;
-                    let at = subs.waiting.partition_point(|x| x.start <= w.start);
-                    subs.waiting.insert(at, w);
-                }
-            }
+            // IMG-D08
+            let events = text::ass::lift_header_events(&track.codec.extradata)
+                .into_iter()
+                .take(MAX_WAITING_PACKETS)
+                .map(|ev| Waiting::new(ev.start_us, Some(ev.end_us), ev.block));
+            subs.timeline = Timeline::own(events.collect());
         }
         Ok(subs)
     }
@@ -500,11 +501,8 @@ impl Subtitles {
         Ok(Self {
             format,
             time_base: track.time_base,
-            waiting: VecDeque::new(),
-            bytes: 0,
-            played: VecDeque::new(),
-            played_bytes: 0,
-            page_since: i64::MIN,
+            timeline: Timeline::default(),
+            readable: true,
             page: Page::default(),
             size: (0, 0),
             changed: false,
@@ -527,99 +525,79 @@ impl Subtitles {
             .filter(|_| packet.duration > 0)
             .map(|t| self.time(t.saturating_add(packet.duration)));
         let new = self.format.keep(packet, pts, end)?;
-        let bytes = self.bytes + new.iter().map(Waiting::bytes).sum::<usize>();
-        if !self.waiting.is_empty()
+        let waiting = &self.timeline.waiting;
+        let bytes = waiting.bytes + new.iter().map(Waiting::bytes).sum::<usize>();
+        if waiting.packets > 0
             && !new.is_empty()
-            && (self.waiting.len() + new.len() > MAX_WAITING_PACKETS || bytes > MAX_WAITING_BYTES)
+            && (waiting.packets + new.len() > MAX_WAITING_PACKETS || bytes > MAX_WAITING_BYTES)
         {
             return Err(Error::Full);
         }
         self.format.accepted(pts, dts, end);
-        self.bytes = bytes;
         for waiting in new {
-            let at = self.waiting.partition_point(|w| w.start <= waiting.start);
-            self.waiting.insert(at, waiting);
+            self.timeline.insert(waiting);
         }
         Ok(())
     }
 
     /// The subtitles at a time in microseconds, counted like the packets' times. The size is that of the picture on
-    /// the screen, for text. If `time_us` moves backwards (for example right after a seek before the player's clock
-    /// catches up), packets kept since the last [`reset`](Self::reset) (up to 4 MiB) are replayed automatically.
+    /// the screen, for text.
+    ///
+    /// The time can go back, for example right after a seek before the player's clock catches up. Of packets that were
+    /// pushed, those of the last minutes are there for that (up to 4 MiB or 4,096 packets), and at least those of the
+    /// picture before.
     ///
     /// After an error nothing is shown until the next subtitle.
     pub fn draw(&mut self, time_us: i64, size: (u32, u32)) -> Result<Picture<'_>, Error> {
-        if time_us < self.page_since {
-            self.format.reset();
-            self.drop_page();
-            self.page_since = i64::MIN;
-            while let Some(w) = self.played.pop_back() {
-                let b = w.bytes();
-                self.played_bytes -= b;
-                self.bytes += b;
-                // Keep original order for packets with the same start time (e.g. split PGS/DVB sets).
-                let at = self.waiting.partition_point(|x| x.start < w.start);
-                self.waiting.insert(at, w);
-            }
-        }
-        let expired_until = self.page.until.filter(|&t| t <= time_us);
-        let mut stale = std::mem::take(&mut self.redraw)
-            || expired_until.is_some()
-            || size != self.size && self.format.scales();
-        let mut last_start = None;
-        let mut result = Ok(());
-        // IMG-D02
-        while self.waiting.front().is_some_and(|w| w.start <= time_us)
-            && let Some(w) = self.waiting.pop_front()
-        {
-            let b = w.bytes();
-            self.bytes -= b;
-            last_start = Some(w.start);
-            result = self.format.read(&w.data, &w.side_data, w.start, w.end);
-            if b <= MAX_PLAYED_BYTES {
-                while self.played_bytes + b > MAX_PLAYED_BYTES
-                    || self.played.len() >= MAX_PLAYED_PACKETS
-                {
-                    let Some(old) = self.played.pop_front() else {
-                        break;
-                    };
-                    self.played_bytes -= old.bytes();
-                }
-                self.played_bytes += b;
-                self.played.push_back(w);
-            }
-            stale = true;
-        }
+        let resized = size != self.size && self.format.scales();
         self.size = size;
+        let caught_up = self.timeline.catch_up(self.format.as_mut(), time_us);
+        let mut stale = std::mem::take(&mut self.redraw) || resized || caught_up.is_some();
+        let mut back = false;
+        if let Some(caught_up) = caught_up {
+            back = caught_up.back;
+            self.readable = caught_up.readable;
+            if let Some(error) = caught_up.error {
+                self.drop_page();
+                return Err(error);
+            }
+        }
+        back |= self.page.since.is_some_and(|t| time_us < t);
+        stale |= back || self.page.until.is_some_and(|t| t <= time_us);
         if stale {
-            let page = result
-                .and_then(|()| self.format.show(time_us, size))
-                .inspect_err(|_| {
-                    self.drop_page();
-                    self.page_since = self.page_since.max(time_us);
-                })?;
+            let page = self.page_at(time_us, back)?;
             self.changed |= page.images != self.page.images
                 || !page.images.is_empty() && page.canvas != self.page.canvas;
-            let empty = page.images.is_empty();
             self.page = page;
-            if let Some(start) = last_start {
-                // If the packet already produced an empty page at a later time_us (e.g. a late
-                // post-seek clock past its timeout), anchor at time_us so stepping back replays it.
-                let anchor = if empty && time_us > start {
-                    time_us
-                } else {
-                    expired_until.map_or(start, |u| u.max(start))
-                };
-                self.page_since = self.page_since.max(anchor);
-            } else if let Some(until) = expired_until {
-                self.page_since = self.page_since.max(until);
-            }
         }
         Ok(Picture {
             canvas: self.page.canvas,
             images: &self.page.images,
             changed: std::mem::take(&mut self.changed),
         })
+    }
+
+    fn page_at(&mut self, time: i64, back: bool) -> Result<Page, Error> {
+        if !self.readable {
+            return Ok(Page::default());
+        }
+        match self.format.show(time, self.size) {
+            Ok(mut page) => {
+                if back {
+                    page.reuse(&self.page);
+                }
+                Ok(page)
+            }
+            Err(error) => {
+                self.drop_page();
+                // IMG-D05: once is enough.
+                if self.timeline.report_last() && back {
+                    Ok(Page::default())
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     fn drop_page(&mut self) {
@@ -629,7 +607,7 @@ impl Subtitles {
 
     /// When the picture changes next as far as is known, so that an app can sleep until then.
     pub fn next_change(&self) -> Option<i64> {
-        let next = self.waiting.front().map(|w| w.start);
+        let next = self.timeline.next_start();
         self.page
             .until
             .into_iter()
@@ -644,14 +622,13 @@ impl Subtitles {
         self.format.accepted(None, Some(i64::MAX), None);
     }
 
-    /// Forget all packets, for example after a seek. Nothing is shown until new ones arrive.
+    /// Forget all packets that were pushed, for example after a seek. Nothing is shown until new ones arrive. A whole
+    /// file ([`from_sup`](Self::from_sup), [`from_vobsub`](Self::from_vobsub)) stays, and so do lines from the header
+    /// of an ASS track.
     pub fn reset(&mut self) {
         self.format.reset();
-        self.waiting.clear();
-        self.bytes = 0;
-        self.played.clear();
-        self.played_bytes = 0;
-        self.page_since = i64::MIN;
+        self.timeline.reset();
+        self.readable = true;
         self.drop_page();
     }
 }

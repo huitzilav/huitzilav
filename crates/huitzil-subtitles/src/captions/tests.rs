@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::Image;
 use CaptionChannel::*;
 use huitzil_core::{CodecConfig, CodecId, NalFormat, PacketBuf, Rational, TrackKind};
 
@@ -417,7 +418,7 @@ fn order_and_storage() {
             p.dts = dts.then_some(i as i64 - 2);
             sub.push(&p).unwrap();
             if i == 0 {
-                assert_eq!(sub.bytes, 4);
+                assert_eq!(sub.timeline.waiting.bytes, 4);
                 assert_eq!(sub.next_change(), None)
             }
             if i == 1 {
@@ -425,7 +426,7 @@ fn order_and_storage() {
                 assert_eq!(sub.next_change(), None)
             }
         }
-        assert_eq!(sub.bytes, 6);
+        assert_eq!(sub.timeline.waiting.bytes, 6);
         assert_eq!(sub.next_change(), Some(1));
         sub.draw(1, (100, 100)).unwrap();
         assert_eq!(sub.next_change(), if dts { None } else { Some(3) });
@@ -440,7 +441,7 @@ fn order_and_storage() {
     let (mut sub, _) = decoder(Cc1, 0.05);
     sub.push(&packet(video(&[[0, 65, 65]]).data.as_slice().repeat(5000)))
         .unwrap();
-    assert_eq!(sub.bytes, 8192);
+    assert_eq!(sub.timeline.waiting.bytes, 8192);
     assert!(matches!(
         Subtitles::captions(
             &track(CodecId::Ass, None),
@@ -674,4 +675,92 @@ fn quicktime_samples() {
     }
     let zero = packet(vec![0, 0, 0, 0, b'c', b'd', b'a', b't', 148, 41]);
     assert_eq!(caption_channels(&track, &zero).count(), 0);
+}
+
+/// CC-D10, IMG-D07. How far the captions are complete doesn't depend on the clock.
+#[test]
+fn changes_are_known_after_the_clock_goes_back() {
+    let (mut sub, _) = decoder(Cc1, 0.05);
+    for (i, pair) in [[0, 20, 41], [0, 65, 65], [0, 66, 66], [0, 67, 67]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut p = video(&[pair]);
+        p.pts = Some(i as i64 * 1_000_000);
+        sub.push(&p).unwrap();
+    }
+    sub.end();
+    sub.draw(1_500_000, (100, 100)).unwrap();
+    assert_eq!(sub.next_change(), Some(2_000_000));
+    sub.draw(500_000, (100, 100)).unwrap();
+    assert_eq!(sub.next_change(), Some(1_000_000));
+}
+
+/// IMG-D07. Every picture has a packet here, and what was dropped long ago still counts for what is shown.
+#[test]
+fn small_steps_back_cost_nothing() {
+    let (mut sub, log) = decoder(Cc1, 0.05);
+    let time = |i: i64| i * 33_000;
+    for i in 0..6000 {
+        let mut p = video(&match i {
+            0 => vec![[0, 20, 37]],
+            1 => vec![[0, 72, 105]],
+            // Now and then a new line. In between only a colour is chosen.
+            _ if i % 400 == 0 => vec![[0, 20, 45], [0, 65 + (i / 400) as u8, 66]],
+            _ => vec![[0, 23, 33]],
+        });
+        p.pts = Some(time(i));
+        sub.push(&p).unwrap();
+        sub.draw(time(i), (100, 100)).unwrap();
+    }
+    assert!(log.lock().unwrap().last().unwrap().contains("OB"));
+    let drawn = log.lock().unwrap().len();
+    for i in 0..50 {
+        assert!(
+            !sub.draw(time(5990 - i), (100, 100)).unwrap().changed,
+            "{i}"
+        );
+        assert!(!sub.draw(time(5999), (100, 100)).unwrap().changed, "{i}");
+    }
+    assert_eq!(log.lock().unwrap().len(), drawn);
+    sub.draw(time(5500), (100, 100)).unwrap();
+    let script = log.lock().unwrap().last().unwrap().clone();
+    assert!(script.contains("NB") && script.contains("MB") && !script.contains("OB"));
+}
+
+/// IMG-D07. After any steps in time the picture is the one that playing up to there gives.
+#[test]
+fn any_way_leads_to_the_same_picture() {
+    let load = || {
+        let (mut sub, log) = decoder(Cc1, 0.05);
+        for i in 0..1500 {
+            let letter = 65 + (i * 7 % 26) as u8;
+            let mut p = video(&match i % 50 {
+                0 => vec![[0, 20, 37 + (i / 50 % 3) as u8], [0, 20, 45]],
+                20 => vec![[0, 20, 40]],
+                30 => vec![[0, 20, 32]],
+                49 => vec![[0, 20, 47]],
+                _ => vec![[0, letter, 32]],
+            });
+            p.pts = Some(i * 100_000 + i / 700 * 20_000_000);
+            sub.push(&p).unwrap();
+        }
+        (sub, log)
+    };
+    let (mut sub, log) = load();
+    let mut time = 0;
+    for i in 0..60i64 {
+        time = (time + i * i * 7_654_321) % 200_000_000;
+        let there = !sub.draw(time, (100, 100)).unwrap().images.is_empty();
+        let next = sub.next_change();
+        let (mut straight, other) = load();
+        for t in (0..time).step_by(3_000_000) {
+            straight.draw(t, (100, 100)).unwrap();
+        }
+        let shown = !straight.draw(time, (100, 100)).unwrap().images.is_empty();
+        assert_eq!((there, next), (shown, straight.next_change()), "{time}");
+        if there {
+            assert_eq!(log.lock().unwrap().last(), other.lock().unwrap().last());
+        }
+    }
 }

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Line 21 captions carried in video packets or in a QuickTime track of their own.
 use crate::{
-    Error, Format, Image, Page, Subtitles, TextRenderer, TextStyle, Waiting, text::script,
+    Error, Format, Page, Subtitles, TextRenderer, TextStyle, Waiting,
+    text::{LastPicture, script},
 };
 use huitzil_core::{CodecId, NalFormat, Packet, SideData, Track};
+use std::any::Any;
 
 mod cea608;
 mod cea708;
@@ -74,10 +76,8 @@ impl Subtitles {
                 second: matches!(channel, Cc2 | Cc4),
                 decoder: cea608::Decoder::new(),
                 times: Times::default(),
-                renderer,
+                picture: LastPicture::new(renderer),
                 style,
-                script: String::new(),
-                images: vec![],
             }),
         )
     }
@@ -104,10 +104,8 @@ impl Subtitles {
                 assembler: cea708::DtvccAssembler::default(),
                 decoder: cea708::Decoder::new(service),
                 times: Times::default(),
-                renderer,
+                picture: LastPicture::new(renderer),
                 style,
-                script: String::new(),
-                images: vec![],
             }),
         )
     }
@@ -127,11 +125,12 @@ struct Captions {
     second: bool,
     decoder: cea608::Decoder,
     times: Times,
-    renderer: Box<dyn TextRenderer>,
+    picture: LastPicture,
     style: TextStyle,
-    script: String,
-    images: Vec<Image>,
 }
+
+/// CC-D12
+const HALF_SECOND: i64 = 500_000;
 
 /// As many pairs of one packet count.
 const MOST: usize = 4096;
@@ -160,12 +159,6 @@ impl Format for Captions {
         };
         let pairs = find::pairs(self.codec, self.framing, packet.data.as_slice());
         let said = |[a, b]: &[u8; 2]| (a | b) & 127 != 0;
-        let waiting = |start, data| Waiting {
-            start,
-            end: None,
-            data,
-            side_data: vec![],
-        };
         if self.codec == CodecId::Cea608 {
             let (second, first): (Vec<_>, Vec<_>) = pairs.take(MOST).partition(|p| p.0 == 1);
             let length = end.map_or(0, |end| end.saturating_sub(start));
@@ -174,7 +167,9 @@ impl Format for Captions {
             return Ok((0..)
                 .zip(pairs)
                 .filter(|(_, (_, pair))| said(pair))
-                .map(|(i, (_, pair))| waiting(start.saturating_add(i * step), pair.to_vec()))
+                .map(|(i, (_, pair))| {
+                    Waiting::new(start.saturating_add(i * step), None, pair.to_vec())
+                })
                 .collect());
         }
         let data: Vec<_> = pairs
@@ -185,7 +180,7 @@ impl Format for Captions {
         Ok(if data.is_empty() {
             vec![]
         } else {
-            vec![waiting(start, data)]
+            vec![Waiting::new(start, None, data)]
         })
     }
 
@@ -223,31 +218,30 @@ impl Format for Captions {
     }
 
     fn show(&mut self, time: i64, size: (u32, u32)) -> Result<Page, Error> {
-        let end = self.decoder.expire(time);
-        let (cues, blink) = layout::cues(
+        // CC-D12
+        let silence = self.decoder.silence();
+        if silence.is_some_and(|end| end <= time) {
+            return Ok(Page {
+                canvas: size,
+                since: silence,
+                ..Page::default()
+            });
+        }
+        let (cues, flashes) = layout::cues(
             &self.decoder.screen,
             time,
             size.1,
             script::line_height(&self.style, size.1),
         );
-        // CC-D13: even a whole new caption can leave the displayed memory unchanged.
-        let script = if cues.is_empty() || size.0 == 0 || size.1 == 0 {
-            String::new()
-        } else {
-            script::build(&cues, &self.style, size)
-        };
-        if self.script != script {
-            self.images = if script.is_empty() {
-                vec![]
-            } else {
-                self.renderer.draw(&script, size)?
-            };
-            self.script = script;
-        }
+        let blink = flashes.then(|| time.saturating_sub(time.rem_euclid(HALF_SECOND)));
         Ok(Page {
             canvas: size,
-            images: self.images.clone(),
-            until: end.into_iter().chain(blink).min(),
+            images: self.picture.draw(&cues, &self.style, size)?,
+            since: blink,
+            until: silence
+                .into_iter()
+                .chain(blink.map(|t| t.saturating_add(HALF_SECOND)))
+                .min(),
         })
     }
 
@@ -256,10 +250,23 @@ impl Format for Captions {
     }
 
     fn reset(&mut self) {
-        self.decoder = cea608::Decoder::new();
+        self.rewind();
         self.times = Times::default();
-        self.script.clear();
-        self.images.clear();
+    }
+
+    // CC-D10: how far the captions are complete has nothing to do with the clock.
+    fn rewind(&mut self) {
+        self.decoder = cea608::Decoder::new();
+    }
+
+    fn save(&self) -> Option<Box<dyn Any + Send>> {
+        Some(Box::new(self.decoder.clone()))
+    }
+
+    fn restore(&mut self, state: &dyn Any) {
+        if let Some(decoder) = state.downcast_ref::<cea608::Decoder>() {
+            self.decoder = decoder.clone();
+        }
     }
 }
 
@@ -269,10 +276,8 @@ struct Captions708 {
     assembler: cea708::DtvccAssembler,
     decoder: cea708::Decoder,
     times: Times,
-    renderer: Box<dyn TextRenderer>,
+    picture: LastPicture,
     style: TextStyle,
-    script: String,
-    images: Vec<Image>,
 }
 
 impl Format for Captions708 {
@@ -296,12 +301,7 @@ impl Format for Captions708 {
         if data.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(vec![Waiting {
-            start,
-            end,
-            data,
-            side_data: Vec::new(),
-        }])
+        Ok(vec![Waiting::new(start, end, data)])
     }
 
     fn accepted(&mut self, pts: Option<i64>, dts: Option<i64>, _end: Option<i64>) {
@@ -335,23 +335,10 @@ impl Format for Captions708 {
 
     fn show(&mut self, _: i64, size: (u32, u32)) -> Result<Page, Error> {
         let cues = self.decoder.cues();
-        let script = if cues.is_empty() || size.0 == 0 || size.1 == 0 {
-            String::new()
-        } else {
-            script::build(&cues, &self.style, size)
-        };
-        if self.script != script {
-            self.images = if script.is_empty() {
-                Vec::new()
-            } else {
-                self.renderer.draw(&script, size)?
-            };
-            self.script = script;
-        }
         Ok(Page {
             canvas: size,
-            images: self.images.clone(),
-            until: None,
+            images: self.picture.draw(&cues, &self.style, size)?,
+            ..Page::default()
         })
     }
 
@@ -360,10 +347,25 @@ impl Format for Captions708 {
     }
 
     fn reset(&mut self) {
+        self.rewind();
+        self.times = Times::default();
+    }
+
+    fn rewind(&mut self) {
         self.assembler.reset();
         self.decoder.reset();
-        self.times = Times::default();
-        self.script.clear();
-        self.images.clear();
+    }
+
+    fn save(&self) -> Option<Box<dyn Any + Send>> {
+        Some(Box::new((self.assembler.clone(), self.decoder.clone())))
+    }
+
+    fn restore(&mut self, state: &dyn Any) {
+        if let Some((assembler, decoder)) =
+            state.downcast_ref::<(cea708::DtvccAssembler, cea708::Decoder)>()
+        {
+            self.assembler = assembler.clone();
+            self.decoder = decoder.clone();
+        }
     }
 }

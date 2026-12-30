@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Text subtitles (SRT, WebVTT, and plain ASS) turned into ASS scripts for an external renderer.
-use crate::{Error, Format, Image, Page};
+use crate::{Error, Format, Image, Page, Waiting};
 use huitzil_core::{CodecId, SideData, SideDataKind};
 use std::borrow::Cow;
 
@@ -113,14 +113,46 @@ pub(crate) struct Text {
     kind: Kind,
     language: Option<String>,
     vtt_styles: std::collections::HashMap<String, vtt::ClassStyle>,
-    renderer: Box<dyn TextRenderer>,
+    picture: LastPicture,
     style: TextStyle,
     cues: Vec<Cue>,
-    /// Incremented whenever the active cue list changes, so `show` skips redundant draws.
-    generation: u64,
-    rendered_generation: u64,
-    rendered_size: (u32, u32),
-    rendered_images: Vec<Image>,
+}
+
+/// TXT-D03, CC-D13: asks the renderer only for what isn't on the screen already.
+pub(crate) struct LastPicture {
+    renderer: Box<dyn TextRenderer>,
+    script: String,
+    images: Vec<Image>,
+}
+
+impl LastPicture {
+    pub fn new(renderer: Box<dyn TextRenderer>) -> Self {
+        Self {
+            renderer,
+            script: String::new(),
+            images: vec![],
+        }
+    }
+
+    pub fn draw<'a>(
+        &mut self,
+        cues: impl IntoIterator<Item = &'a Cue>,
+        style: &TextStyle,
+        size: (u32, u32),
+    ) -> Result<Vec<Image>, Error> {
+        let mut cues = cues.into_iter().peekable();
+        if cues.peek().is_none() || size.0 == 0 || size.1 == 0 {
+            return Ok(vec![]);
+        }
+        // The size is part of the script.
+        let script = script::build(cues, style, size);
+        if self.script != script {
+            self.script.clear();
+            self.images = self.renderer.draw(&script, size)?;
+            self.script = script;
+        }
+        Ok(self.images.clone())
+    }
 }
 
 impl Text {
@@ -146,13 +178,17 @@ impl Text {
             kind,
             language: language.map(str::to_owned),
             vtt_styles,
-            renderer,
+            picture: LastPicture::new(renderer),
             style,
             cues: Vec::new(),
-            generation: 0,
-            rendered_generation: 0,
-            rendered_size: (0, 0),
-            rendered_images: Vec::new(),
+        })
+    }
+
+    /// TXT-D01. An ASS event without a duration shows nothing: karaoke templates leave such lines behind.
+    fn end_of(&self, start: i64, end: Option<i64>) -> i64 {
+        end.unwrap_or(match self.kind {
+            Kind::Ass => start,
+            Kind::Srt | Kind::Vtt => start.saturating_add(DEFAULT_DURATION_US),
         })
     }
 
@@ -163,13 +199,7 @@ impl Text {
         start: i64,
         end: Option<i64>,
     ) -> Result<(), Error> {
-        // An ASS/SSA event with duration 0 (`end == None` or `end <= start`) yields no cue
-        // (karaoke templates leave 0-length hidden lines); SRT/WebVTT keep the 5 s fallback.
-        let end = match (self.kind, end) {
-            (Kind::Ass, None) => return Ok(()),
-            (_, Some(e)) => e,
-            (_, None) => start.saturating_add(DEFAULT_DURATION_US),
-        };
+        let end = self.end_of(start, end);
         if end <= start {
             return Ok(());
         }
@@ -218,11 +248,8 @@ impl Text {
         }
 
         // TXT-D02: keep at most MAX_ACTIVE_LINES active cues.
-        if self.cues.len() >= MAX_ACTIVE_LINES {
-            self.cues.retain(|c| c.end > start);
-            while self.cues.len() >= MAX_ACTIVE_LINES {
-                self.cues.remove(0);
-            }
+        while self.cues.len() >= MAX_ACTIVE_LINES {
+            self.cues.remove(0);
         }
 
         let at = self.cues.partition_point(|c| c.start <= start);
@@ -235,7 +262,6 @@ impl Text {
                 spans,
             },
         );
-        self.generation = self.generation.wrapping_add(1);
         Ok(())
     }
 }
@@ -248,69 +274,39 @@ impl Format for Text {
         start: i64,
         end: Option<i64>,
     ) -> Result<(), Error> {
+        // The time can go back, but not before this packet without all of them being read again.
+        self.cues.retain(|c| c.end > start);
         self.read_packet(data, side_data, start, end)
     }
 
     fn show(&mut self, time: i64, size: (u32, u32)) -> Result<Page, Error> {
-        let before = self.cues.len();
-        self.cues.retain(|c| c.end > time);
-        if self.cues.len() != before {
-            self.generation = self.generation.wrapping_add(1);
-        }
-
+        // Everything that changes at some moment: words that appear and lines that end.
+        let mut since = None;
+        let mut until = None;
+        let mut change = |t: i64| {
+            if t <= time {
+                since = since.max(Some(t));
+            } else {
+                until = Some(until.map_or(t, |u: i64| u.min(t)));
+            }
+        };
         for cue in &mut self.cues {
+            change(cue.end);
+            if cue.end <= time {
+                continue;
+            }
             for span in &mut cue.spans {
                 if let Some(t) = span.reveal_at {
-                    let should_hide = t > time;
-                    if span.hidden != should_hide {
-                        span.hidden = should_hide;
-                        self.generation = self.generation.wrapping_add(1);
-                    }
+                    change(t);
+                    span.hidden = t > time;
                 }
             }
         }
-
-        let next_reveal = self
-            .cues
-            .iter()
-            .flat_map(|c| c.spans.iter())
-            .filter_map(|s| s.reveal_at.filter(|&t| t > time))
-            .min();
-        let until = match (self.cues.iter().map(|c| c.end).min(), next_reveal) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-
-        // TXT-D03: nothing to draw if there are no active cues or the picture is empty.
-        if self.cues.is_empty() || size.0 == 0 || size.1 == 0 {
-            self.rendered_generation = self.generation;
-            self.rendered_size = size;
-            self.rendered_images.clear();
-            return Ok(Page {
-                canvas: size,
-                images: Vec::new(),
-                until,
-            });
-        }
-
-        // TXT-D03: skip rebuilding and redrawing when neither the active set nor size changed.
-        if self.rendered_generation == self.generation && self.rendered_size == size {
-            return Ok(Page {
-                canvas: size,
-                images: self.rendered_images.clone(),
-                until,
-            });
-        }
-
-        let script = script::build(&self.cues, &self.style, size);
-        let images = self.renderer.draw(&script, size)?;
-        self.rendered_generation = self.generation;
-        self.rendered_size = size;
-        self.rendered_images = images.clone();
-
+        let active = self.cues.iter().filter(|c| c.end > time);
         Ok(Page {
             canvas: size,
-            images,
+            images: self.picture.draw(active, &self.style, size)?,
+            since,
             until,
         })
     }
@@ -319,12 +315,12 @@ impl Format for Text {
         true
     }
 
+    fn end(&self, packet: &Waiting) -> Option<i64> {
+        Some(self.end_of(packet.start, packet.end))
+    }
+
     fn reset(&mut self) {
         self.cues.clear();
-        self.generation = self.generation.wrapping_add(1);
-        self.rendered_generation = self.generation;
-        self.rendered_size = (0, 0);
-        self.rendered_images.clear();
     }
 }
 

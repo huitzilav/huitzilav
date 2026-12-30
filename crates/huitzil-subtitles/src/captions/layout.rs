@@ -41,10 +41,11 @@ fn center(parts: &[Part<'_>]) -> Option<f32> {
     (max - min <= 1.).then_some((max + min) / 2.)
 }
 
-pub(super) fn cues(screen: &Screen, time: i64, height: u32, font: f32) -> (Vec<Cue>, Option<i64>) {
+/// The caption, and whether some of it flashes.
+pub(super) fn cues(screen: &Screen, time: i64, height: u32, font: f32) -> (Vec<Cue>, bool) {
     let parts = parts(screen);
     let Some(last) = parts.last() else {
-        return (vec![], None);
+        return (vec![], false);
     };
     let middle = if screen.pop { center(&parts) } else { None };
     let h = height as f32;
@@ -60,7 +61,7 @@ pub(super) fn cues(screen: &Screen, time: i64, height: u32, font: f32) -> (Vec<C
         previous = part.row;
     }
     let shift = (h * 0.05 + font - edge).max(0.);
-    let mut until = None;
+    let mut flashes = false;
     let mut cues = vec![];
     for part in parts {
         let placement = Placement::Caption {
@@ -74,9 +75,7 @@ pub(super) fn cues(screen: &Screen, time: i64, height: u32, font: f32) -> (Vec<C
             .chunk_by(|a, b| a.style == b.style && a.flash == b.flash)
         {
             let flash = run[0].flash;
-            if flash {
-                until = time.checked_add(500_000 - time.rem_euclid(500_000));
-            }
+            flashes |= flash;
             spans.push(Span {
                 style: run[0].style,
                 hidden: flash && time.rem_euclid(1_000_000) >= 500_000,
@@ -93,5 +92,5 @@ pub(super) fn cues(screen: &Screen, time: i64, height: u32, font: f32) -> (Vec<C
             });
         }
     }
-    (cues, until)
+    (cues, flashes)
 }

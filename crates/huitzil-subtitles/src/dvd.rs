@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Subtitles of DVDs, also known as VobSub. The format is only known from public descriptions, see docs/provenance.md.
-use crate::{Error, Format, Image, Page, colour};
+use crate::{Error, Format, Image, Page, Waiting, colour};
 use huitzil_core::SideData;
 
 // DVD-D06
@@ -364,10 +364,12 @@ impl Format for Dvd {
         };
         // DVD-D07
         if self.end.is_some_and(|end| end <= time) {
+            page.since = self.end;
             return Ok(page);
         }
         let due = self.steps.iter().take_while(|s| s.time <= time).count();
         let next = self.steps.get(due).map(|s| s.time);
+        page.since = self.steps[..due].last().map(|s| s.time);
         let (mut colours, mut alphas, mut area, mut fields) = (0, 0, None, None);
         let (mut shown, mut forced) = (false, false);
         let mut colcon: &[ColConBand] = &[];
@@ -398,6 +400,11 @@ impl Format for Dvd {
             None
         };
         Ok(page)
+    }
+
+    // A long gap means that this isn't the rest of the packet before.
+    fn stands_alone(&self, packet: &Waiting, before: Option<&Waiting>) -> bool {
+        before.is_none_or(|b| packet.start.saturating_sub(b.start) > MAX_PART_DELAY)
     }
 
     fn reset(&mut self) {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Subtitles of Blu-ray discs. There is no free specification, docs/provenance.md lists where each fact comes from.
 use crate::{
-    Error, Format, Image, Page,
+    Error, Format, Image, Page, Waiting,
     colour::{self, Rgba},
 };
 use huitzil_core::SideData;
@@ -13,6 +13,7 @@ const COMPOSITION: u8 = 0x16;
 const WINDOW: u8 = 0x17;
 const END: u8 = 0x80;
 const EPOCH_START: u8 = 0x80;
+const ACQUISITION_POINT: u8 = 0x40;
 const FIRST: u8 = 0x80;
 const LAST: u8 = 0x40;
 const CROPPED: u8 = 0x80;
@@ -69,6 +70,16 @@ pub struct Pgs {
 
 fn u16_at(d: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(*d.get(at..)?.first_chunk()?))
+}
+
+/// The segments up to the first one that is cut off.
+fn segments(mut d: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    std::iter::from_fn(move || {
+        let body = d.get(3..3 + usize::from(u16_at(d, 1)?))?;
+        let kind = d[0];
+        d = &d[3 + body.len()..];
+        Some((kind, body))
+    })
 }
 
 impl Pgs {
@@ -349,8 +360,38 @@ impl Format for Pgs {
         Ok(Page {
             canvas: (self.canvas.0.into(), self.canvas.1.into()),
             images,
-            until: None,
+            ..Page::default()
         })
+    }
+
+    // PGS-D09
+    fn stands_alone(&self, packet: &Waiting, _: Option<&Waiting>) -> bool {
+        let &[
+            COMPOSITION,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            state,
+            _,
+            _,
+            count,
+            ..,
+        ] = &packet.data[..]
+        else {
+            return false;
+        };
+        state == EPOCH_START
+            || state == ACQUISITION_POINT
+                && (count == 0
+                    || [PALETTE, OBJECT]
+                        .iter()
+                        .all(|k| segments(&packet.data).any(|(kind, _)| kind == *k)))
     }
 
     fn reset(&mut self) {

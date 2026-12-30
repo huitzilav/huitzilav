@@ -5,7 +5,11 @@ use crate::TextStyle;
 use std::fmt::Write as _;
 
 /// Builds a complete ASS v4.00+ script for `cues` at the requested `size`.
-pub(crate) fn build(cues: &[Cue], style: &TextStyle, size: (u32, u32)) -> String {
+pub(crate) fn build<'a>(
+    cues: impl IntoIterator<Item = &'a Cue>,
+    style: &TextStyle,
+    size: (u32, u32),
+) -> String {
     let (w, h) = size;
     let wf = w as f32;
     let hf = h as f32;
@@ -22,7 +26,7 @@ pub(crate) fn build(cues: &[Cue], style: &TextStyle, size: (u32, u32)) -> String
         None => (1, outline_px, shadow_px, style.outline_color),
     };
 
-    let mut out = String::with_capacity(512 + cues.len() * 128);
+    let mut out = String::with_capacity(1024);
     let _ = writeln!(out, "[Script Info]");
     let _ = writeln!(out, "ScriptType: v4.00+");
     let _ = writeln!(out, "PlayResX: {w}");

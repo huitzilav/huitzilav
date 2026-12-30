@@ -740,3 +740,100 @@ fn vtt_style_blocks_apply_custom_classes() {
     assert!(line.contains("\\1c&H0088FF&"), "expected orange in {line}");
     assert!(line.contains("Alert"));
 }
+
+/// IMG-D08. Lines in the header of the track aren't sent again after a seek.
+#[test]
+fn header_lines_survive_reset() {
+    let (r, _) = fake_renderer();
+    let mut t = track(CodecId::Ass);
+    t.codec.extradata =
+        b"[Events]\nDialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,FromHeader\n".to_vec();
+    let mut subs = Subtitles::text(&t, r, TextStyle::default()).unwrap();
+    for _ in 0..3 {
+        assert_eq!(subs.next_change(), Some(1_000_000));
+        assert_eq!(subs.draw(2_000_000, (1920, 1080)).unwrap().images.len(), 1);
+        subs.push(&pkt(5000, 1000, b"0,0,Default,,0,0,0,,Pushed"))
+            .unwrap();
+        subs.reset();
+        assert!(subs.draw(0, (1920, 1080)).unwrap().changed);
+    }
+    assert!(
+        subs.draw(5_500_000, (1920, 1080))
+            .unwrap()
+            .images
+            .is_empty()
+    );
+}
+
+/// IMG-D07. The clock was ahead, and a line has come and gone since the time that it goes back to.
+#[test]
+fn late_clock_shows_what_was_there() {
+    let (r, rec) = fake_renderer();
+    let mut subs = Subtitles::text(&track(CodecId::SubRip), r, TextStyle::default()).unwrap();
+    for (start, duration, text) in [
+        (0, 10_000, "AAA"),
+        (5500, 10_000, "CCC"),
+        (6000, 1000, "BBB"),
+    ] {
+        subs.push(&pkt(start, duration, text.as_bytes())).unwrap();
+    }
+    let mut shown = |ms: i64| {
+        subs.draw(ms * 1000, (1920, 1080)).unwrap();
+        let script = rec.lock().unwrap().scripts.last().unwrap().clone();
+        ["AAA", "BBB", "CCC"].map(|t| script.contains(t))
+    };
+    assert_eq!(shown(8000), [true, false, true]);
+    assert_eq!(shown(6500), [true, true, true]);
+    assert_eq!(shown(7500), [true, false, true]);
+    assert_eq!(shown(6990), [true, true, true]);
+}
+
+/// IMG-D07. The same for the words of one line.
+#[test]
+fn words_are_hidden_again_when_time_goes_back() {
+    let (r, rec) = fake_renderer();
+    let mut subs = Subtitles::text(&track(CodecId::WebVtt), r, TextStyle::default()).unwrap();
+    subs.push(&pkt(0, 9000, b"One <00:02.000>two")).unwrap();
+    for (ms, hidden) in [(3000, false), (1500, true), (2500, false)] {
+        subs.draw(ms * 1000, (1920, 1080)).unwrap();
+        let script = rec.lock().unwrap().scripts.last().unwrap().clone();
+        assert_eq!(script.contains(r"\alpha&HFF&"), hidden, "{ms}");
+    }
+}
+
+/// IMG-D07. After any steps in time the lines are those that belong there.
+#[test]
+fn any_way_leads_to_the_same_lines() {
+    let (r, rec) = fake_renderer();
+    let mut subs = Subtitles::text(&track(CodecId::SubRip), r, TextStyle::default()).unwrap();
+    let cues: Vec<(i64, i64)> = (0..500).map(|i| (i * 97, 1 + i * i % 1009)).collect();
+    for (i, &(start, length)) in cues.iter().enumerate() {
+        subs.push(&pkt(start, length, format!("<{i}>").as_bytes()))
+            .unwrap();
+    }
+    let mut ms = 0;
+    for i in 0..3000i64 {
+        // Mostly small steps, in both directions.
+        ms = (ms
+            + if i % 50 == 0 {
+                i * 37
+            } else {
+                i * i % 201 - 100
+            })
+        .rem_euclid(49_000);
+        let images = !subs.draw(ms * 1000, (100, 100)).unwrap().images.is_empty();
+        let expected: Vec<_> = (0..cues.len())
+            .filter(|&i| cues[i].0 <= ms && ms < cues[i].0 + cues[i].1)
+            .map(|i| format!("<{i}>"))
+            .collect();
+        assert_eq!(images, !expected.is_empty(), "{ms}");
+        if images {
+            let lines = dialogue_lines(rec.lock().unwrap().scripts.last().unwrap());
+            let got: Vec<_> = lines
+                .iter()
+                .map(|l| l.split_once(",,0,0,0,,").unwrap().1)
+                .collect();
+            assert_eq!(got, expected, "{ms}");
+        }
+    }
+}

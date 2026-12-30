@@ -8,11 +8,13 @@ formats come from is in [provenance.md](../provenance.md#image-subtitles). Tests
 | ID | Source | Behaviour and reason | Test |
 |---|---|---|---|
 | IMG-D01 | Own choice | Up to 32 MiB or 65,536 packets wait undecoded. More are refused with `Full` until some have been shown. A single packet always fits. | limits_what_waits |
-| IMG-D02 | Own choice | Packets wait in the order of their start and are read when it comes. If several are due at once, all are read, because later ones build on them, but only the last picture is drawn. Between two changes no work is done. | waits_until_due, catches_up |
+| IMG-D02 | Own choice | Packets wait in the order of their start and are read when it comes. If several are due at once, all are read that the picture depends on, because later ones build on them, but only the last picture is drawn. Between two changes no work is done. | waits_until_due, catches_up |
 | IMG-D03 | Own choice | Images are cut to the part that isn't transparent. DVDs often declare the whole picture for two lines of text. | trims_transparent_edges |
 | IMG-D04 | H.273 table 4 | YCbCr is video range. The result is RGB in 8 bits, multiplied by alpha. Primaries and brightness are left alone. | colours |
-| IMG-D05 | Own choice | A damaged packet is reported once and clears the screen, so that an old subtitle doesn't stay. | damage_and_reset_clear_the_screen |
+| IMG-D05 | Own choice | A damaged packet is reported once and clears the screen, so that an old subtitle doesn't stay. It isn't reported again when the time goes back and passes it once more. | damage_and_reset_clear_the_screen, damage_is_reported_once |
 | IMG-D06 | Own choice | A canvas of up to 720x576 is stretched over the film's picture, because neither has square pixels. A larger one gets the width of the film and is centred, so subtitles in the black bars of a cropped film end up below its picture. | places_the_canvas |
+| IMG-D07 | Own choice | The time can go back. The picture is then the one that belongs there, also if a line, a word or a fade has come and gone since. For this the packets of `push` stay for a while after they were read: up to 4 MiB or 4,096 packets, and at least those of the picture before, however large. Reading them again begins at the last packet that stands alone (PGS-D09), or for captions at a saved state, one for every 256 packets. An image that looks the same as before keeps its allocation, so a small step back costs no new upload. A packet that comes late takes its place before those that were read already. | draw_replays_when_time_goes_back, late_clock_shows_what_was_there, words_are_hidden_again_when_time_goes_back, steps_go_back, large_packet_is_kept_for_a_step_back, small_steps_back_cost_nothing, late_packets_keep_their_order, any_way_leads_to_the_same_picture, any_way_leads_to_the_same_lines |
+| IMG-D08 | Own choice | A reset forgets the packets of `push`, because the app sends them again after a seek. A whole `.sup` or VobSub file and the lines in the header of an ASS track come only once, so they stay. | whole_sup_survives_reset_and_jumps, header_lines_survive_reset |
 
 ## PGS
 
@@ -26,6 +28,7 @@ formats come from is in [provenance.md](../provenance.md#image-subtitles). Tests
 | PGS-D06 | Own choice | At most 16 MiB of compressed objects per epoch, and pictures with at most two times 3840x2160 pixels in total. Images beyond that are left out. | limits |
 | PGS-D07 | [1] | Lines that end early are transparent from there on, what is too much is left out, and lines may be missing. | runs |
 | PGS-D08 | [3], black box | A set stays until the next one, whatever duration the container gives. Up to 576 lines the matrix is that of BT.601, above that of BT.709. | shows_and_clears |
+| PGS-D09 | [2], IMG-D07 | Reading can begin at an epoch start, or at an acquisition point that brings its palette and objects along or shows nothing. A set that lacks them builds on earlier ones, whatever it calls itself. | whole_sup_survives_reset_and_jumps, keeps_state_within_an_epoch |
 
 ## DVD
 

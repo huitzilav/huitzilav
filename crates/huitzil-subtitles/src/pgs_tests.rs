@@ -367,3 +367,55 @@ fn wds_window_clips_object() {
     let p = draw(&mut s, 0);
     assert_eq!(rgba(&p.images[0]), ([11, 20, 1, 2], &[BLACK, WHITE][..]));
 }
+
+/// The segments of a set as they are in a `.sup` file.
+fn sup(pts_90k: u32, segments: &[Vec<u8>]) -> Vec<u8> {
+    segments
+        .iter()
+        .flat_map(|s| [b"PG", &pts_90k.to_be_bytes()[..], &[0; 4], s].concat())
+        .collect()
+}
+
+/// IMG-D08, PGS-D09. A whole file stays usable after a reset, and any place in it can be drawn at any time.
+#[test]
+fn whole_sup_survives_reset_and_jumps() {
+    let one = |i: u32| {
+        // Every fourth set only moves what the one before has brought along.
+        let state = if i % 4 == 3 { NORMAL } else { START };
+        let mut segments = vec![composition(state, 0, &[place(0, 0, i as u16, 20, &[])])];
+        if state == START {
+            segments.extend([colours(), object(0, 2, 2, TWO_BY_TWO)]);
+            // More than 4 MiB in total, which is what can be kept of pushed packets.
+            segments.push(segment(0x99, &[0; 20_000]));
+        }
+        segments.push(segment(0x80, &[]));
+        sup(i * 90_000, &segments)
+    };
+    let file: Vec<u8> = (1..=1000).flat_map(one).collect();
+    let mut s = Subtitles::from_sup(&file).unwrap();
+    let x = |s: &mut Subtitles, seconds: i64| places(&draw(s, seconds * 1000))[0][0];
+    for seconds in [10, 999, 10, 11, 400, 399, 1000, 1] {
+        assert_eq!(x(&mut s, seconds), seconds);
+    }
+    s.reset();
+    assert!(draw(&mut s, 0).images.is_empty());
+    assert_eq!(x(&mut s, 1), 1);
+    s.reset();
+    assert_eq!(x(&mut s, 999), 999);
+    assert_eq!(s.next_change(), Some(1_000_000_000));
+}
+
+/// IMG-D07. However large, the packet before the last one is there for a step back.
+#[test]
+fn large_packet_is_kept_for_a_step_back() {
+    let mut parts = vec![
+        composition(START, 0, &[place(0, 0, 7, 0, &[])]),
+        colours(),
+        object(0, 1, 1, &[1]),
+    ];
+    parts.extend((0..80).map(|_| segment(0x99, &[0; 65_535])));
+    let mut s = subtitles(&[set(&parts), set(&[composition(NORMAL, 0, &[])])]);
+    assert_eq!(draw(&mut s, 0).images.len(), 1);
+    assert!(draw(&mut s, 1000).images.is_empty());
+    assert_eq!(places(&draw(&mut s, 960)), [[7, 0, 1, 1]]);
+}

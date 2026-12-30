@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! DVB bitmap subtitles, ETSI EN 300 743 V1.6.1.
-use crate::{Error, Format, Image, Page, Pixels};
+use crate::{Error, Format, Image, Page, Pixels, Waiting};
 use clut::{Clut, DEFAULT};
 use huitzil_core::SideData;
 use std::{collections::HashMap, sync::Arc};
@@ -383,6 +383,7 @@ impl Format for Dvb {
             canvas,
             ..Page::default()
         };
+        page.since = self.until.filter(|&t| t <= time);
         if self.until.is_some_and(|t| time < t) {
             page.until = self.until;
             for &(id, x, y) in &self.visible {
@@ -434,5 +435,44 @@ impl Format for Dvb {
             earlier_display,
             ..Self::new(&[])
         };
+    }
+
+    // The display definition can lie before the page from which on the packets come again.
+    fn rewind(&mut self) {
+        let display = self.has_display.then_some((self.canvas, self.offset));
+        let earlier = (!self.has_entered).then(|| {
+            (
+                std::mem::take(&mut self.earlier_cluts),
+                self.earlier_display,
+            )
+        });
+        self.reset();
+        if let Some((cluts, display)) = earlier {
+            self.earlier_cluts = cluts;
+            self.earlier_display = display;
+        }
+        if let Some((canvas, offset)) = display {
+            self.canvas = canvas;
+            self.offset = offset;
+            self.has_display = true;
+        }
+    }
+
+    // DVB-D02: a mode change begins with nothing.
+    fn stands_alone(&self, packet: &Waiting, _: Option<&Waiting>) -> bool {
+        let mut data = packet
+            .data
+            .strip_prefix(&[0x20])
+            .map_or(&packet.data[..], |d| d.get(1..).unwrap_or_default());
+        std::iter::from_fn(|| {
+            let [0x0f, kind] = take(&mut data)? else {
+                return None;
+            };
+            let page = word(&mut data)?;
+            let n = usize::from(word(&mut data)?);
+            Some((kind, page, data.split_off(..n)?))
+        })
+        .find(|&(kind, page, _)| kind == 0x10 && self.pages.is_none_or(|p| p.0 == page))
+        .is_some_and(|(_, _, d)| d.get(1).is_some_and(|flags| flags >> 2 & 3 == 2))
     }
 }
