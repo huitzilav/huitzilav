@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::{tracks::Media, types::*};
+use crate::{file::FileFormat, tracks::Media, types::*};
 use huitzil_container::aac::output_rate;
 use huitzil_core::{
     AudioProfile, CodecId as C, FieldOrder, NalFormat, TrackKind as K, VideoParams,
@@ -20,7 +20,14 @@ fn setup(codec: C, data: &[u8], mp4: bool) -> Result<Vec<u8>, i32> {
             head[16..18].reverse();
             head
         }
-        C::Dts | C::TrueHd | C::Mp2 | C::Mp3 | C::Pcm { .. } | C::HdmvPgs | C::SubRip => Vec::new(),
+        C::Dts
+        | C::TrueHd
+        | C::Mp2
+        | C::Mp3
+        | C::Pcm { .. }
+        | C::PcmBluray
+        | C::HdmvPgs
+        | C::SubRip => Vec::new(),
         _ => data.to_vec(),
     })
 }
@@ -106,7 +113,7 @@ pub fn describe_all(
     tracks: &[huitzil_core::Track],
     starts: &[Option<i64>],
     selected: Option<u32>,
-    mp4: bool,
+    format: FileFormat,
 ) -> Result<Vec<Media>, i32> {
     let mut unknown = false;
     let found = tracks
@@ -115,7 +122,7 @@ pub fn describe_all(
         .enumerate()
         .map(|(i, (t, &start))| {
             let index = i as u32;
-            describe(t, index, start, selected, mp4).or_else(|e| {
+            describe(t, index, start, selected, format).or_else(|e| {
                 if t.kind != K::Audio {
                     return Err(e);
                 }
@@ -124,7 +131,7 @@ pub fn describe_all(
                 other.kind = K::Other;
                 other.codec.codec = C::Unknown([0; 4]);
                 other.codec.extradata.clear();
-                let mut m = describe(&other, index, start, selected, mp4)?;
+                let mut m = describe(&other, index, start, selected, format)?;
                 m.fields.kind = 2;
                 Ok(m)
             })
@@ -145,8 +152,9 @@ pub fn describe(
     index: u32,
     start: Option<i64>,
     selected: Option<u32>,
-    mp4: bool,
+    format: FileFormat,
 ) -> Result<Media, i32> {
+    let mp4 = format == FileFormat::Mp4;
     let c = &t.codec;
     let extra = setup(c.codec, &c.extradata, mp4)?;
     let mut o = Track {
@@ -185,7 +193,12 @@ pub fn describe(
             if v.width == 0 || v.height == 0 {
                 return Err(UNSUPPORTED);
             }
-            if matches!(c.codec, C::H264 | C::Hevc) && extra.is_empty() {
+            // AVI has no display timestamps for B-frame H.264/HEVC; those stay with FFmpeg.
+            if format == FileFormat::Avi && matches!(c.codec, C::H264 | C::Hevc) {
+                return Err(UNSUPPORTED);
+            }
+            if matches!(c.codec, C::H264 | C::Hevc) && extra.is_empty() && format != FileFormat::Ts
+            {
                 return Err(UNSUPPORTED);
             }
             video(&mut o, v);
@@ -204,8 +217,12 @@ pub fn describe(
             o.bits_per_sample = depth(c.codec, a.profile, &extra);
             o.codec = match c.codec {
                 C::Aac => {
-                    // The container may hold the core rate, and MP4 has no room for 96 kHz.
-                    o.sample_rate = output_rate(&extra).ok_or(UNSUPPORTED)?;
+                    if format == FileFormat::Ts && extra.is_empty() {
+                        o.packaging = ADTS;
+                    } else {
+                        // The container may hold the core rate, and MP4 has no room for 96 kHz.
+                        o.sample_rate = output_rate(&extra).ok_or(UNSUPPORTED)?;
+                    }
                     16
                 }
                 C::Ac3 => 17,
@@ -229,6 +246,10 @@ pub fn describe(
                         1 + 2 * u32::from(float) + u32::from(big_endian)
                     };
                     27
+                }
+                C::PcmBluray => {
+                    o.bits_per_sample = a.bits_per_sample.unwrap_or(0).into();
+                    28
                 }
                 _ => return Err(UNSUPPORTED),
             };
@@ -412,7 +433,7 @@ mod tests {
         ]));
 
         // describe() maps valid AV1 to codec=3, packaging=0, unchanged extradata
-        let m = describe(&av1_track(valid.clone()), 0, Some(0), None, false).unwrap();
+        let m = describe(&av1_track(valid.clone()), 0, Some(0), None, FileFormat::Mkv).unwrap();
         assert_eq!(m.fields.codec, 3);
         assert_eq!(m.fields.packaging, 0);
         assert_eq!(m.extra, valid);
@@ -423,7 +444,7 @@ mod tests {
             0,
             Some(0),
             None,
-            true,
+            FileFormat::Mp4,
         )
         .unwrap();
         assert_eq!(m_no_seq.fields.codec, 3);
@@ -440,7 +461,7 @@ mod tests {
             if codec == C::Mpeg4Visual {
                 t.codec.video.as_mut().unwrap().fourcc = Some(*b"XVID");
             }
-            let m = describe(&t, 0, Some(0), None, false).unwrap();
+            let m = describe(&t, 0, Some(0), None, FileFormat::Mkv).unwrap();
             assert_eq!(m.fields.codec, expected);
             assert_eq!(m.fields.packaging, 0);
             if codec == C::Mpeg4Visual {
@@ -448,5 +469,22 @@ mod tests {
                 assert_eq!(m.fields.fourcc, u32::from_le_bytes(*b"XVID"));
             }
         }
+
+        // Step 5: H.264/HEVC in AVI are refused; MPEG-4 in AVI is accepted.
+        let mut avi_h264 = av1_track(vec![1, 2, 3, 4, 5]);
+        avi_h264.codec.codec = C::H264;
+        assert_eq!(
+            describe(&avi_h264, 0, Some(0), None, FileFormat::Avi).err(),
+            Some(UNSUPPORTED)
+        );
+        let mut avi_mpeg4 = av1_track(Vec::new());
+        avi_mpeg4.codec.codec = C::Mpeg4Visual;
+        assert_eq!(
+            describe(&avi_mpeg4, 0, Some(0), None, FileFormat::Avi)
+                .unwrap()
+                .fields
+                .codec,
+            7
+        );
     }
 }

@@ -15,5 +15,5 @@ hls = ["dep:huitzil-capi"]
 
 [dependencies]
 huitzil-core = { path = "../huitzil-core" }
-huitzil-container = { path = "../huitzil-container", default-features = false, features = ["matroska", "isobmff"] }
+huitzil-container = { path = "../huitzil-container", default-features = false, features = ["matroska", "isobmff", "mpegts", "avi"] }
 huitzil-capi = { optional = true, path = "../huitzil-capi", default-features = false, features = ["hls"] }

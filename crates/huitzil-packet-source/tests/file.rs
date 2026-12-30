@@ -23,6 +23,10 @@ const HDR_IN_PICTURE: &[u8] =
 const SUB: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_subs_attach.mkv");
 const LINES: &[u8] = include_bytes!("../../../test-media/open/lines.mkv");
 const MPEG2: &[u8] = include_bytes!("../../../test-media/open/mpeg2-tff.mkv");
+const TS_AVC: &[u8] = include_bytes!("../../../test-media/open/avc.ts");
+const TS_MPEG2: &[u8] = include_bytes!("../../../test-media/open/mpeg2-tff.ts");
+const M2TS: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/ts/m2ts_h264_ac3.m2ts");
+const AVI_H264: &[u8] = include_bytes!("../../../test-media/open/bframes.avi");
 
 #[derive(Default)]
 struct Control {
@@ -107,6 +111,10 @@ impl Session {
         let signal = c.clone();
         let format = if data.starts_with(&[0x1a]) {
             FileFormat::Mkv
+        } else if data.starts_with(b"RIFF") {
+            FileFormat::Avi
+        } else if data.starts_with(&[0x47]) || data.get(4) == Some(&0x47) {
+            FileFormat::Ts
         } else {
             FileFormat::Mp4
         };
@@ -711,4 +719,21 @@ fn step4_mpeg2_primes_first_keyframe_and_delivers_all_packets() {
     // SAFETY: token came from read.
     unsafe { ((*api()).free_packet)(p.token) };
     assert_eq!(first_pkt, primed);
+}
+
+#[test]
+fn step5_ts_m2ts_and_avi_open_and_deliver_packets() {
+    for film in [TS_AVC, TS_MPEG2, M2TS] {
+        let s = Session::new(film, 0, 0, 0);
+        let info = s.open().unwrap();
+        assert_eq!(info.container, 4);
+        assert!(info.track_count >= 1);
+        let pkts = s.drain();
+        assert!(!pkts.is_empty());
+    }
+    // H.264 in AVI is intentionally refused (stays with FFmpeg per film-reading-plan.md §5).
+    assert_eq!(
+        Session::new(AVI_H264, 0, 0, 0).open().err(),
+        Some(UNSUPPORTED)
+    );
 }

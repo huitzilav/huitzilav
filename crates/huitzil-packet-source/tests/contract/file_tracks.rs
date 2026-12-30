@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::{file_tracks::describe, types::UNSUPPORTED};
+use crate::{file::FileFormat, file_tracks::describe, types::UNSUPPORTED};
 use huitzil_core::{ByteSource, CodecId as C, HeapAllocator, IoError, Limits, MasteringDisplay};
 
 struct Bytes;
@@ -31,7 +31,10 @@ fn tracks() -> Vec<huitzil_core::Track> {
 fn refused_tracks() {
     let tracks = tracks();
     let check = |t: &huitzil_core::Track| {
-        assert_eq!(describe(t, 0, None, None, false).err(), Some(UNSUPPORTED))
+        assert_eq!(
+            describe(t, 0, None, None, FileFormat::Mkv).err(),
+            Some(UNSUPPORTED)
+        )
     };
     let v = &tracks[0];
     for codec in [C::Vp8, C::Theora, C::Unknown(*b"encv")] {
@@ -87,9 +90,9 @@ fn normalized_setup() {
     ] {
         t.codec.codec = codec;
         t.codec.extradata = mp4;
-        let one = describe(&t, 0, None, None, true).unwrap();
+        let one = describe(&t, 0, None, None, FileFormat::Mp4).unwrap();
         t.codec.extradata = mkv;
-        let two = describe(&t, 0, None, None, false).unwrap();
+        let two = describe(&t, 0, None, None, FileFormat::Mkv).unwrap();
         assert_eq!(one.extra, two.extra);
     }
 }
@@ -118,7 +121,7 @@ fn aac_rate_from_the_setup() {
     ] {
         t.codec.extradata = setup.to_vec();
         assert_eq!(
-            describe(&t, 0, None, None, true)
+            describe(&t, 0, None, None, FileFormat::Mp4)
                 .unwrap()
                 .fields
                 .sample_rate,
@@ -165,7 +168,7 @@ fn depth_of_lossless_sound_only() {
         audio.sample_rate = 48_000;
         audio.bits_per_sample = Some(8);
         audio.profile = profile;
-        let found = describe(&t, 0, None, None, false).unwrap().fields;
+        let found = describe(&t, 0, None, None, FileFormat::Mkv).unwrap().fields;
         assert_eq!(found.bits_per_sample, bits, "{codec:?}");
         assert_eq!(found.valid & 4096 != 0, bits > 0, "{codec:?}");
     }
@@ -179,7 +182,7 @@ fn rgb_order() {
         min_luminance: 1,
         max_luminance: 100,
     });
-    let m = describe(&t, 0, None, None, false).unwrap();
+    let m = describe(&t, 0, None, None, FileFormat::Mkv).unwrap();
     assert_eq!(m.fields.mastering_xy, [1, 2, 3, 4, 5, 6, 7, 8]);
 }
 

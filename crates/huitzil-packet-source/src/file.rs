@@ -23,6 +23,8 @@ use std::{
 pub enum FileFormat {
     Mkv,
     Mp4,
+    Ts,
+    Avi,
 }
 #[derive(Clone, Copy)]
 pub struct FileConfig {
@@ -247,7 +249,12 @@ impl<S: ByteSource> File<S> {
     }
     fn open(&self) -> Result<Info, i32> {
         let cfg = self.config;
-        let mp4 = cfg.format == FileFormat::Mp4;
+        let fmt_name = match cfg.format {
+            FileFormat::Mkv => "mkv",
+            FileFormat::Mp4 => "mp4",
+            FileFormat::Ts => "ts",
+            FileFormat::Avi => "avi",
+        };
         let mut options = OpenOptions::default();
         options.start_time_us = Some(cfg.start_us);
         options.preserve_file_packets = true;
@@ -255,14 +262,8 @@ impl<S: ByteSource> File<S> {
         let source = self.input.lock().unwrap().take().ok_or(INTERNAL)?;
         let seekable = source.seekable();
         let size = source.size().unwrap_or(0);
-        let mut d = AnyDemuxer::open_with(
-            if mp4 { "mp4" } else { "mkv" },
-            source,
-            Aligned,
-            Limits::default(),
-            &options,
-        )
-        .map_err(error)?;
+        let mut d = AnyDemuxer::open_with(fmt_name, source, Aligned, Limits::default(), &options)
+            .map_err(error)?;
         self.live()?;
         // PKS-D23
         let subtitle = cfg.subtitle_track.and_then(|i| d.tracks().get(i as usize));
@@ -288,16 +289,21 @@ impl<S: ByteSource> File<S> {
             damage: 0,
             failed: None,
         };
-        let mut tracks =
-            file_tracks::describe_all(p.demux.tracks(), &times.starts, cfg.subtitle_track, mp4)?;
+        let mut tracks = file_tracks::describe_all(
+            p.demux.tracks(),
+            &times.starts,
+            cfg.subtitle_track,
+            cfg.format,
+        )?;
         if tracks.iter().filter(|m| m.fields.kind == 1).count() != 1 {
             return Err(UNSUPPORTED);
         }
-        // Step 4 codecs (VP9, MPEG-2, VC-1, MPEG-4) and AV1 without a sequence header in av1C
-        // need the first video keyframe for codec setup (bit depth / chroma / sequence header).
+        // Step 4 codecs (VP9, MPEG-2, VC-1, MPEG-4), AV1 without a sequence header in av1C,
+        // and TS H.264/HEVC without probed extradata need the first video keyframe for setup.
         let needs_first_keyframe = tracks.iter().any(|m| {
             m.fields.kind == 1
                 && match m.fields.codec {
+                    1 | 2 => m.extra.is_empty(),
                     4..=7 => true,
                     3 => !file_tracks::av1c_has_sequence_header(&m.extra),
                     _ => false,
@@ -350,7 +356,12 @@ impl<S: ByteSource> File<S> {
         }
         let info = Info {
             track_count: tracks.len() as _,
-            container: if mp4 { 3 } else { 2 },
+            container: match cfg.format {
+                FileFormat::Mkv => 2,
+                FileFormat::Mp4 => 3,
+                FileFormat::Ts => 4,
+                FileFormat::Avi => 5,
+            },
             zero_us: zero,
             landed_us: landed,
             list_position_us: match landed {
