@@ -140,20 +140,13 @@ fn compute_layout(
             align: an.filter(|&a| a != 2),
             pos: None,
         },
-        // CC-D11: caption lines sit on the lower edge of their grid row.
-        Placement::Caption {
-            center,
-            column,
-            bottom,
-        } => DialogueLayout {
+        // CC-D11, CC-D19: caption lines sit on the lower edge of their grid row.
+        Placement::Caption { align, x, bottom } => DialogueLayout {
             margin_l: 0,
             margin_r: 0,
             margin_v: 0,
-            align: Some(if center { 2 } else { 1 }),
-            pos: Some((
-                ((0.1 + column * 0.025) * size.0 as f32).round() as u32,
-                bottom.round() as u32,
-            )),
+            align: Some(align),
+            pos: Some((x.round() as u32, bottom.round() as u32)),
         },
         Placement::Vtt(s) => compute_vtt_layout(s, size, font_size, default_margin_v),
     }

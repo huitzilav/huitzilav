@@ -764,3 +764,216 @@ fn any_way_leads_to_the_same_picture() {
         }
     }
 }
+
+/// Draws CEA-708 commands of service 1, given with their times in seconds. Returns the scripts, empty for no picture.
+fn dtvcc(blocks: &[(i64, &[u8])], times: &[i64], size: (u32, u32)) -> Vec<String> {
+    let log = Log::default();
+    let mut sub = Subtitles::captions_708(
+        &track(CodecId::Mpeg2Video, None),
+        1,
+        Box::new(Recorder(log.clone())),
+        TextStyle::default(),
+    )
+    .unwrap();
+    for (i, (time, block)) in blocks.iter().enumerate() {
+        let mut bytes = vec![0, 1 << 5 | block.len() as u8];
+        bytes.extend(*block);
+        bytes.resize(bytes.len().next_multiple_of(2), 0);
+        bytes[0] = (i as u8) << 6 | (bytes.len() / 2) as u8;
+        let mut data = b"\0\0\x01\xb2GA94\x03".to_vec();
+        data.extend([0xc0 | (bytes.len() / 2) as u8, 255]);
+        for (n, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+            data.extend([if n == 0 { 0xff } else { 0xfe }, pair[0], pair[1]]);
+        }
+        let mut p = packet(data);
+        p.pts = Some(time * 1_000_000);
+        sub.push(&p).unwrap();
+    }
+    let mut draw = |&time: &i64| {
+        let there = !sub.draw(time * 1_000_000, size).unwrap().images.is_empty();
+        let script = log.lock().unwrap().last().cloned();
+        script.filter(|_| there).unwrap_or_default()
+    };
+    times.iter().map(&mut draw).collect()
+}
+/// Window 0, visible, with one row more than `rows` says and its upper left corner at 0, 0.
+const fn window(rows: u8) -> [u8; 7] {
+    [0x98, 0x20, 0, 0, rows, 31, 0]
+}
+fn dtvcc_words(commands: &[u8]) -> String {
+    let block = [&window(1), commands].concat();
+    let script = dtvcc(&[(0, &block)], &[0], (1600, 900)).remove(0);
+    let lines = script.lines().filter_map(|l| l.strip_prefix("Dialogue: "));
+    let words = lines.map(|l| {
+        let mut text = l.splitn(10, ',').nth(9).unwrap().to_owned();
+        while let (Some(a), Some(b)) = (text.find('{'), text.find('}')) {
+            text.replace_range(a..=b, "");
+        }
+        text
+    });
+    words.collect::<Vec<_>>().join("/")
+}
+
+/// CC-D16. A window that is defined again gets its new number of rows.
+#[test]
+fn dtvcc_window_grows_and_shrinks() {
+    let grown = [&window(0)[..], b"A", &window(2), b"\rB\rC"].concat();
+    let small = [&grown[..], &window(1), b"\rD"].concat();
+    let shown = dtvcc(&[(0, &grown), (1, &small)], &[0, 1], (1600, 900));
+    assert!(
+        ["A", "B", "C"]
+            .iter()
+            .all(|c| shown[0].contains(&format!("}}{c}\n"))),
+        "{}",
+        shown[0]
+    );
+    let there = |c: &&str| shown[1].contains(&format!("}}{c}\n"));
+    assert_eq!(
+        ["A", "B", "C", "D"]
+            .iter()
+            .filter(|c| there(c))
+            .collect::<Vec<_>>(),
+        [&"C", &"D"]
+    );
+}
+
+/// CC-D16. Clearing takes away letters, not the choice of italics and colour.
+#[test]
+fn dtvcc_clear_keeps_the_pen() {
+    for clear in [&[0x0c][..], &[0x88, 1]] {
+        let block = [
+            &window(1),
+            &[0x90, 5, 0x80, 0x91, 0x30, 0xc0, 0][..],
+            b"A",
+            clear,
+            b"B",
+        ]
+        .concat();
+        let shown = dtvcc(&[(0, &block)], &[0], (1600, 900)).remove(0);
+        assert!(shown.contains(r"\i1\1c&H0000FF&"), "{shown}");
+        assert!(shown.contains("}B\n") && !shown.contains("AB"));
+    }
+}
+
+/// CC-D16.
+#[test]
+fn dtvcc_carriage_return_erases_the_row() {
+    assert_eq!(dtvcc_words(b"One\rLong row\x0eTwo"), "One/Two");
+}
+
+/// CC-D16. Commands of the extended sets are skipped with what follows them.
+#[test]
+fn dtvcc_extended_commands() {
+    for (code, length) in [
+        (0x00, 0),
+        (0x07, 0),
+        (0x08, 1),
+        (0x0f, 1),
+        (0x10, 2),
+        (0x17, 2),
+        (0x18, 3),
+        (0x1f, 3),
+        (0x80, 4),
+        (0x87, 4),
+        (0x88, 5),
+        (0x8f, 5),
+    ] {
+        let skipped = [b"A\x10", &[code][..], &b"xxxxx"[..length], b"B"].concat();
+        assert_eq!(dtvcc_words(&skipped), "AB", "{code:x}");
+    }
+}
+
+/// CC-D17.
+#[test]
+fn dtvcc_letters() {
+    assert_eq!(
+        dtvcc_words(b"\x10\x7a\x10\x7b\x10\x7c\x10\x7d\x10\x7e\x10\x7f"),
+        "│┐└─┘┌"
+    );
+    assert_eq!(dtvcc_words(b"A\x10\xa0\x10\xb0B"), "A__B");
+}
+
+/// CC-D18. What was written into a visible window goes when nothing follows. A window that was shown whole stays.
+#[test]
+fn dtvcc_silence() {
+    let mut hidden = window(1);
+    hidden[1] = 0;
+    let typed = [&window(1), &b"Hi"[..]].concat();
+    let whole = [&hidden, &b"Hi\x89\x01"[..]].concat();
+    for (block, stays) in [(typed, false), (whole, true)] {
+        let blocks: [(i64, &[u8]); 2] = [(0, &block), (10, &[3])];
+        let shown = dtvcc(&blocks, &[9, 25, 26, 60, 25, 5], (1600, 900));
+        let there = shown.iter().map(|s| s.contains("Hi")).collect::<Vec<_>>();
+        assert_eq!(there, [true, true, stays, stays, true, true]);
+    }
+}
+
+/// CC-D19. Windows stand at their anchor within the middle 80% of the picture.
+#[test]
+fn dtvcc_places_windows() {
+    let define = |anchor_v, anchor_h, id: u8, style: u8| {
+        [0x98, 0x20, anchor_v, anchor_h, id << 4 | 1, 20, style << 3]
+    };
+    // A row has 1/15 of 720 pixels, a column 1/42 of 1280 (1/32 of 960 in a 4:3 picture).
+    for (window, size, first, second) in [
+        (
+            define(0, 0, 0, 0),
+            (1600, 900),
+            r"\an1\pos(160,138)",
+            r"\an1\pos(160,186)",
+        ),
+        (
+            define(75, 105, 7, 0),
+            (1600, 900),
+            r"\an1\pos(480,762)",
+            r"\an1\pos(480,810)",
+        ),
+        (
+            define(75, 105, 7, 3),
+            (1600, 900),
+            r"\an2\pos(800,762)",
+            r"\an2\pos(800,810)",
+        ),
+        (
+            define(0x80 | 50, 50, 4, 0),
+            (1600, 900),
+            r"\an1\pos(480,450)",
+            r"\an1\pos(480,498)",
+        ),
+        (
+            define(0, 80, 1, 0),
+            (1200, 900),
+            r"\an1\pos(285,138)",
+            r"\an1\pos(285,186)",
+        ),
+        // Beyond the edge.
+        (
+            define(75, 209, 0, 0),
+            (1600, 900),
+            r"\an1\pos(800,762)",
+            r"\an1\pos(800,810)",
+        ),
+    ] {
+        let block = [&window[..], b"One\rTwo"].concat();
+        let shown = dtvcc(&[(0, &block)], &[0], size).remove(0);
+        assert!(
+            shown.contains(&format!(r"{first}\q2}}One")),
+            "{first}: {shown}"
+        );
+        assert!(
+            shown.contains(&format!(r"{second}\q2}}Two")),
+            "{second}: {shown}"
+        );
+    }
+    // Justification, set by command: right and centre. A pen location moves the first letter.
+    let set = |justify| [0x97, 0, 0, justify, 0];
+    let block = [&define(0, 0, 0, 0)[..], &set(1), b"One", &set(2), b"Two"].concat();
+    let shown = dtvcc(&[(0, &block)], &[0], (1600, 900)).remove(0);
+    assert!(
+        shown.contains(r"\an2\pos(480,138)\q2}Two") && !shown.contains("One"),
+        "{shown}"
+    );
+    let block = [&define(0, 0, 0, 0)[..], &[0x92, 1, 21], b"Far"].concat();
+    let shown = dtvcc(&[(0, &block)], &[0], (1600, 900)).remove(0);
+    assert!(shown.contains(r"\an1\pos(800,186)\q2}Far"), "{shown}");
+}

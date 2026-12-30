@@ -230,7 +230,7 @@ impl Format for Captions {
         let (cues, flashes) = layout::cues(
             &self.decoder.screen,
             time,
-            size.1,
+            size,
             script::line_height(&self.style, size.1),
         );
         let blink = flashes.then(|| time.saturating_sub(time.rem_euclid(HALF_SECOND)));
@@ -320,25 +320,35 @@ impl Format for Captions708 {
         Some(time) <= self.times.complete
     }
 
-    fn read(&mut self, data: &[u8], _: &[SideData], _: i64, _: Option<i64>) -> Result<(), Error> {
+    fn read(
+        &mut self,
+        data: &[u8],
+        _: &[SideData],
+        start: i64,
+        _: Option<i64>,
+    ) -> Result<(), Error> {
         for &[is_start, a, b] in data.as_chunks::<3>().0 {
             let (gap, packet) = self.assembler.push(is_start != 0, [a, b]);
             if gap {
                 self.decoder.reset();
             }
             if let Some(pkt) = packet {
-                self.decoder.feed_packet(&pkt);
+                self.decoder.feed_packet(&pkt, start);
             }
         }
         Ok(())
     }
 
-    fn show(&mut self, _: i64, size: (u32, u32)) -> Result<Page, Error> {
-        let cues = self.decoder.cues();
+    fn show(&mut self, time: i64, size: (u32, u32)) -> Result<Page, Error> {
+        // CC-D18
+        let silence = self.decoder.silence();
+        let font = script::line_height(&self.style, size.1);
+        let cues = self.decoder.cues(time, size, font);
         Ok(Page {
             canvas: size,
             images: self.picture.draw(&cues, &self.style, size)?,
-            ..Page::default()
+            since: silence.filter(|&end| end <= time),
+            until: silence.filter(|&end| time < end),
         })
     }
 

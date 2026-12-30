@@ -96,11 +96,8 @@ pub(crate) enum Placement {
     Default(Option<u8>),
     /// WebVTT cue box settings.
     Vtt(vtt::Settings),
-    Caption {
-        center: bool,
-        column: f32,
-        bottom: f32,
-    },
+    /// One row of a caption: which side of it stands at `x` (`\an1` to `\an3`), and its lower edge.
+    Caption { align: u8, x: f32, bottom: f32 },
 }
 
 pub(crate) struct Cue {

@@ -42,13 +42,13 @@ fn center(parts: &[Part<'_>]) -> Option<f32> {
 }
 
 /// The caption, and whether some of it flashes.
-pub(super) fn cues(screen: &Screen, time: i64, height: u32, font: f32) -> (Vec<Cue>, bool) {
+pub(super) fn cues(screen: &Screen, time: i64, size: (u32, u32), font: f32) -> (Vec<Cue>, bool) {
     let parts = parts(screen);
     let Some(last) = parts.last() else {
         return (vec![], false);
     };
     let middle = if screen.pop { center(&parts) } else { None };
-    let h = height as f32;
+    let (w, h) = (size.0 as f32, size.1 as f32);
     let grid = h * 0.8 / 15.;
     let mut bottom = [0.; 15];
     let mut edge = h * 0.1 + grid * (last.row + 1) as f32;
@@ -64,9 +64,10 @@ pub(super) fn cues(screen: &Screen, time: i64, height: u32, font: f32) -> (Vec<C
     let mut flashes = false;
     let mut cues = vec![];
     for part in parts {
+        let column = middle.unwrap_or(part.column as f32);
         let placement = Placement::Caption {
-            center: middle.is_some(),
-            column: middle.unwrap_or(part.column as f32),
+            align: if middle.is_some() { 2 } else { 1 },
+            x: (0.1 + column * 0.025) * w,
             bottom: bottom[part.row] + shift,
         };
         let mut spans = vec![];

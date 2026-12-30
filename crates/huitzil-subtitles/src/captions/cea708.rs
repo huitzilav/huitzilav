@@ -4,6 +4,8 @@ use crate::text::{Cue, Placement, Span, SpanStyle};
 
 const MAX_ROW_CHARS: usize = 42;
 const MAX_ROWS: usize = 15;
+/// CC-D18
+const SILENCE: i64 = 16_000_000;
 
 /// Reassembles DTVCC channel packets from A/53 `cc_type` 3 (start) and 2 (data) triplets.
 #[derive(Default, Clone)]
@@ -63,11 +65,34 @@ struct Cell {
     style: SpanStyle,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Justify {
+    Left,
+    Right,
+    Center,
+}
+
+/// Where a window stands (CC-D19).
+#[derive(Clone, Copy)]
+struct Anchor {
+    /// Which of the nine points of the window, row by row from the upper left corner.
+    point: u8,
+    /// `vertical` and `horizontal` are percentages.
+    relative: bool,
+    vertical: u8,
+    horizontal: u8,
+}
+
 #[derive(Clone)]
 struct Window {
     visible: bool,
-    anchor_v: u8,
-    row_count: usize,
+    /// Letters were written while it was visible (CC-D18).
+    typed: bool,
+    /// The lower, the further in front.
+    priority: u8,
+    anchor: Anchor,
+    columns: usize,
+    justify: Justify,
     pen_row: usize,
     pen_col: usize,
     pen_style: SpanStyle,
@@ -75,29 +100,84 @@ struct Window {
 }
 
 impl Window {
-    fn new(visible: bool, anchor_v: u8, row_count: usize) -> Self {
-        let rows_n = row_count.clamp(1, MAX_ROWS);
-        Self {
-            visible,
-            anchor_v,
-            row_count: rows_n,
+    /// Of the six bytes of DefineWindow.
+    fn new(d: &[u8; 6]) -> Self {
+        let mut window = Self {
+            visible: false,
+            typed: false,
+            priority: 0,
+            anchor: Anchor {
+                point: 0,
+                relative: false,
+                vertical: 0,
+                horizontal: 0,
+            },
+            columns: 0,
+            justify: Justify::Left,
             pen_row: 0,
             pen_col: 0,
             pen_style: SpanStyle::default(),
-            rows: vec![Vec::new(); rows_n],
+            rows: vec![],
+        };
+        window.define(d);
+        window
+    }
+
+    /// CC-D16. What was written stays, also when the window was there before.
+    fn define(&mut self, d: &[u8; 6]) {
+        self.set_visible(d[0] & 0x20 != 0);
+        self.priority = d[0] & 7;
+        self.anchor = Anchor {
+            point: d[3] >> 4,
+            relative: d[1] & 0x80 != 0,
+            vertical: d[1] & 0x7f,
+            horizontal: d[2],
+        };
+        self.columns = usize::from(d[4] & 0x3f) + 1;
+        let rows = (usize::from(d[3] & 0x0f) + 1).min(MAX_ROWS);
+        while self.rows.len() > rows {
+            if self.pen_row < rows {
+                self.rows.pop();
+            } else {
+                self.rows.remove(0);
+                self.pen_row -= 1;
+            }
+        }
+        self.rows.resize(rows, vec![]);
+        // CC-D19: the predefined styles. Zero changes nothing.
+        match d[5] >> 3 & 7 {
+            0 => {}
+            3 | 6 => self.set_justify(Justify::Center),
+            _ => self.set_justify(Justify::Left),
         }
     }
 
-    fn clear(&mut self) {
-        for r in &mut self.rows {
-            r.clear();
+    fn set_visible(&mut self, visible: bool) {
+        self.typed &= self.visible;
+        self.visible = visible;
+    }
+
+    fn set_justify(&mut self, justify: Justify) {
+        if self.justify != justify {
+            self.justify = justify;
+            self.clear();
         }
+    }
+
+    /// CC-D16: the style of the pen stays.
+    fn clear(&mut self) {
+        self.erase();
         self.pen_row = 0;
         self.pen_col = 0;
-        self.pen_style = SpanStyle::default();
+    }
+
+    fn erase(&mut self) {
+        self.rows.iter_mut().for_each(Vec::clear);
+        self.typed = false;
     }
 
     fn put_char(&mut self, ch: char) {
+        self.typed |= self.visible;
         let r = self.pen_row.min(self.rows.len().saturating_sub(1));
         let row = &mut self.rows[r];
         let cell = Cell {
@@ -133,7 +213,7 @@ impl Window {
 
     fn cr(&mut self) {
         self.pen_col = 0;
-        if self.pen_row + 1 < self.row_count {
+        if self.pen_row + 1 < self.rows.len() {
             self.pen_row += 1;
         } else if !self.rows.is_empty() {
             self.rows.rotate_left(1);
@@ -143,26 +223,68 @@ impl Window {
         }
     }
 
-    fn push_spans(&self, out: &mut Vec<Span>) -> bool {
-        let mut wrote_any = false;
-        for row in &self.rows {
-            let end = row
-                .iter()
-                .rposition(|c| !c.ch.is_whitespace())
-                .map_or(0, |i| i + 1);
-            if end == 0 {
-                continue;
+    /// CC-D19. One cue for each row that isn't empty. Lengths are in pixels.
+    fn cues(&self, (width, height): (u32, u32), font: f32) -> impl Iterator<Item = Cue> {
+        let (w, h) = (width as f32, height as f32);
+        let (safe_width, safe_height) = (w * 0.8, h * 0.8);
+        let (most_columns, steps) = if w < h * 1.5 {
+            (32., 160.)
+        } else {
+            (42., 210.)
+        };
+        let column = safe_width / most_columns;
+        // A larger font of the viewer needs room only where something is written.
+        let row_height = move |row: &Vec<Cell>| {
+            let least = safe_height / MAX_ROWS as f32;
+            if written(row).is_some() {
+                least.max(font)
+            } else {
+                least
             }
-            if wrote_any {
-                push_styled(out, SpanStyle::default(), '\n');
+        };
+        let box_width = self.columns as f32 * column;
+        let box_height: f32 = self.rows.iter().map(row_height).sum();
+        let a = self.anchor;
+        let (vertical, horizontal) = if a.relative {
+            (100., 100.)
+        } else {
+            (75., steps)
+        };
+        let left = w * 0.1 + safe_width * f32::from(a.horizontal) / horizontal
+            - box_width * f32::from(a.point % 3) / 2.;
+        let top = h * 0.1 + safe_height * f32::from(a.vertical) / vertical
+            - box_height * f32::from((a.point / 3).min(2)) / 2.;
+        let left = left.min(w * 0.9 - box_width).max(w * 0.1);
+        let mut bottom = top.max(h * 0.1).min(h * 0.9 - box_height);
+        self.rows.iter().filter_map(move |row| {
+            bottom += row_height(row);
+            let (first, last) = written(row)?;
+            let (align, x) = match self.justify {
+                Justify::Left => (1, left + first as f32 * column),
+                Justify::Center => (2, left + box_width / 2.),
+                Justify::Right => (3, left + box_width),
+            };
+            let mut spans = Vec::new();
+            for cell in &row[first..=last] {
+                push_styled(&mut spans, cell.style, cell.ch);
             }
-            for cell in &row[..end] {
-                push_styled(out, cell.style, cell.ch);
-            }
-            wrote_any = true;
-        }
-        wrote_any
+            Some(Cue {
+                start: 0,
+                end: i64::MAX,
+                placement: Placement::Caption { align, x, bottom },
+                spans,
+            })
+        })
     }
+}
+
+/// The columns of the first and the last letter that isn't blank.
+fn written(row: &[Cell]) -> Option<(usize, usize)> {
+    let blank = |c: &Cell| c.ch.is_whitespace();
+    Some((
+        row.iter().position(|c| !blank(c))?,
+        row.iter().rposition(|c| !blank(c))?,
+    ))
 }
 
 fn push_styled(spans: &mut Vec<Span>, style: SpanStyle, ch: char) {
@@ -197,6 +319,8 @@ pub(super) struct Decoder {
     p16_unicode_ring: [bool; 16],
     p16_ring_pos: usize,
     p16_force_unicode: bool,
+    /// When this service last had data.
+    last: i64,
 }
 
 impl Decoder {
@@ -208,6 +332,7 @@ impl Decoder {
             p16_unicode_ring: [false; 16],
             p16_ring_pos: 0,
             p16_force_unicode: false,
+            last: 0,
         }
     }
 
@@ -217,6 +342,15 @@ impl Decoder {
         self.p16_unicode_ring = [false; 16];
         self.p16_ring_pos = 0;
         self.p16_force_unicode = false;
+    }
+
+    /// CC-D18: when windows that were written while visible go if nothing follows.
+    pub(super) fn silence(&self) -> Option<i64> {
+        self.windows
+            .iter()
+            .flatten()
+            .any(|w| w.visible && w.typed)
+            .then(|| self.last.saturating_add(SILENCE))
     }
 
     fn decode_p16(&mut self, hi: u8, lo: u8) -> Option<char> {
@@ -247,7 +381,7 @@ impl Decoder {
     }
 
     /// Processes one complete DTVCC channel packet payload (without the 1-byte packet header).
-    pub(super) fn feed_packet(&mut self, packet: &[u8]) {
+    pub(super) fn feed_packet(&mut self, packet: &[u8], time: i64) {
         let mut pos = 0usize;
         while pos < packet.len() {
             let header = packet[pos];
@@ -271,8 +405,13 @@ impl Decoder {
                 break;
             };
             pos += block_size;
-            if service_num == self.service {
+            if service_num == self.service && !block.is_empty() {
+                if self.silence().is_some_and(|end| end <= time) {
+                    let typed = self.windows.iter_mut().flatten();
+                    typed.filter(|w| w.typed).for_each(Window::erase);
+                }
                 self.feed_service_block(block);
+                self.last = time;
             }
         }
     }
@@ -303,12 +442,19 @@ impl Decoder {
                 0x0E => {
                     if let Some(w) = self.windows[self.current].as_mut() {
                         w.pen_col = 0;
+                        w.rows[w.pen_row].clear();
                     }
                 }
                 0x10 => {
-                    // EXT1: G2 / G3 extended character
+                    // EXT1: a command or a letter of the extended sets, CC-D16 and CC-D17
                     if let Some(&ext) = d.get(i) {
                         i += 1;
+                        i += match ext {
+                            0x00..=0x1F => usize::from(ext >> 3),
+                            0x80..=0x87 => 4,
+                            0x88..=0x8F => 5,
+                            _ => 0,
+                        };
                         if let Some(ch) = decode_g2_g3(ext)
                             && let Some(w) = self.windows[self.current].as_mut()
                         {
@@ -357,7 +503,7 @@ impl Decoder {
                             if (mask & (1 << idx)) != 0
                                 && let Some(win) = w.as_mut()
                             {
-                                win.visible = true;
+                                win.set_visible(true);
                             }
                         }
                     }
@@ -369,7 +515,7 @@ impl Decoder {
                             if (mask & (1 << idx)) != 0
                                 && let Some(win) = w.as_mut()
                             {
-                                win.visible = false;
+                                win.set_visible(false);
                             }
                         }
                     }
@@ -381,7 +527,7 @@ impl Decoder {
                             if (mask & (1 << idx)) != 0
                                 && let Some(win) = w.as_mut()
                             {
-                                win.visible = !win.visible;
+                                win.set_visible(!win.visible);
                             }
                         }
                     }
@@ -438,26 +584,33 @@ impl Decoder {
                     if let Some(&[r, c]) = d.get(i..i + 2).and_then(|s| s.first_chunk::<2>()) {
                         i += 2;
                         if let Some(w) = self.windows[self.current].as_mut() {
-                            w.pen_row = usize::from(r & 0x0f).min(w.row_count.saturating_sub(1));
+                            w.pen_row = usize::from(r & 0x0f).min(w.rows.len().saturating_sub(1));
                             w.pen_col = usize::from(c & 0x3f).min(MAX_ROW_CHARS);
                         }
                     }
                 }
-                0x97 => i = (i + 4).min(d.len()), // SWA
+                0x97 => {
+                    // SWA: SetWindowAttributes (4 bytes), of which only the justification counts.
+                    if let (Some(&justify), Some(w)) =
+                        (d.get(i + 2), self.windows[self.current].as_mut())
+                    {
+                        w.set_justify(match justify & 3 {
+                            1 => Justify::Right,
+                            2 => Justify::Center,
+                            _ => Justify::Left,
+                        });
+                    }
+                    i = (i + 4).min(d.len());
+                }
                 0x98..=0x9F => {
                     // DF0..=DF7: DefineWindow (6 bytes)
                     let id = usize::from(b - 0x98);
                     self.current = id;
-                    if let Some(params) = d.get(i..i + 6) {
+                    if let Some(params) = d.get(i..).and_then(<[u8]>::first_chunk) {
                         i += 6;
-                        let visible = (params[0] & 0x20) != 0;
-                        let anchor_v = params[1] & 0x7f;
-                        let row_count = usize::from(params[3] & 0x0f) + 1;
-                        if let Some(existing) = self.windows[id].as_mut() {
-                            existing.visible = visible;
-                            existing.anchor_v = anchor_v;
-                        } else {
-                            self.windows[id] = Some(Window::new(visible, anchor_v, row_count));
+                        match &mut self.windows[id] {
+                            Some(existing) => existing.define(params),
+                            new => *new = Some(Window::new(params)),
                         }
                     }
                 }
@@ -472,46 +625,17 @@ impl Decoder {
         }
     }
 
-    /// Builds a single cue combining all visible windows ordered top-to-bottom.
-    pub(super) fn cues(&self) -> Vec<Cue> {
-        let mut vis: Vec<&Window> = self
+    /// The rows of all windows that are visible at `time`, the one in front last.
+    pub(super) fn cues(&self, time: i64, size: (u32, u32), font: f32) -> Vec<Cue> {
+        let silent = self.silence().is_some_and(|end| end <= time);
+        let mut windows: Vec<&Window> = self
             .windows
             .iter()
-            .filter_map(|w| w.as_ref())
-            .filter(|w| w.visible)
+            .flatten()
+            .filter(|w| w.visible && !(silent && w.typed))
             .collect();
-        if vis.is_empty() {
-            return Vec::new();
-        }
-        vis.sort_by_key(|w| w.anchor_v);
-        let mut spans = Vec::new();
-        for w in vis {
-            let had_prev = !spans.is_empty();
-            let mut win_spans = Vec::new();
-            if w.push_spans(&mut win_spans) {
-                if had_prev {
-                    push_styled(&mut spans, SpanStyle::default(), '\n');
-                }
-                for sp in win_spans {
-                    if let Some(last) = spans.last_mut()
-                        && last.style == sp.style
-                    {
-                        last.text.push_str(&sp.text);
-                    } else {
-                        spans.push(sp);
-                    }
-                }
-            }
-        }
-        if spans.is_empty() {
-            return Vec::new();
-        }
-        vec![Cue {
-            start: 0,
-            end: i64::MAX,
-            placement: Placement::Default(Some(2)),
-            spans,
-        }]
+        windows.sort_by_key(|w| std::cmp::Reverse(w.priority));
+        windows.iter().flat_map(|w| w.cues(size, font)).collect()
     }
 }
 
@@ -537,7 +661,13 @@ fn decode_g2_g3(b: u8) -> Option<char> {
         0x77 => Some('⅜'),
         0x78 => Some('⅝'),
         0x79 => Some('⅞'),
-        0xA0 => Some('['), // [CC] icon
+        0x7A => Some('│'),
+        0x7B => Some('┐'),
+        0x7C => Some('└'),
+        0x7D => Some('─'),
+        0x7E => Some('┘'),
+        0x7F => Some('┌'),
+        0xA0..=0xFF => Some('_'),
         _ => None,
     }
 }
@@ -570,8 +700,8 @@ mod tests {
                 emitted = out;
             }
         }
-        dec.feed_packet(&emitted.unwrap());
-        let cues = dec.cues();
+        dec.feed_packet(&emitted.unwrap(), 0);
+        let cues = dec.cues(0, (1600, 900), 48.);
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].spans[0].text, "Hi!");
     }
@@ -588,8 +718,8 @@ mod tests {
         ];
         let mut pkt = vec![(1 << 5) | (block.len() as u8)];
         pkt.extend_from_slice(&block);
-        dec.feed_packet(&pkt);
-        let cues = dec.cues();
+        dec.feed_packet(&pkt, 0);
+        let cues = dec.cues(0, (1600, 900), 48.);
         assert_eq!(cues.len(), 1);
         let sp = &cues[0].spans[0];
         assert_eq!(sp.text, "Go");
@@ -609,7 +739,7 @@ mod tests {
         ];
         let mut pkt = vec![(1 << 5) | (block.len() as u8)];
         pkt.extend_from_slice(&block);
-        dec.feed_packet(&pkt);
-        assert_eq!(dec.cues()[0].spans[0].text, "한글");
+        dec.feed_packet(&pkt, 0);
+        assert_eq!(dec.cues(0, (1600, 900), 48.)[0].spans[0].text, "한글");
     }
 }
