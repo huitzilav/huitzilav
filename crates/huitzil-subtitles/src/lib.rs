@@ -32,6 +32,8 @@ mod pgs;
 mod tests;
 mod text;
 pub use text::{TextRenderer, TextStyle};
+mod vobsub;
+pub use vobsub::{VobSubIter, VobSubTrackInfo, vobsub_tracks};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
