@@ -345,9 +345,15 @@ impl AnnexBSplitter {
 
 /// Finds the index of `00 00 01` in `data` starting at `from`.
 pub(crate) fn find_start_code(data: &[u8], from: usize) -> Option<usize> {
-    static START_CODE: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
-        std::sync::LazyLock::new(|| memchr::memmem::Finder::new(&[0, 0, 1]));
-    START_CODE.find(data.get(from..)?).map(|pos| from + pos)
+    let mut i = from.checked_add(2)?;
+    while i < data.len() {
+        let pos = i + memchr::memchr(1, &data[i..])?;
+        if data[pos - 2] == 0 && data[pos - 1] == 0 {
+            return Some(pos - 2);
+        }
+        i = pos + 1;
+    }
+    None
 }
 
 /// Iterates over Annex B NAL unit payloads `(nal_slice)` in `data`.
