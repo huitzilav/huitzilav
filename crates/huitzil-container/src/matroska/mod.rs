@@ -223,13 +223,13 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         opening.walk()?;
         opening.follow_seek_heads()?;
         opening.finish()?;
-        Self::from_opening(opening, allocator, options.preserve_file_packets)
+        Self::from_opening(opening, allocator, options)
     }
 
     fn from_opening(
         o: opening::Opening<S>,
         allocator: A,
-        preserve_file_packets: bool,
+        options: &crate::any::OpenOptions,
     ) -> Result<Self, Error> {
         let opening::Opening {
             mut reader,
@@ -265,7 +265,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             duration_ticks,
             tracks_off,
             &limits,
-            preserve_file_packets,
+            options.preserve_file_packets,
             &mut diagnostics,
         )
         .map_err(|e| match e {
@@ -323,7 +323,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             first_cluster_offset: first_cluster_pos,
             first_times: None,
             ignored: Vec::new(),
-            file_primary: if preserve_file_packets {
+            file_primary: if options.preserve_file_packets {
                 primary_track(tracks.iter())
             } else {
                 None
@@ -363,7 +363,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
 
         if !demuxer.reader.seekable() {
             demuxer.first_times()?;
-        } else {
+        } else if !options.late_index {
             demuxer.adjust_cut_clip_duration()?;
         }
         Ok(demuxer)

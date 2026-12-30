@@ -23,7 +23,7 @@ const PART_TRIES: usize = 3;
 pub(super) struct CueEntry {
     track_number: u32,
     pub(super) time_ticks: i64,
-    cluster_offset: u64,
+    pub(super) cluster_offset: u64,
     /// Where the block begins in the data of its cluster.
     relative: Option<u32>,
     /// Zero if the cue does not tell.
