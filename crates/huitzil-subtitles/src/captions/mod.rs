@@ -6,6 +6,7 @@ use crate::{
 use huitzil_core::{CodecId, NalFormat, Packet, SideData, Track};
 
 mod cea608;
+mod cea708;
 mod chars;
 mod find;
 mod layout;
@@ -73,6 +74,35 @@ impl Subtitles {
                 second: matches!(channel, Cc2 | Cc4),
                 decoder: cea608::Decoder::new(),
                 times: Times::default(),
+                renderer,
+                style,
+                script: String::new(),
+                images: vec![],
+            }),
+        )
+    }
+
+    /// For CEA-708 (DTVCC) captions inside H.264, HEVC, or MPEG-2 video packets.
+    /// `service` selects the CEA-708 service number (`1..=63`, normally `1`).
+    pub fn captions_708(
+        track: &Track,
+        service: u8,
+        renderer: Box<dyn TextRenderer>,
+        style: TextStyle,
+    ) -> Result<Self, Error> {
+        let codec = track.codec.codec;
+        if !(1..=63).contains(&service)
+            || !matches!(codec, CodecId::H264 | CodecId::Hevc | CodecId::Mpeg2Video)
+        {
+            return Err(Error::Unsupported);
+        }
+        Self::with(
+            track,
+            Box::new(Captions708 {
+                codec,
+                framing: track.codec.nal_format,
+                assembler: cea708::DtvccAssembler::default(),
+                decoder: cea708::Decoder::new(service),
                 renderer,
                 style,
                 script: String::new(),
@@ -227,6 +257,93 @@ impl Format for Captions {
     fn reset(&mut self) {
         self.decoder = cea608::Decoder::new();
         self.times = Times::default();
+        self.script.clear();
+        self.images.clear();
+    }
+}
+
+struct Captions708 {
+    codec: CodecId,
+    framing: Option<NalFormat>,
+    assembler: cea708::DtvccAssembler,
+    decoder: cea708::Decoder,
+    renderer: Box<dyn TextRenderer>,
+    style: TextStyle,
+    script: String,
+    images: Vec<Image>,
+}
+
+impl Format for Captions708 {
+    fn keep(
+        &self,
+        packet: &Packet,
+        pts: Option<i64>,
+        end: Option<i64>,
+    ) -> Result<Vec<Waiting>, Error> {
+        let Some(start) = pts else {
+            return Ok(Vec::new());
+        };
+        let mut data = Vec::new();
+        for (is_start, [a, b]) in
+            find::dtvcc_triplets(self.codec, self.framing, packet.data.as_slice())
+        {
+            data.push(u8::from(is_start));
+            data.push(a);
+            data.push(b);
+        }
+        if data.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Waiting {
+            start,
+            end,
+            data,
+            side_data: Vec::new(),
+        }])
+    }
+
+    fn read(&mut self, data: &[u8], _: &[SideData], _: i64, _: Option<i64>) -> Result<(), Error> {
+        for &[is_start, a, b] in data.as_chunks::<3>().0 {
+            let (gap, packet) = self.assembler.push(is_start != 0, [a, b]);
+            if gap {
+                self.decoder.reset();
+            }
+            if let Some(pkt) = packet {
+                self.decoder.feed_packet(&pkt);
+            }
+        }
+        Ok(())
+    }
+
+    fn show(&mut self, _: i64, size: (u32, u32)) -> Result<Page, Error> {
+        let cues = self.decoder.cues();
+        let script = if cues.is_empty() || size.0 == 0 || size.1 == 0 {
+            String::new()
+        } else {
+            script::build(&cues, &self.style, size)
+        };
+        if self.script != script {
+            self.images = if script.is_empty() {
+                Vec::new()
+            } else {
+                self.renderer.draw(&script, size)?
+            };
+            self.script = script;
+        }
+        Ok(Page {
+            canvas: size,
+            images: self.images.clone(),
+            until: None,
+        })
+    }
+
+    fn scales(&self) -> bool {
+        true
+    }
+
+    fn reset(&mut self) {
+        self.assembler.reset();
+        self.decoder.reset();
         self.script.clear();
         self.images.clear();
     }

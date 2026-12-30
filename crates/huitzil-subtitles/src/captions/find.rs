@@ -13,6 +13,27 @@ pub(super) fn pairs(
     } else {
         &[]
     };
+    a53_triplets(codec, framing, data)
+        .filter(|&(cc_type, _)| cc_type <= 1)
+        .chain(quicktime(own))
+}
+
+/// Yields `(is_start, [d0, d1])` for CEA-708 DTVCC (`cc_type` 2 = data, 3 = start).
+pub(super) fn dtvcc_triplets(
+    codec: CodecId,
+    framing: Option<NalFormat>,
+    data: &[u8],
+) -> impl Iterator<Item = (bool, [u8; 2])> {
+    a53_triplets(codec, framing, data)
+        .filter(|&(cc_type, _)| cc_type >= 2)
+        .map(|(cc_type, pair)| (cc_type == 3, pair))
+}
+
+fn a53_triplets(
+    codec: CodecId,
+    framing: Option<NalFormat>,
+    mut data: &[u8],
+) -> impl Iterator<Item = (u8, [u8; 2])> {
     from_fn(move || {
         if codec != CodecId::Mpeg2Video
             && let Some(NalFormat::LengthPrefixed(n)) = framing
@@ -41,7 +62,6 @@ pub(super) fn pairs(
         }
     })
     .flat_map(move |payload| messages(payload, codec == CodecId::Mpeg2Video))
-    .chain(quicktime(own))
 }
 
 /// CC-D15. The boxes of a sample.
@@ -102,8 +122,8 @@ fn messages(data: &[u8], mpeg: bool) -> impl Iterator<Item = (u8, [u8; 2])> + '_
                 count -= 1;
                 let flags = bytes.next()?;
                 let pair = [bytes.next()?, bytes.next()?];
-                if flags & 6 == 4 {
-                    return Some((flags & 1, pair));
+                if flags & 4 != 0 {
+                    return Some((flags & 3, pair));
                 }
                 continue;
             }
