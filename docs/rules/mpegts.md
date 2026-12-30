@@ -1,4 +1,4 @@
-# MPEG-TS Demuxer Rules (`TS-D01` … `TS-D49`)
+# MPEG-TS Demuxer Rules (`TS-D01` … `TS-D50`)
 
 This document records every rule for behaviour and recovery implemented by `crates/huitzil-container/src/mpegts/`. Each rule maps to the behaviour specification (`docs/behaviour/mpeg-ts.md`, `TS-B01`..`TS-B36`) or to a choice of our own, with its source and test name.
 
@@ -54,6 +54,7 @@ This document records every rule for behaviour and recovery implemented by `crat
 | **TS-D47** | Stream metadata at open | Read the first access unit as described below. | H.264 and H.265 Annexes D and E, H.273 | vui_fields, prefix_messages, hdr_at_open |
 | **TS-D48** | VC-1 | Take size, frame rate, aspect ratio, colour and field order from the first sequence header, and everything in front of the first frame start code as setup data. A packet is a keyframe if its picture (or the first of its two fields) is an I picture, or if an entry point is in front of it. Before the first sequence header nothing is a keyframe, because the header tells how to read the pictures. | SMPTE ST 421 6.1, 7.1.1, annexes E.5 and G.3, black box (`ffprobe`) | `sequence_headers`, `picture_kinds` |
 | **TS-D49** | DTS-HD in two PES packets | Blu-ray sends the extension substream of a DTS frame, its HD part, in a PES of its own behind that of the core. Append it to the core that is being held (TS-D28), also if it comes in several parts. If its end is missing, the core goes on without it. The profile of a core at the end of a PES counts only when the next PES has begun without an extension. | ETSI TS 102 114 7.4.1, black box (`ffprobe` on a public Blu-ray clip) | `the_hd_part_belongs_to_its_core`, `a_lost_hd_part_costs_nothing_else`, `the_profile_is_that_of_the_whole_frame` |
+| **TS-D50** | Own choice (clock that starts again) | Times are those of the file, also behind a break of the clock, so that seeking and reading through agree. `set_fold_clock_restarts(true)`, for a live stream, makes them go on 1/30 s behind the highest time so far. Every program has a clock of its own. A break is a jump of more than 2 s back or 10 s ahead if `discontinuity_indicator` announced it on the program's PCR PID in the last 2 s of its time, else of more than 10 s back or 60 s ahead. A flag on the first packets announces nothing. Packets of the old clock that come late keep its offset until 1 s of the new clock has passed. If both clocks could be meant, the nearer one is. A single wrong time moves only its own packet. | ITU-T H.222.0 §2.4.3.5 | `clock_breaks`, `subtitles_follow_the_clock`, `a_new_clock_in_a_live_stream` |
 
 ### TS-D47 — AVC and HEVC track details
 

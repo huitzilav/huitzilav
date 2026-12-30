@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PES reassembly, header parsing, 33-bit timestamp wrap unwrapping, and unframed payload helpers.
 //!
-//! Implements rules TS-D15 through TS-D18 and TS-D30 (TS-B15..TS-B18, TS-B30).
+//! Implements rules TS-D15 through TS-D18, TS-D30 and TS-D50 (TS-B15..TS-B18, TS-B30).
 
 /// 33-bit MPEG-TS timestamp modulus (`2^33` ticks at 90 kHz ≈ 26.5 hours).
 pub(crate) const WRAP_MOD: i64 = 1i64 << 33;
@@ -51,88 +51,156 @@ impl WrapUnwrapper {
     }
 }
 
-/// Folds MPEG-TS clock restarts and broadcast/IPTV ad-splice discontinuities into a monotonic
-/// 90 kHz timeline while preserving `PTS - DTS` deltas and A/V sync across interleaved packets.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ClockFold {
+/// One run of a program's clock between two breaks, in unwrapped 90 kHz ticks.
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    /// What to add to its times.
     offset: i64,
-    last_raw: Option<i64>,
-    last_out: i64,
-    /// `(old_offset, old_raw)` retained across a splice so 1-2 interleaved packets from the old
-    /// clock still map cleanly without triggering a second fold.
-    prev_clock: Option<(i64, i64)>,
-    pending_discontinuity: bool,
-    /// When `true`, also fold large unflagged backward/forward jumps (for raw IPTV streams that
-    /// omit MPEG-TS `discontinuity_indicator`). Defaults to `false` so unflagged jumps pass
-    /// through to callers like `huitzil-hls` (`HLS-D19`).
-    fold_unflagged: bool,
+    first: i64,
+    last: i64,
+    highest: i64,
+}
+
+impl Clock {
+    fn starting(at: i64, offset: i64) -> Self {
+        Self {
+            offset,
+            first: at,
+            last: at,
+            highest: at,
+        }
+    }
+}
+
+/// TS-D50. Puts the clocks of one program one behind the other if its clock starts again. Off, it
+/// leaves all times as they are and only remembers where the clock is.
+#[derive(Debug, Clone)]
+pub(crate) struct ClockFold {
+    pub(crate) program_number: u16,
+    /// Only here a `discontinuity_indicator` announces a break of the clock.
+    pub(crate) clock_pid: u16,
+    enabled: bool,
+    clock: Option<Clock>,
+    /// The clock before the last break, for packets that come shortly behind it.
+    old: Option<Clock>,
+    /// The highest time so far, after folding.
+    highest_out: i64,
+    /// Where the clock was when a break was announced that has yet to come.
+    announced: Option<i64>,
 }
 
 impl ClockFold {
-    /// Normal backward jump threshold without explicit `discontinuity_indicator` (10 s at 90 kHz).
-    const BACK_JUMP_TICKS: i64 = 900_000;
-    /// Normal forward jump threshold without explicit `discontinuity_indicator` (60 s at 90 kHz).
-    const FWD_JUMP_TICKS: i64 = 5_400_000;
-    /// Tighter backward threshold after an explicit TS `discontinuity_indicator` (2 s at 90 kHz).
-    const DISC_BACK_TICKS: i64 = 180_000;
-    /// Tighter forward threshold after an explicit TS `discontinuity_indicator` (10 s at 90 kHz).
-    const DISC_FWD_TICKS: i64 = 900_000;
-    /// Default continuation step across a folded discontinuity (~33.3 ms at 90 kHz).
+    /// Unannounced jumps back by more (10 s) and ahead by more (60 s) are breaks.
+    const BACK_TICKS: i64 = 900_000;
+    const AHEAD_TICKS: i64 = 5_400_000;
+    /// The same for announced ones: 2 s and 10 s.
+    const ANNOUNCED_BACK_TICKS: i64 = 180_000;
+    const ANNOUNCED_AHEAD_TICKS: i64 = 900_000;
+    /// How long an announcement counts (2 s).
+    const ANNOUNCED_FOR_TICKS: i64 = 180_000;
+    /// After so much of one clock (1 s) the other one is over.
+    const OVERLAP_TICKS: i64 = 90_000;
+    /// The new clock goes on so far behind the old one (33.3 ms).
     const STEP_TICKS: i64 = 3_000;
 
+    pub(crate) fn new(program_number: u16, clock_pid: u16, enabled: bool) -> Self {
+        Self {
+            program_number,
+            clock_pid,
+            enabled,
+            clock: None,
+            old: None,
+            highest_out: 0,
+            announced: None,
+        }
+    }
+
     pub(crate) fn reset(&mut self) {
-        let fold_unflagged = self.fold_unflagged;
-        *self = Self {
-            fold_unflagged,
-            ..Self::default()
+        *self = Self::new(self.program_number, self.clock_pid, self.enabled);
+    }
+
+    pub(crate) fn enable(&mut self, enabled: bool) {
+        if std::mem::replace(&mut self.enabled, enabled) == enabled {
+            return;
+        }
+        self.old = None;
+        self.announced = None;
+        if let Some(clock) = &mut self.clock {
+            *clock = Clock::starting(clock.last, 0);
+            self.highest_out = clock.last;
+        }
+    }
+
+    /// The program's clock PID had a `discontinuity_indicator`. In front of the first time there
+    /// is nothing to break.
+    pub(crate) fn announce_break(&mut self) {
+        if self.enabled {
+            self.announced = self.clock.map(|c| c.highest);
+        }
+    }
+
+    /// What to add to the times of a PES packet that is decoded at `time`. Only sound and
+    /// pictures (`is_av`) move the clock.
+    pub(crate) fn shift_for(&mut self, time: i64, is_av: bool) -> i64 {
+        let Some(clock) = self.clock.filter(|_| self.enabled) else {
+            if is_av {
+                self.clock = Some(Clock::starting(time, 0));
+                self.highest_out = time;
+            }
+            return 0;
         };
-    }
-
-    pub(crate) fn set_fold_unflagged(&mut self, enable: bool) {
-        self.fold_unflagged = enable;
-    }
-
-    pub(crate) fn mark_discontinuity(&mut self) {
-        self.pending_discontinuity = true;
-    }
-
-    /// Computes the additive 90 kHz shift to apply to both `pts` and `dts` of a PES packet.
-    pub(crate) fn shift_for(&mut self, unwrapped: i64, is_av: bool) -> i64 {
-        if let Some((old_off, old_raw)) = self.prev_clock
-            && (unwrapped.saturating_sub(old_raw)).abs() <= Self::BACK_JUMP_TICKS
-        {
-            return old_off;
+        if let Some(offset) = self.shift_of_old_clock(clock, time, is_av) {
+            return offset;
         }
         if !is_av {
-            return self.offset;
+            return clock.offset;
         }
-        let Some(prev_raw) = self.last_raw else {
-            self.last_raw = Some(unwrapped);
-            self.last_out = unwrapped;
-            return self.offset;
+        let clock = self.follow(clock, time);
+        self.clock = Some(clock);
+        self.highest_out = self.highest_out.max(time.saturating_add(clock.offset));
+        clock.offset
+    }
+
+    /// Whether the packet still belongs to the clock before the break: the nearer one wins.
+    fn shift_of_old_clock(&mut self, clock: Clock, time: i64, is_av: bool) -> Option<i64> {
+        let old = self.old?;
+        let distance = time.abs_diff(old.last);
+        if distance >= time.abs_diff(clock.last) || distance > Self::BACK_TICKS as u64 {
+            return None;
+        }
+        if is_av && time.saturating_sub(old.highest) > Self::OVERLAP_TICKS {
+            // It never stopped. The break was a wrong time in a single packet.
+            self.clock = Some(Clock {
+                last: time,
+                highest: time,
+                ..old
+            });
+            self.old = None;
+            self.highest_out = self.highest_out.max(time.saturating_add(old.offset));
+        }
+        Some(old.offset)
+    }
+
+    fn follow(&mut self, mut clock: Clock, time: i64) -> Clock {
+        let (back, ahead) = match self.announced {
+            Some(_) => (Self::ANNOUNCED_BACK_TICKS, Self::ANNOUNCED_AHEAD_TICKS),
+            None => (Self::BACK_TICKS, Self::AHEAD_TICKS),
         };
-        let delta = unwrapped.saturating_sub(prev_raw);
-        let should_fold = if self.pending_discontinuity {
-            !(-Self::DISC_BACK_TICKS..=Self::DISC_FWD_TICKS).contains(&delta)
-        } else if self.fold_unflagged {
-            !(-Self::BACK_JUMP_TICKS..=Self::FWD_JUMP_TICKS).contains(&delta)
-        } else {
-            false
-        };
-        if should_fold {
-            self.prev_clock = Some((self.offset, prev_raw));
-            self.offset = self
-                .last_out
-                .saturating_add(Self::STEP_TICKS)
-                .saturating_sub(unwrapped);
-            self.pending_discontinuity = false;
+        if !(-back..=ahead).contains(&time.saturating_sub(clock.last)) {
+            self.old = Some(clock);
+            self.announced = None;
+            let next = self.highest_out.saturating_add(Self::STEP_TICKS);
+            return Clock::starting(time, next.saturating_sub(time));
         }
-        self.last_raw = Some(unwrapped);
-        let out = unwrapped.saturating_add(self.offset);
-        if out > self.last_out {
-            self.last_out = out;
+        clock.last = time;
+        clock.highest = clock.highest.max(time);
+        if time.saturating_sub(clock.first) > Self::OVERLAP_TICKS {
+            self.old = None;
         }
-        self.offset
+        self.announced = self
+            .announced
+            .filter(|&at| time.saturating_sub(at) <= Self::ANNOUNCED_FOR_TICKS);
+        clock
     }
 }
 
@@ -140,36 +208,19 @@ impl ClockFold {
 mod clock_fold_tests {
     use super::ClockFold;
 
+    /// Subtitles go with the clock that is nearer to them and never move it.
     #[test]
-    fn folds_backward_clock_restart_and_preserves_interleaved_tail() {
-        let mut cf = ClockFold::default();
-        cf.set_fold_unflagged(true);
-        // Stream plays from 100s to 101s (9_000_000..9_090_000 ticks at 90 kHz).
-        assert_eq!(cf.shift_for(9_000_000, true), 0);
-        assert_eq!(cf.shift_for(9_090_000, true), 0);
-
-        // Encoder resets clock to 0 -> folded to 9_093_000.
-        let s = cf.shift_for(0, true);
-        assert_eq!(s, 9_093_000);
-
-        // One stale interleaved audio packet from the old clock (9_087_000) still uses old offset 0.
-        assert_eq!(cf.shift_for(9_087_000, true), 0);
-
-        // Next packet on new clock (3_000) uses new offset -> 9_096_000.
-        assert_eq!(cf.shift_for(3_000, true) + 3_000, 9_096_000);
-
-        // Subtitle on new clock gets the same offset.
-        assert_eq!(cf.shift_for(6_000, false) + 6_000, 9_099_000);
-    }
-
-    #[test]
-    fn explicit_discontinuity_folds_smaller_forward_jump() {
-        let mut cf = ClockFold::default();
-        assert_eq!(cf.shift_for(90_000, true), 0);
-        cf.mark_discontinuity();
-        // +20s jump (1_800_000 > DISC_FWD_TICKS 900_000) folds cleanly.
-        let s = cf.shift_for(1_890_000, true);
-        assert_eq!(1_890_000 + s, 93_000);
+    fn subtitles_follow_the_clock() {
+        let mut fold = ClockFold::new(1, 0x100, true);
+        assert_eq!(fold.shift_for(9_000_000, true), 0);
+        assert_eq!(fold.shift_for(9_090_000, true), 0);
+        assert_eq!(fold.shift_for(9_200_000, false), 0);
+        assert_eq!(fold.shift_for(0, true), 9_093_000);
+        assert_eq!(fold.shift_for(9_100_000, false), 0);
+        assert_eq!(fold.shift_for(6_000, false), 9_093_000);
+        assert_eq!(fold.shift_for(93_000, true), 9_093_000);
+        // The old clock is over.
+        assert_eq!(fold.shift_for(9_100_000, false), 9_093_000);
     }
 }
 

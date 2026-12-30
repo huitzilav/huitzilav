@@ -66,6 +66,9 @@ pub struct OpenOptions {
     /// Don't wait for the index of an MKV that has yet to arrive. It is announced as usual, and
     /// the first seek waits for it. Ask [`AnyDemuxer::landing_ready`] before that.
     pub late_index: bool,
+    /// Let the times of a TS go on if the clock of its program starts again, instead of handing
+    /// over those of the file (TS-D50). For live streams that nobody seeks in.
+    pub fold_clock_restarts: bool,
 }
 
 macro_rules! open_format {
@@ -74,6 +77,9 @@ macro_rules! open_format {
     };
     (MkvDemuxer,$source:expr,$alloc:expr,$limits:expr,$options:expr) => {
         MkvDemuxer::open_with($source, $alloc, $limits, $options)
+    };
+    (TsDemuxer,$source:expr,$alloc:expr,$limits:expr,$options:expr) => {
+        TsDemuxer::open_with($source, $alloc, $limits, $options)
     };
     (AssDemuxer,$source:expr,$alloc:expr,$limits:expr,$options:expr) => {
         AssDemuxer::open_with($source, $alloc, $limits, $options)

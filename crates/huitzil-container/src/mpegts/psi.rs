@@ -202,6 +202,8 @@ pub(crate) struct PmtEs {
 pub(crate) struct ParsedPmt {
     pub(crate) program_number: u16,
     pub(crate) version_number: u8,
+    /// The PID with the program's clock (`PCR_PID`), 0x1FFF for none.
+    pub(crate) clock_pid: u16,
     pub(crate) streams: Vec<PmtEs>,
 }
 
@@ -216,6 +218,7 @@ pub(crate) fn parse_pmt(section: &[u8]) -> Option<ParsedPmt> {
     }
     let program_number = u16::from_be_bytes([section[3], section[4]]);
     let version_number = (section[5] >> 1) & 0x1F;
+    let clock_pid = u16::from_be_bytes([section[8] & 0x1F, section[9]]);
     let body_end = section.len() - 4; // exclude CRC-32
 
     let program_info_len = usize::from(u16::from_be_bytes([section[10] & 0x0F, section[11]]));
@@ -248,6 +251,7 @@ pub(crate) fn parse_pmt(section: &[u8]) -> Option<ParsedPmt> {
     Some(ParsedPmt {
         program_number,
         version_number,
+        clock_pid,
         streams,
     })
 }

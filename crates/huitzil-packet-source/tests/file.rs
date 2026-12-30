@@ -753,3 +753,58 @@ fn step5_ts_m2ts_and_avi_open_and_deliver_packets() {
         Some(UNSUPPORTED)
     );
 }
+
+/// The film with all its times moved by `seconds`.
+fn moved_ts(film: &[u8], seconds: u64) -> Vec<u8> {
+    let mut film = film.to_vec();
+    for packet in film.as_chunks_mut::<188>().0 {
+        let head = match packet[3] >> 4 & 3 {
+            1 => 4,
+            3 => 5 + usize::from(packet[4]),
+            _ => continue,
+        };
+        let Some(pes) = packet.get_mut(head..).filter(|p| p.len() >= 19) else {
+            continue;
+        };
+        if !pes.starts_with(&[0, 0, 1]) || pes[3] < 0xc0 {
+            continue;
+        }
+        for at in [9, 14]
+            .into_iter()
+            .take((pes[7] >> 6).count_ones() as usize)
+        {
+            let t = &mut pes[at..at + 5];
+            let old = u64::from(t[0] >> 1 & 7) << 30
+                | u64::from(t[1]) << 22
+                | u64::from(t[2] >> 1) << 15
+                | u64::from(t[3]) << 7
+                | u64::from(t[4] >> 1);
+            let new = old + seconds * 90_000;
+            t[0] = t[0] & 0xf1 | (new >> 29) as u8 & 0x0e;
+            t[1] = (new >> 22) as u8;
+            t[2] = (new >> 14) as u8 | 1;
+            t[3] = (new >> 7) as u8;
+            t[4] = (new << 1) as u8 | 1;
+        }
+    }
+    film
+}
+
+/// PKS-D32. Nobody can seek in a live stream, so its times may go on where its clock starts again.
+/// A file keeps those that it has.
+#[test]
+fn a_new_clock_in_a_live_stream() {
+    let film = [TS_AVC, &moved_ts(TS_AVC, 500)].concat();
+    let highest_step = |forward| {
+        let s = Session::input(&film, 0, 0, 0, forward);
+        s.open().unwrap();
+        let times: Vec<_> = (s.drain().iter())
+            .filter(|p| p.0 == 0 && p.1 != i64::MIN)
+            .map(|p| p.1)
+            .collect();
+        assert!(times.len() > 100);
+        times.windows(2).map(|w| w[1] - w[0]).max().unwrap()
+    };
+    assert!(highest_step(false) > 490 * 90_000);
+    assert!(highest_step(true) < 90_000);
+}

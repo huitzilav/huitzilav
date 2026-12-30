@@ -44,7 +44,7 @@ use self::pes::{
     ClockFold, RawPes, WrapUnwrapper, parse_pcm_bluray_header, parse_pes, parse_pgs_dimensions,
     strip_dvb_subtitle,
 };
-use self::psi::{PatEntry, PmtEs, PsiAssembler, codec_to_kind, parse_pat, parse_pmt};
+use self::psi::{ParsedPmt, PatEntry, PmtEs, PsiAssembler, codec_to_kind, parse_pat, parse_pmt};
 use self::video::{
     AnnexBSplitter, extract_annexb_extradata, is_mpeg12_keyframe, parse_mpeg12_seq_header,
 };
@@ -459,10 +459,12 @@ struct TrackState {
     seq_duration: Option<i64>,
     /// TS-D48. From the last VC-1 sequence header.
     vc1: Option<vc1::Sequence>,
+    /// Which of the demuxer's `clock_folds` belongs to its program.
+    clock: usize,
 }
 
 impl TrackState {
-    fn new(es: PmtEs, max_leading_garbage: usize) -> Self {
+    fn new(es: PmtEs, clock: usize, max_leading_garbage: usize) -> Self {
         let codec = es.track.codec.codec;
         let au_splitter = match codec {
             CodecId::H264 => Some(AnnexBSplitter::new(false, max_leading_garbage)),
@@ -488,10 +490,11 @@ impl TrackState {
             min_dts_step_multi: None,
             seq_duration: None,
             vc1: None,
+            clock,
         }
     }
 
-    fn new_ac3_core(pid: u16) -> Self {
+    fn new_ac3_core(pid: u16, clock: usize) -> Self {
         let track = Track {
             block_addition_mappings: Vec::new(),
             id: 0x1_0000 | u32::from(pid),
@@ -530,6 +533,7 @@ impl TrackState {
             min_dts_step_multi: None,
             seq_duration: None,
             vc1: None,
+            clock,
         }
     }
 
@@ -611,8 +615,9 @@ pub struct TsDemuxer<S, A> {
     tracks_frozen: bool,
     /// 33-bit timestamp wrap unwrapper (TS-D17).
     wrap: WrapUnwrapper,
-    /// Monotonic clock-restart / ad-splice discontinuity folder for streaming PES packets.
-    clock_fold: ClockFold,
+    /// TS-D50. One for each program with a PMT.
+    clock_folds: Vec<ClockFold>,
+    fold_clock_restarts: bool,
     /// Format start_time in 90 kHz ticks (TS-D20).
     start_time_90k: Option<i64>,
     /// Timeline offset applied after `resume()` (Decision 6).
@@ -635,7 +640,24 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
     /// Opens an MPEG-TS / M2TS stream, detects framing, discovers tracks via PAT/PMT,
     /// probes initial timestamps/extradata, and estimates duration on seekable sources.
     pub fn open(source: S, allocator: A, limits: Limits) -> Result<Self, Error> {
-        Self::open_with_probe(source, allocator, limits, INITIAL_SYNC_WINDOW, |_| false)
+        Self::open_with(source, allocator, limits, &Default::default())
+    }
+
+    /// Opens with `OpenOptions::fold_clock_restarts`, which then counts from the first packet.
+    pub fn open_with(
+        source: S,
+        allocator: A,
+        limits: Limits,
+        options: &crate::any::OpenOptions,
+    ) -> Result<Self, Error> {
+        Self::open_with_probe(
+            source,
+            allocator,
+            limits,
+            INITIAL_SYNC_WINDOW,
+            options.fold_clock_restarts,
+            |_| false,
+        )
     }
 
     /// Probe a growing stream from a known transport packet boundary (HLS-D21).
@@ -652,6 +674,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             allocator,
             limits,
             INITIAL_SYNC_RUN * 204,
+            false,
             temporarily_empty,
         )
     }
@@ -661,6 +684,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         allocator: A,
         limits: Limits,
         sync_window: usize,
+        fold_clock_restarts: bool,
         temporarily_empty: impl Fn(&IoError) -> bool,
     ) -> Result<Self, Error> {
         let mut reader = StreamReader::new(source);
@@ -693,7 +717,8 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             pre_pmt_packets: Vec::new(),
             tracks_frozen: false,
             wrap: WrapUnwrapper::default(),
-            clock_fold: ClockFold::default(),
+            clock_folds: Vec::new(),
+            fold_clock_restarts,
             start_time_90k: None,
             timeline_offset_90k: 0,
             history: history::History::default(),
@@ -830,17 +855,25 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         self.land_on_keyframe(primary_id, target_90k, start_pos, file_size, prediction)
     }
 
-    /// Enables folding of unflagged large backward/forward timestamp jumps (for raw live IPTV
-    /// streams that reset their clock without setting MPEG-TS `discontinuity_indicator`).
-    /// Explicit `discontinuity_indicator` clock jumps are always folded automatically.
+    /// TS-D50. If a program's clock starts again, let its times go on behind the old ones, from
+    /// here on. Off at first, for announced breaks (`discontinuity_indicator`) too. A seek
+    /// forgets the breaks before it, so this is for live streams that are only read forward.
     pub fn set_fold_clock_restarts(&mut self, enable: bool) {
-        self.clock_fold.set_fold_unflagged(enable);
+        self.fold_clock_restarts = enable;
+        for fold in &mut self.clock_folds {
+            fold.enable(enable);
+        }
     }
 
     /// Resumes demuxing from a new `ByteSource` (e.g. after `SeekOutcome::NeedsReopen`),
     /// validating that the PMT-derived track list matches and applying `timeline` (Decision 6).
     pub fn resume(&mut self, source: S, timeline: Timeline) -> Result<(), Error> {
-        let temp = TsDemuxer::open(source, BorrowedAllocator(&mut self.allocator), self.limits)?;
+        let options = crate::any::OpenOptions {
+            fold_clock_restarts: self.fold_clock_restarts,
+            ..Default::default()
+        };
+        let allocator = BorrowedAllocator(&mut self.allocator);
+        let temp = TsDemuxer::open_with(source, allocator, self.limits, &options)?;
 
         // Verify track list matches (ids, kinds, codecs).
         if temp.tracks.len() != self.tracks.len() {
@@ -863,7 +896,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         self.reader = temp.reader;
         self.format = temp.format;
         self.wrap = temp.wrap;
-        self.clock_fold.reset();
+        self.clock_folds = temp.clock_folds;
         self.pending_packets = temp.pending_packets;
         self.pes_states = temp.pes_states;
         self.pes_index = temp.pes_index;
@@ -878,6 +911,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             if let Some(new_st) = temp.track_states.get(tid) {
                 st.last_dts = new_st.last_dts;
                 st.aus_since_dts = new_st.aus_since_dts;
+                st.clock = new_st.clock;
             }
         }
 
@@ -1225,9 +1259,11 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             return;
         }
 
-        // Track explicit MPEG-TS adaptation_field discontinuity_indicator (even on PCR-only packets).
+        // TS-D50: discontinuity_indicator, also in packets with nothing but a clock.
         if (afc & 0x02) != 0 && ts[4] >= 1 && (ts[5] & 0x80) != 0 {
-            self.clock_fold.mark_discontinuity();
+            for fold in self.clock_folds.iter_mut().filter(|f| f.clock_pid == pid) {
+                fold.announce_break();
+            }
         }
 
         // TS-D05 / TS-B05: skip adaptation field; ignore packets with no payload.
@@ -1300,6 +1336,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         }
         self.pmt_versions
             .insert(pmt.program_number, pmt.version_number);
+        let clock = self.clock_fold_of(&pmt);
 
         if self.tracks_frozen {
             // Decision 8 / TS-D09: drop streams added by a later PMT version and report diagnostic once.
@@ -1327,7 +1364,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             let has_ac3_core = es.has_ac3_core;
             let tid = es.track.id;
             let track_clone = es.track.clone();
-            let st = TrackState::new(es, self.limits.max_ts_au_leading_garbage);
+            let st = TrackState::new(es, clock, self.limits.max_ts_au_leading_garbage);
 
             self.pid_to_track.insert(pid, tid);
             self.tracks.push(track_clone);
@@ -1336,7 +1373,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             self.pes_states.push((pid, PidPesState::new()));
 
             if has_ac3_core && self.tracks.len() < self.limits.max_tracks {
-                let core_st = TrackState::new_ac3_core(pid);
+                let core_st = TrackState::new_ac3_core(pid, clock);
                 let core_tid = core_st.track.id;
                 self.truehd_core_pids.insert(pid);
                 self.tracks.push(core_st.track.clone());
@@ -1351,6 +1388,25 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
                 self.process_ts_packet(off, &pkt);
             }
         }
+    }
+
+    /// The place of the program's clock in `clock_folds`.
+    fn clock_fold_of(&mut self, pmt: &ParsedPmt) -> usize {
+        let folds = &mut self.clock_folds;
+        let known = folds
+            .iter()
+            .position(|f| f.program_number == pmt.program_number);
+        let place = known.unwrap_or(folds.len());
+        if let Some(fold) = folds.get_mut(place) {
+            fold.clock_pid = pmt.clock_pid;
+        } else {
+            folds.push(ClockFold::new(
+                pmt.program_number,
+                pmt.clock_pid,
+                self.fold_clock_restarts,
+            ));
+        }
+        place
     }
 
     fn handle_es_ts_packet(
@@ -1542,9 +1598,10 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         };
 
         let is_av = matches!(st.track.kind, TrackKind::Video | TrackKind::Audio);
-        let shift = raw_dts
-            .or(raw_pts)
-            .map_or(0, |t| self.clock_fold.shift_for(t, is_av));
+        let shift = match (raw_dts, self.clock_folds.get_mut(st.clock)) {
+            (Some(time), Some(fold)) => fold.shift_for(time, is_av),
+            _ => 0,
+        };
         let pts = raw_pts.map(|p| p.saturating_add(shift));
         let dts = raw_dts.map(|d| d.saturating_add(shift));
 
@@ -2228,7 +2285,9 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         self.pending_packets.clear();
         self.pending_limit_error = None;
         self.flushed_eof = false;
-        self.clock_fold.reset();
+        for fold in &mut self.clock_folds {
+            fold.reset();
+        }
         for (_, ps) in &mut self.pes_states {
             ps.reset();
         }

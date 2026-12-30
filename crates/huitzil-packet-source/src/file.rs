@@ -272,6 +272,8 @@ impl<S: ByteSource> File<S> {
         options.late_index = true;
         let source = self.input.lock().unwrap().take().ok_or(INTERNAL)?;
         let seekable = source.seekable();
+        // PKS-D32
+        options.fold_clock_restarts = !seekable;
         let size = source.size().unwrap_or(0);
         let mut d = AnyDemuxer::open_with(fmt_name, source, Aligned, Limits::default(), &options)
             .map_err(error)?;
