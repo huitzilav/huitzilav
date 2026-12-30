@@ -4,7 +4,8 @@ use crate::{Error, Format, Image, Page};
 use huitzil_core::{CodecId, SideData, SideDataKind};
 use std::borrow::Cow;
 
-mod ass;
+pub(crate) mod ass;
+mod charset;
 pub(crate) mod script;
 mod srt;
 #[cfg(test)]
@@ -109,6 +110,7 @@ pub(crate) struct Cue {
 
 pub(crate) struct Text {
     kind: Kind,
+    language: Option<String>,
     renderer: Box<dyn TextRenderer>,
     style: TextStyle,
     cues: Vec<Cue>,
@@ -122,6 +124,7 @@ pub(crate) struct Text {
 impl Text {
     pub(crate) fn new(
         codec: CodecId,
+        language: Option<&str>,
         renderer: Box<dyn TextRenderer>,
         style: TextStyle,
     ) -> Result<Self, Error> {
@@ -133,6 +136,7 @@ impl Text {
         };
         Ok(Self {
             kind,
+            language: language.map(str::to_owned),
             renderer,
             style,
             cues: Vec::new(),
@@ -150,14 +154,25 @@ impl Text {
         start: i64,
         end: Option<i64>,
     ) -> Result<(), Error> {
-        // TXT-D01
-        let end = end.unwrap_or_else(|| start.saturating_add(DEFAULT_DURATION_US));
+        // An ASS/SSA event with duration 0 (`end == None` or `end <= start`) yields no cue
+        // (karaoke templates leave 0-length hidden lines); SRT/WebVTT keep the 5 s fallback.
+        let end = match (self.kind, end) {
+            (Kind::Ass, None) => return Ok(()),
+            (_, Some(e)) => e,
+            (_, None) => start.saturating_add(DEFAULT_DURATION_US),
+        };
         if end <= start {
             return Ok(());
         }
 
-        // TXT-D02: cut at a UTF-8 character boundary within MAX_LINE_BYTES.
-        let raw = truncate_utf8(data, MAX_LINE_BYTES);
+        // TXT-D02: cut at a character boundary within MAX_LINE_BYTES.
+        // WebVTT is UTF-8 by definition; SRT and ASS recover legacy Windows code pages.
+        let raw = match self.kind {
+            Kind::Vtt => truncate_utf8(data, MAX_LINE_BYTES),
+            Kind::Srt | Kind::Ass => {
+                charset::decode_text(data, MAX_LINE_BYTES, self.language.as_deref())
+            }
+        };
         let (placement, mut spans) = match self.kind {
             Kind::Srt => srt::parse(&raw),
             Kind::Vtt => {

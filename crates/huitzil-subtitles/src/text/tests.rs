@@ -596,3 +596,75 @@ fn vtt_extreme_settings_stay_inside() {
     let lines = dialogue_lines(&rec.lock().unwrap().scripts[0]);
     assert_eq!(lines.len(), 3);
 }
+
+#[test]
+fn ass_zero_duration_dropped_and_bare_p_ends_drawing() {
+    let (r, rec) = fake_renderer();
+    let mut subs = Subtitles::text(&track(CodecId::Ass), r, TextStyle::default()).unwrap();
+
+    // Duration 0 on ASS must yield no cue (not 5 s default).
+    subs.push(&pkt(0, 0, b"0,0,Default,,0,0,0,,HiddenTemplate"))
+        .unwrap();
+    // Bare `\p` ends drawing mode just like `\p0`.
+    subs.push(&pkt(
+        100,
+        2000,
+        b"1,0,Default,,0,0,0,,{\\p1}m 0 0 l 10 10{\\p}Visible",
+    ))
+    .unwrap();
+    subs.draw(500_000, (1920, 1080)).unwrap();
+    let lines = dialogue_lines(&rec.lock().unwrap().scripts[0]);
+    assert_eq!(
+        lines,
+        vec!["Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,Visible"]
+    );
+}
+
+#[test]
+fn ass_codec_private_events_lifted() {
+    let (r, rec) = fake_renderer();
+    let mut t = track(CodecId::Ass);
+    t.codec.extradata = b"[Script Info]\nTitle: Test\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,FromHeader\n"
+        .to_vec();
+    let mut subs = Subtitles::text(&t, r, TextStyle::default()).unwrap();
+
+    assert!(subs.draw(500_000, (1920, 1080)).unwrap().images.is_empty());
+    subs.draw(2_000_000, (1920, 1080)).unwrap();
+    let lines = dialogue_lines(&rec.lock().unwrap().scripts[0]);
+    assert_eq!(
+        lines,
+        vec!["Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,FromHeader"]
+    );
+    assert!(
+        subs.draw(4_000_000, (1920, 1080))
+            .unwrap()
+            .images
+            .is_empty()
+    );
+}
+
+#[test]
+fn srt_windows_code_page_recovery() {
+    // CP1252 "café" (0xE9) with no language tag.
+    let (r, rec) = fake_renderer();
+    let mut subs = Subtitles::text(&track(CodecId::SubRip), r, TextStyle::default()).unwrap();
+    subs.push(&pkt(0, 2000, b"caf\xe9")).unwrap();
+    subs.draw(500_000, (1920, 1080)).unwrap();
+    assert_eq!(
+        dialogue_lines(&rec.lock().unwrap().scripts[0]),
+        vec!["Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,café"]
+    );
+
+    // CP1251 "Привет" with language = "rus".
+    let (r, rec) = fake_renderer();
+    let mut t = track(CodecId::SubRip);
+    t.language = Some("rus".into());
+    let mut subs = Subtitles::text(&t, r, TextStyle::default()).unwrap();
+    subs.push(&pkt(0, 2000, &[0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2]))
+        .unwrap();
+    subs.draw(500_000, (1920, 1080)).unwrap();
+    assert_eq!(
+        dialogue_lines(&rec.lock().unwrap().scripts[0]),
+        vec!["Dialogue: 0,0:00:00.00,9:59:59.99,Default,,0,0,0,,Привет"]
+    );
+}
