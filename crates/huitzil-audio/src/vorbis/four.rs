@@ -34,6 +34,15 @@ impl Neg for Four {
     }
 }
 impl Four {
+    /// self · b + c, in one instruction where every processor has it.
+    #[inline(always)]
+    pub fn times_plus(self, b: Self, c: Self) -> Self {
+        if cfg!(target_arch = "aarch64") {
+            Self(from_fn(|i| self.0[i].mul_add(b.0[i], c.0[i])))
+        } else {
+            self * b + c
+        }
+    }
     #[inline(always)]
     pub fn reversed(self) -> Self {
         let [a, b, c, d] = self.0;

@@ -38,8 +38,8 @@ pub(super) fn overlap(before: &[f32], now: &[f32], slope: &[f32], out: &mut [f32
     for (((l, r), (up, down)), (b, n)) in samples.zip(window).zip(before.iter().rev().zip(now)) {
         let (up, down) = (Four(*up), Four(*down).reversed());
         let (b, n) = (Four(*b).reversed(), Four(*n));
-        *l = (n * up - b * down).0;
-        *r = (-(b * up + n * down)).reversed().0;
+        *l = (-b).times_plus(down, n * up).0;
+        *r = (-(n.times_plus(down, b * up))).reversed().0;
     }
 }
 

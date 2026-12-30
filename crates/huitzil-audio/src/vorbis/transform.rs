@@ -37,8 +37,8 @@ impl Complex {
     #[inline(always)]
     fn times(self, o: Self) -> Self {
         Self {
-            re: self.re * o.re - self.im * o.im,
-            im: self.re * o.im + self.im * o.re,
+            re: (-self.im).times_plus(o.im, self.re * o.re),
+            im: self.im.times_plus(o.re, self.re * o.im),
         }
     }
     #[inline(always)]
