@@ -41,7 +41,7 @@ use huitzil_core::{
 
 use self::audio::{AudioFramer, is_framed_audio, sniff_audio_codec};
 use self::pes::{
-    RawPes, WrapUnwrapper, parse_pcm_bluray_header, parse_pes, parse_pgs_dimensions,
+    ClockFold, RawPes, WrapUnwrapper, parse_pcm_bluray_header, parse_pes, parse_pgs_dimensions,
     strip_dvb_subtitle,
 };
 use self::psi::{PatEntry, PmtEs, PsiAssembler, codec_to_kind, parse_pat, parse_pmt};
@@ -606,6 +606,8 @@ pub struct TsDemuxer<S, A> {
     tracks_frozen: bool,
     /// 33-bit timestamp wrap unwrapper (TS-D17).
     wrap: WrapUnwrapper,
+    /// Monotonic clock-restart / ad-splice discontinuity folder for streaming PES packets.
+    clock_fold: ClockFold,
     /// Format start_time in 90 kHz ticks (TS-D20).
     start_time_90k: Option<i64>,
     /// Timeline offset applied after `resume()` (Decision 6).
@@ -686,6 +688,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             pre_pmt_packets: Vec::new(),
             tracks_frozen: false,
             wrap: WrapUnwrapper::default(),
+            clock_fold: ClockFold::default(),
             start_time_90k: None,
             timeline_offset_90k: 0,
             history: history::History::default(),
@@ -805,6 +808,13 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         self.land_on_keyframe(primary_id, target_90k, start_pos, file_size, prediction)
     }
 
+    /// Enables folding of unflagged large backward/forward timestamp jumps (for raw live IPTV
+    /// streams that reset their clock without setting MPEG-TS `discontinuity_indicator`).
+    /// Explicit `discontinuity_indicator` clock jumps are always folded automatically.
+    pub fn set_fold_clock_restarts(&mut self, enable: bool) {
+        self.clock_fold.set_fold_unflagged(enable);
+    }
+
     /// Resumes demuxing from a new `ByteSource` (e.g. after `SeekOutcome::NeedsReopen`),
     /// validating that the PMT-derived track list matches and applying `timeline` (Decision 6).
     pub fn resume(&mut self, source: S, timeline: Timeline) -> Result<(), Error> {
@@ -831,6 +841,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         self.reader = temp.reader;
         self.format = temp.format;
         self.wrap = temp.wrap;
+        self.clock_fold.reset();
         self.pending_packets = temp.pending_packets;
         self.pes_states = temp.pes_states;
         self.pes_index = temp.pes_index;
@@ -1192,6 +1203,11 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             return;
         }
 
+        // Track explicit MPEG-TS adaptation_field discontinuity_indicator (even on PCR-only packets).
+        if (afc & 0x02) != 0 && ts[4] >= 1 && (ts[5] & 0x80) != 0 {
+            self.clock_fold.mark_discontinuity();
+        }
+
         // TS-D05 / TS-B05: skip adaptation field; ignore packets with no payload.
         if (afc & 0x01) == 0 {
             return;
@@ -1496,12 +1512,19 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
             t
         };
 
-        let pts = parsed.pts.map(|p| self.wrap.unwrap(p));
-        let dts = parsed.dts.map(|d| self.wrap.unwrap(d)).or(pts);
+        let raw_pts = parsed.pts.map(|p| self.wrap.unwrap(p));
+        let raw_dts = parsed.dts.map(|d| self.wrap.unwrap(d)).or(raw_pts);
 
         let Some(st) = self.track_states.get_mut(&tid) else {
             return;
         };
+
+        let is_av = matches!(st.track.kind, TrackKind::Video | TrackKind::Audio);
+        let shift = raw_dts
+            .or(raw_pts)
+            .map_or(0, |t| self.clock_fold.shift_for(t, is_av));
+        let pts = raw_pts.map(|p| p.saturating_add(shift));
+        let dts = raw_dts.map(|d| d.saturating_add(shift));
 
         // Payload sniffing for untagged 0x06 or non-HDMV 0x82/0x83/0x85/0x8A (TS-D12 / TS-B12).
         if st.needs_sniff {
@@ -2163,6 +2186,7 @@ impl<S: ByteSource, A: Allocator> TsDemuxer<S, A> {
         self.pending_packets.clear();
         self.pending_limit_error = None;
         self.flushed_eof = false;
+        self.clock_fold.reset();
         for (_, ps) in &mut self.pes_states {
             ps.reset();
         }

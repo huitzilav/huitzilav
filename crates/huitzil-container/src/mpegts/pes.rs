@@ -51,6 +51,128 @@ impl WrapUnwrapper {
     }
 }
 
+/// Folds MPEG-TS clock restarts and broadcast/IPTV ad-splice discontinuities into a monotonic
+/// 90 kHz timeline while preserving `PTS - DTS` deltas and A/V sync across interleaved packets.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ClockFold {
+    offset: i64,
+    last_raw: Option<i64>,
+    last_out: i64,
+    /// `(old_offset, old_raw)` retained across a splice so 1-2 interleaved packets from the old
+    /// clock still map cleanly without triggering a second fold.
+    prev_clock: Option<(i64, i64)>,
+    pending_discontinuity: bool,
+    /// When `true`, also fold large unflagged backward/forward jumps (for raw IPTV streams that
+    /// omit MPEG-TS `discontinuity_indicator`). Defaults to `false` so unflagged jumps pass
+    /// through to callers like `huitzil-hls` (`HLS-D19`).
+    fold_unflagged: bool,
+}
+
+impl ClockFold {
+    /// Normal backward jump threshold without explicit `discontinuity_indicator` (10 s at 90 kHz).
+    const BACK_JUMP_TICKS: i64 = 900_000;
+    /// Normal forward jump threshold without explicit `discontinuity_indicator` (60 s at 90 kHz).
+    const FWD_JUMP_TICKS: i64 = 5_400_000;
+    /// Tighter backward threshold after an explicit TS `discontinuity_indicator` (2 s at 90 kHz).
+    const DISC_BACK_TICKS: i64 = 180_000;
+    /// Tighter forward threshold after an explicit TS `discontinuity_indicator` (10 s at 90 kHz).
+    const DISC_FWD_TICKS: i64 = 900_000;
+    /// Default continuation step across a folded discontinuity (~33.3 ms at 90 kHz).
+    const STEP_TICKS: i64 = 3_000;
+
+    pub(crate) fn reset(&mut self) {
+        let fold_unflagged = self.fold_unflagged;
+        *self = Self {
+            fold_unflagged,
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn set_fold_unflagged(&mut self, enable: bool) {
+        self.fold_unflagged = enable;
+    }
+
+    pub(crate) fn mark_discontinuity(&mut self) {
+        self.pending_discontinuity = true;
+    }
+
+    /// Computes the additive 90 kHz shift to apply to both `pts` and `dts` of a PES packet.
+    pub(crate) fn shift_for(&mut self, unwrapped: i64, is_av: bool) -> i64 {
+        if let Some((old_off, old_raw)) = self.prev_clock
+            && (unwrapped.saturating_sub(old_raw)).abs() <= Self::BACK_JUMP_TICKS
+        {
+            return old_off;
+        }
+        if !is_av {
+            return self.offset;
+        }
+        let Some(prev_raw) = self.last_raw else {
+            self.last_raw = Some(unwrapped);
+            self.last_out = unwrapped;
+            return self.offset;
+        };
+        let delta = unwrapped.saturating_sub(prev_raw);
+        let should_fold = if self.pending_discontinuity {
+            !(-Self::DISC_BACK_TICKS..=Self::DISC_FWD_TICKS).contains(&delta)
+        } else if self.fold_unflagged {
+            !(-Self::BACK_JUMP_TICKS..=Self::FWD_JUMP_TICKS).contains(&delta)
+        } else {
+            false
+        };
+        if should_fold {
+            self.prev_clock = Some((self.offset, prev_raw));
+            self.offset = self
+                .last_out
+                .saturating_add(Self::STEP_TICKS)
+                .saturating_sub(unwrapped);
+            self.pending_discontinuity = false;
+        }
+        self.last_raw = Some(unwrapped);
+        let out = unwrapped.saturating_add(self.offset);
+        if out > self.last_out {
+            self.last_out = out;
+        }
+        self.offset
+    }
+}
+
+#[cfg(test)]
+mod clock_fold_tests {
+    use super::ClockFold;
+
+    #[test]
+    fn folds_backward_clock_restart_and_preserves_interleaved_tail() {
+        let mut cf = ClockFold::default();
+        cf.set_fold_unflagged(true);
+        // Stream plays from 100s to 101s (9_000_000..9_090_000 ticks at 90 kHz).
+        assert_eq!(cf.shift_for(9_000_000, true), 0);
+        assert_eq!(cf.shift_for(9_090_000, true), 0);
+
+        // Encoder resets clock to 0 -> folded to 9_093_000.
+        let s = cf.shift_for(0, true);
+        assert_eq!(s, 9_093_000);
+
+        // One stale interleaved audio packet from the old clock (9_087_000) still uses old offset 0.
+        assert_eq!(cf.shift_for(9_087_000, true), 0);
+
+        // Next packet on new clock (3_000) uses new offset -> 9_096_000.
+        assert_eq!(cf.shift_for(3_000, true) + 3_000, 9_096_000);
+
+        // Subtitle on new clock gets the same offset.
+        assert_eq!(cf.shift_for(6_000, false) + 6_000, 9_099_000);
+    }
+
+    #[test]
+    fn explicit_discontinuity_folds_smaller_forward_jump() {
+        let mut cf = ClockFold::default();
+        assert_eq!(cf.shift_for(90_000, true), 0);
+        cf.mark_discontinuity();
+        // +20s jump (1_800_000 > DISC_FWD_TICKS 900_000) folds cleanly.
+        let s = cf.shift_for(1_890_000, true);
+        assert_eq!(1_890_000 + s, 93_000);
+    }
+}
+
 /// A completed raw PES packet ready for header parsing.
 #[derive(Debug)]
 pub(crate) struct RawPes {
