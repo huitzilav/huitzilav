@@ -361,6 +361,29 @@ pub(super) extern "C" fn huitzil_subtitles_open(
 }
 
 #[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_subtitles_from_sup(
+    data: *const u8,
+    size: u64,
+    out: *mut *mut Subtitles,
+) -> i32 {
+    guard(|| {
+        check(out)?;
+        let data = bytes(data, size)?;
+        open(ptr::null(), ptr::null(), out, |_, _| {
+            Ok(subs::Subtitles::from_sup(data)?)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_subtitles_set_pq_palette(h: *mut Subtitles, pq: i32) -> i32 {
+    call(h, |h| {
+        h.decoder.set_pq_palette(pq != 0);
+        Ok(Status::Ok)
+    })
+}
+
+#[unsafe(no_mangle)]
 pub(super) extern "C" fn huitzil_captions_open(
     t: *const Track,
     channel: u32,
@@ -382,6 +405,31 @@ pub(super) extern "C" fn huitzil_captions_open(
             Ok(subs::Subtitles::captions(
                 &track,
                 channel,
+                renderer.required()?,
+                style,
+            )?)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn huitzil_captions_708_open(
+    t: *const Track,
+    service: u32,
+    r: *const TextRenderer,
+    s: *const TextStyle,
+    out: *mut *mut Subtitles,
+) -> i32 {
+    guard(|| {
+        check(out)?;
+        let track = captioned(input(t)?)?;
+        if !(1..=63).contains(&service) {
+            return Err(Status::Arg);
+        }
+        open(r, s, out, |renderer, style| {
+            Ok(subs::Subtitles::captions_708(
+                &track,
+                service as u8,
                 renderer.required()?,
                 style,
             )?)

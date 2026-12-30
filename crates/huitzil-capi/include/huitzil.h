@@ -398,6 +398,10 @@ int32_t huitzil_text_style_default(huitzil_text_style *);   /* fills in the defa
 /* Only codec, tb_num, tb_den and extradata count. SRT, WebVTT and plain ASS need a renderer.
  * PGS, DVB and DVD need none. The renderer and style are copied. NULL style selects the defaults. */
 int32_t huitzil_subtitles_open(const huitzil_track *, const huitzil_text_renderer *, const huitzil_text_style *, huitzil_subtitles **);
+/* Load a complete Blu-ray .sup (PGS) sidecar file directly into a subtitle handle. */
+int32_t huitzil_subtitles_from_sup(const uint8_t *data, uint64_t size, huitzil_subtitles **);
+/* Switch PGS palette interpretation between SDR BT.709 (0, default) and PQ-coded HDR (nonzero). */
+int32_t huitzil_subtitles_set_pq_palette(huitzil_subtitles *, int32_t pq);
 /* Copies the packet and BlockAdditional entries. On HUITZIL_E_LIMIT try the same packet again later. */
 int32_t huitzil_subtitles_push(huitzil_subtitles *, const huitzil_packet *);
 /* Draw at increasing times for the given screen size of the film. Reset after a seek.
@@ -414,6 +418,8 @@ int32_t huitzil_caption_channels(const huitzil_track *, const huitzil_packet *, 
 /* Draws one channel. Needs a renderer. Then use the calls for subtitles above, and push every packet of the video track
  * in the order they come. A missing pts is fine here, and dts counts. Only the captions are copied. */
 int32_t huitzil_captions_open(const huitzil_track *video, uint32_t channel, const huitzil_text_renderer *, const huitzil_text_style *, huitzil_subtitles **);
+/* Draws one CEA-708 (DTVCC) service (1..=63, normally 1) from H.264, HEVC or MPEG-2 video packets. Needs a renderer. */
+int32_t huitzil_captions_708_open(const huitzil_track *video, uint32_t service, const huitzil_text_renderer *, const huitzil_text_style *, huitzil_subtitles **);
 /* Call after the last packet: only then can next_change_us name the last captions. Reset takes it back. */
 int32_t huitzil_subtitles_end(huitzil_subtitles *);
 

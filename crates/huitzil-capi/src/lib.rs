@@ -888,7 +888,28 @@ extern "C" fn huitzil_subtitles_open(
 }
 #[cfg(not(feature = "subtitles"))]
 #[unsafe(no_mangle)]
+extern "C" fn huitzil_subtitles_from_sup(_: *const u8, _: u64, _: *mut Ptr) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_subtitles_set_pq_palette(_: Ptr, _: i32) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
 extern "C" fn huitzil_captions_open(
+    _: *const Track,
+    _: u32,
+    _: *const TextRenderer,
+    _: *const TextStyle,
+    _: *mut Ptr,
+) -> i32 {
+    Status::Unsupported as i32
+}
+#[cfg(not(feature = "subtitles"))]
+#[unsafe(no_mangle)]
+extern "C" fn huitzil_captions_708_open(
     _: *const Track,
     _: u32,
     _: *const TextRenderer,

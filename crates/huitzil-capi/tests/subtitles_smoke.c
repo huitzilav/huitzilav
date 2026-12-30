@@ -18,10 +18,13 @@ LAYOUT(huitzil_text_renderer,56,draw,16,32);
 int main(void) {
     assert(!huitzil_has_capability("subtitles") && !huitzil_has_capability("captions"));
     assert(huitzil_captions_open(NULL,0,NULL,NULL,NULL)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_captions_708_open(NULL,0,NULL,NULL,NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_caption_channels(NULL,NULL,NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_end(NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_text_style_default(NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_open(NULL,NULL,NULL,NULL)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_subtitles_from_sup(NULL,0,NULL)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_subtitles_set_pq_palette(NULL,0)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_push(NULL,NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_draw(NULL,0,0,0,NULL)==HUITZIL_E_UNSUPPORTED);
     assert(huitzil_subtitles_reset(NULL)==HUITZIL_E_UNSUPPORTED);
@@ -290,6 +293,23 @@ static void captions(void) {
     }
     assert(huitzil_subtitles_end(NULL)==HUITZIL_E_ARG);
     assert(huitzil_subtitles_destroy(h)==0 && calls==102);
+
+    /* CEA-708 handle argument checks and lifecycle. */
+    assert(huitzil_captions_708_open(&t,0,&r,NULL,&h)==HUITZIL_E_ARG);
+    assert(huitzil_captions_708_open(&t,64,&r,NULL,&h)==HUITZIL_E_ARG);
+    assert(huitzil_captions_708_open(&t,1,&r,NULL,NULL)==HUITZIL_E_ARG);
+    assert(huitzil_captions_708_open(&t,1,NULL,NULL,&h)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_captions_708_open(&own,1,&r,NULL,&h)==HUITZIL_E_UNSUPPORTED);
+    assert(huitzil_captions_708_open(&t,1,&r,NULL,&h)==0 && huitzil_subtitles_destroy(h)==0);
+
+    /* .sup sidecar loader and PQ palette toggle. */
+    assert(huitzil_subtitles_from_sup(NULL,1,&h)==HUITZIL_E_ARG);
+    assert(huitzil_subtitles_from_sup(NULL,0,NULL)==HUITZIL_E_ARG);
+    assert(huitzil_subtitles_from_sup(NULL,0,&h)==0);
+    assert(huitzil_subtitles_set_pq_palette(NULL,1)==HUITZIL_E_ARG);
+    assert(huitzil_subtitles_set_pq_palette(h,1)==0);
+    assert(huitzil_subtitles_set_pq_palette(h,0)==0);
+    assert(huitzil_subtitles_destroy(h)==0);
 }
 
 int main(void) {
