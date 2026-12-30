@@ -737,13 +737,20 @@ fn parse_sample_entry(box_version: u8, fourcc: FourCc, data: &[u8]) -> Option<Co
         _ => CodecId::Unknown(fourcc),
     };
 
+    let unknown = |codec| CodecConfig {
+        codec,
+        extradata: Vec::new(),
+        video: None,
+        audio: None,
+        nal_format: None,
+    };
     match codec {
-        CodecId::H264
-        | CodecId::Hevc
-        | CodecId::Av1
-        | CodecId::Vp9
-        | CodecId::Mpeg4Visual
-        | CodecId::Vc1 => parse_visual_sample_entry(codec, fourcc, data),
+        CodecId::H264 | CodecId::Hevc | CodecId::Av1 | CodecId::Vp9 => {
+            parse_visual_sample_entry(codec, fourcc, data)
+        }
+        // Too short to describe a picture: at least keep its name.
+        CodecId::Mpeg4Visual | CodecId::Vc1 => parse_visual_sample_entry(codec, fourcc, data)
+            .or_else(|| Some(unknown(CodecId::Unknown(fourcc)))),
         CodecId::Dts
         | CodecId::TrueHd
         | CodecId::Aac
@@ -754,13 +761,7 @@ fn parse_sample_entry(box_version: u8, fourcc: FourCc, data: &[u8]) -> Option<Co
         | CodecId::Pcm { .. }
         | CodecId::PcmS8
         | CodecId::Flac => parse_audio_sample_entry(codec, box_version, fourcc, data),
-        _ => Some(CodecConfig {
-            codec,
-            extradata: Vec::new(),
-            video: None,
-            audio: None,
-            nal_format: None,
-        }),
+        _ => Some(unknown(codec)),
     }
 }
 

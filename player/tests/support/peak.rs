@@ -28,6 +28,7 @@ fn brightest_light_of_the_film() {
         field_order: None,
         sample_aspect_ratio: None,
         rotation_degrees: None,
+        fourcc: None,
     };
     assert_eq!(peak(&film(16, 700, 1000)), 700.);
     // Zero means not known.
