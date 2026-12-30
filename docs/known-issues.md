@@ -32,8 +32,6 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
   Playlists and segments come over HTTP/1.1, also where a film in one file would use HTTP/2 or HTTP/3.
 - **HDR10+ in HEVC and AV1 streams** isn't read from the pictures themselves. What the container carries is passed on.
 - **DTS:X is reported as DTS-HD MA.** No public document says how to tell them apart. It plays as DTS-HD MA.
-- **WebVTT times inside a cue,** as karaoke subtitles have them, are passed on unchanged. In a file they count from the start of the film, in Matroska from the start of the cue. The app has to
-  know which one it has.
 
 ## Not tested
 

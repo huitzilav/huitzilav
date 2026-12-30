@@ -36,7 +36,7 @@ added or removed during playback. And a slow subtitle server must never hold up 
 | Format | Extradata | Packet data | `pts`, `duration` |
 |---|---|---|---|
 | SRT | none | The cue's text, line breaks as `\n`, without number and time line | From the time line |
-| WebVTT | Header with its `STYLE` and `REGION` blocks | The cue's text. Cue settings and identifier as side data | From the time line |
+| WebVTT | Header with its `STYLE` and `REGION` blocks | The cue's text, with times inside it counted from the start of the cue. Cue settings and identifier as side data | From the time line |
 | ASS / SSA | Script Info, styles and the head of the events section with its `Format:` line | `ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text`, as in Matroska | From `Start` and `End` |
 | SUP (PGS) | none | One display set: its segments, without the 10-byte file prefix of each | `pts` from the file. No duration, the next set ends it |
 

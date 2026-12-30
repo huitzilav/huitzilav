@@ -84,6 +84,7 @@ pub(crate) struct SpanStyle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Span {
     pub hidden: bool,
+    /// While parsing it counts from the start of the cue, afterwards like the times of the packets.
     pub reveal_at: Option<i64>,
     pub style: SpanStyle,
     pub text: String,
@@ -238,6 +239,9 @@ impl Text {
         }
         if spans.is_empty() {
             return Ok(());
+        }
+        for t in spans.iter_mut().filter_map(|s| s.reveal_at.as_mut()) {
+            *t = t.saturating_add(start);
         }
 
         // Deduplicate identical cues (e.g. ASS events stored in both CodecPrivate and blocks).

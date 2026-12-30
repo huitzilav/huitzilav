@@ -438,3 +438,17 @@ mod ass {
         );
     }
 }
+/// SUB-D27. In a file they count from the start of the film, in a packet from the start of the cue.
+#[test]
+fn word_times() {
+    let mut d = open(
+        "webvtt",
+        b"WEBVTT\n\n01:00:01.000 --> 01:00:09.000\nA <01:00:02.500>b <c>\n<59:00.000>c</c> <2:00:01.000>d <x 01:00:03.000> <61:00.000> 1 < 01:00:04.000\n",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        str::from_utf8(packets(&mut d)[0].data.as_slice()).unwrap(),
+        "A <00:01.500>b <c>\n<00:00.000>c</c> <01:00:00.000>d <x 01:00:03.000> <61:00.000> 1 < 01:00:04.000"
+    );
+}

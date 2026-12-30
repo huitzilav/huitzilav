@@ -403,7 +403,7 @@ fn txt_d10_vtt_tags_ruby_and_timestamps() {
 fn vtt_inline_timestamps_reveal_words_in_sequence() {
     let (r, rec) = fake_renderer();
     let mut subs = Subtitles::text(&track(CodecId::WebVtt), r, TextStyle::default()).unwrap();
-    subs.push(&pkt(1000, 4000, b"One <00:02.000>two <00:00:03.500>three"))
+    subs.push(&pkt(1000, 4000, b"One <00:01.000>two <00:00:02.500>three"))
         .unwrap();
 
     subs.draw(1_500_000, (1920, 1080)).unwrap();
@@ -951,4 +951,17 @@ fn txt_d16_header_code_page() {
     let mut subs = Subtitles::text(&t, r, TextStyle::default()).unwrap();
     subs.draw(0, (1920, 1080)).unwrap();
     assert!(rec.lock().unwrap().scripts[0].contains(",,Привет\n"));
+}
+
+/// SUB-D27. A word time counts from the start of its cue, so it moves with the cue.
+#[test]
+fn vtt_word_times_move_with_the_cue() {
+    for shift in [0, 100_000] {
+        let (r, _) = fake_renderer();
+        let mut subs = Subtitles::text(&track(CodecId::WebVtt), r, TextStyle::default()).unwrap();
+        subs.push(&pkt(1000 + shift, 4000, b"One <00:02.000>two"))
+            .unwrap();
+        subs.draw((1500 + shift) * 1000, (1920, 1080)).unwrap();
+        assert_eq!(subs.next_change(), Some((3000 + shift) * 1000));
+    }
 }

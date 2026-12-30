@@ -95,6 +95,37 @@ fn append(out: &mut Vec<u8>, line: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// SUB-D27: counts the times inside a cue from its start, as in Matroska. The result is never longer.
+fn relative_word_times(data: Vec<u8>, start: i64) -> Result<Vec<u8>, Error> {
+    let Some(mut text) = str::from_utf8(&data).ok().filter(|t| t.contains('<')) else {
+        return Ok(data);
+    };
+    let mut out = String::new();
+    out.try_reserve_exact(text.len()).map_err(oom)?;
+    while let Some((before, rest)) = text.split_once('<') {
+        out.push_str(before);
+        out.push('<');
+        text = rest;
+        if let Some((tag, after)) = rest.split_once('>')
+            && let Some((time, "")) = timestamp(tag, true)
+        {
+            let ms = (time - start).max(0);
+            let (hours, minutes) = (ms / 3_600_000, ms / 60_000 % 60);
+            if hours > 0 {
+                out.push_str(&format!("{hours:02}:"));
+            }
+            out.push_str(&format!(
+                "{minutes:02}:{:02}.{:03}>",
+                ms / 1000 % 60,
+                ms % 1000
+            ));
+            text = after;
+        }
+    }
+    out.push_str(text);
+    Ok(out.into_bytes())
+}
+
 pub(super) fn parse(text: &Text<'_>, vtt: bool, limits: Limits) -> Result<Parsed, Error> {
     let mut result = Parsed::default();
     let mut lines = text.lines().peekable();
@@ -187,6 +218,9 @@ pub(super) fn parse(text: &Text<'_>, vtt: bool, limits: Limits) -> Result<Parsed
         }
         if data.is_empty() {
             continue;
+        }
+        if vtt {
+            data = relative_word_times(data, start)?;
         }
         if result.events.len() >= limits.max_text_subtitle_events {
             return Err(Error::Limit("text subtitle events".into()));

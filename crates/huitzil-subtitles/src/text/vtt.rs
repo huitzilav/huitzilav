@@ -380,7 +380,7 @@ fn stack_style(stack: &[Node]) -> SpanStyle {
     style
 }
 
-/// Parses a WebVTT inline cue timestamp (`MM:SS.mmm` or `HH:MM:SS.mmm`) into microseconds.
+/// Parses a time inside a cue (`MM:SS.mmm` or `HH:MM:SS.mmm`) into microseconds since the start of the cue (SUB-D27).
 fn parse_vtt_timestamp_us(tag: &str) -> Option<i64> {
     let (hms, ms_str) = tag.trim().split_once('.')?;
     if ms_str.len() != 3 || !ms_str.bytes().all(|b| b.is_ascii_digit()) {
@@ -392,13 +392,13 @@ fn parse_vtt_timestamp_us(tag: &str) -> Option<i64> {
     let b = parts.next()?;
     let (h, m, s) = match parts.next() {
         None => {
-            if a.len() < 2 || b.len() != 2 {
+            if a.len() != 2 || b.len() != 2 {
                 return None;
             }
             (0i64, a.parse::<i64>().ok()?, b.parse::<i64>().ok()?)
         }
         Some(c) => {
-            if parts.next().is_some() || a.len() < 2 || b.len() != 2 || c.len() != 2 {
+            if parts.next().is_some() || b.len() != 2 || c.len() != 2 {
                 return None;
             }
             (
@@ -408,7 +408,7 @@ fn parse_vtt_timestamp_us(tag: &str) -> Option<i64> {
             )
         }
     };
-    if h < 0 || !(0..60).contains(&s) || (h > 0 && !(0..60).contains(&m)) || m < 0 {
+    if h < 0 || !(0..60).contains(&s) || !(0..60).contains(&m) {
         return None;
     }
     let total_ms = h
