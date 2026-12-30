@@ -420,7 +420,7 @@ fn tolerates_minor_damage_and_wide_region() {
     );
     assert_eq!(sub.draw(0, (0, 0)).unwrap().images.len(), 1);
 
-    // Region wider than 720 without a display definition expands the default canvas.
+    // DVB-D08. A region wider than 720 without a display definition selects a larger canvas.
     let mut sub = decoder(&[]);
     let wide = segment(
         17,
@@ -447,7 +447,7 @@ fn tolerates_minor_damage_and_wide_region() {
     push(&mut sub, 0, [page(5, 2), wide].concat());
     let pic = sub.draw(0, (0, 0)).unwrap();
     assert_eq!(pic.images.len(), 1);
-    assert_eq!(pic.canvas, (1285, 576));
+    assert_eq!(pic.canvas, (1920, 1080));
 
     // Truncated trailing CLUT entry keeps earlier valid entries; unknown pixel data byte is skipped.
     let mut sub = decoder(&[]);
@@ -466,4 +466,58 @@ fn tolerates_minor_damage_and_wide_region() {
     let pic = sub.draw(0, (0, 0)).unwrap();
     assert_eq!(pic.images.len(), 1);
     assert_eq!(&pixels(&pic.images[0])[..4], &[0, 0, 0, 255]);
+}
+
+/// DVB-D08. Without a display definition the size doesn't follow each page.
+#[test]
+fn canvas_without_a_display_definition() {
+    let at = |x: u16| {
+        let [a, b] = x.to_be_bytes();
+        let page = segment(16, 1, &[5, 8, 3, 0, a, b, 0, 6]);
+        [page, region(1, true)].concat()
+    };
+    let mut sub = decoder(&[]);
+    for (i, (x, canvas)) in [
+        (5, (720, 576)),
+        (716, (720, 576)),
+        (717, (1280, 720)),
+        (5, (1280, 720)),
+        (1500, (1920, 1080)),
+        (717, (1920, 1080)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        push(&mut sub, i as i64, at(x));
+        let pic = sub.draw(i as i64, (0, 0)).unwrap();
+        assert_eq!((pic.canvas, pic.images[0].x), (canvas, x.into()));
+    }
+}
+
+/// DVB-D09.
+#[test]
+fn rubbish_between_segments_is_damage() {
+    let end = segment(128, 1, &[]);
+    for (rubbish, damaged) in [
+        (vec![], false),
+        (vec![0; 9], false),
+        (vec![255, 255], false),
+        (vec![255, 7], true),
+        (vec![7, 7], true),
+        ([vec![0], region(1, true)].concat(), true),
+    ] {
+        let mut sub = decoder(&[]);
+        push(&mut sub, 0, [page(5, 2), region(1, true)].concat());
+        assert_eq!(sub.draw(0, (0, 0)).unwrap().images.len(), 1);
+        push(&mut sub, 1, [region(1, false), rubbish.clone()].concat());
+        assert_eq!(sub.draw(1, (0, 0)).is_err(), damaged, "{rubbish:?}");
+        assert_eq!(sub.draw(2, (0, 0)).unwrap().images.is_empty(), damaged);
+        // Behind the end marker nothing is missing.
+        push(
+            &mut sub,
+            3,
+            [page(5, 2), region(1, true), end.clone(), rubbish].concat(),
+        );
+        assert_eq!(sub.draw(3, (0, 0)).unwrap().images.len(), 1);
+    }
 }

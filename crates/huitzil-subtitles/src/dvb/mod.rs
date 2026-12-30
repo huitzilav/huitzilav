@@ -17,6 +17,9 @@ const MAX_SEGMENTS: usize = 4096;
 const MAX_PACKET: usize = 2 << 20;
 const MAX_FIELD_BYTES: usize = 2 << 20;
 const MAX_WRITES: usize = MAX_PIXELS * 4;
+/// DVB-D08
+const DEFAULT_CANVAS: (u32, u32) = (720, 576);
+const LARGER_CANVASES: [(u32, u32); 3] = [(1280, 720), (1920, 1080), (3840, 2160)];
 
 fn take<const N: usize>(data: &mut &[u8]) -> Option<[u8; N]> {
     data.split_off(..N)?.try_into().ok()
@@ -111,6 +114,7 @@ struct Placement {
 #[derive(Default)]
 pub struct Dvb {
     pages: Option<(u16, u16)>,
+    /// From the display definition. Without one, large enough for all pages so far (DVB-D08).
     canvas: (u32, u32),
     offset: (i32, i32),
     has_display: bool,
@@ -135,7 +139,7 @@ impl Dvb {
         let pages = word(&mut settings).zip(word(&mut settings));
         Self {
             pages,
-            canvas: (720, 576),
+            canvas: DEFAULT_CANVAS,
             ..Self::default()
         }
     }
@@ -201,7 +205,24 @@ impl Dvb {
         if self.has_display {
             (self.canvas, self.offset)
         } else {
-            self.earlier_display.unwrap_or(((720, 576), (0, 0)))
+            self.earlier_display.unwrap_or((self.canvas, (0, 0)))
+        }
+    }
+
+    /// DVB-D08
+    fn fit_canvas(&mut self) {
+        let (mut right, mut bottom) = (0, 0);
+        for (id, x, y) in &self.visible {
+            if let Some(region) = self.regions.get(id) {
+                right = right.max(u32::from(*x) + region.width as u32);
+                bottom = bottom.max(u32::from(*y) + region.height as u32);
+            }
+        }
+        let fits = |c: &(u32, u32)| right <= c.0 && bottom <= c.1;
+        if !fits(&self.canvas)
+            && let Some(larger) = LARGER_CANVASES.into_iter().find(fits)
+        {
+            self.canvas = larger;
         }
     }
 
@@ -318,7 +339,7 @@ impl Dvb {
             self.pts = Some(start);
         }
         let mut segments = MAX_SEGMENTS;
-        // Stop at the first byte that isn't a segment sync byte (0x0f), treating trailing bytes as padding.
+        let mut ended = false;
         while data.first() == Some(&0x0f) {
             segments = segments.checked_sub(1)?;
             let [0x0f, kind] = take(&mut data)? else {
@@ -352,6 +373,7 @@ impl Dvb {
                 0x14 => self.display(d)?,
                 0x80 => {
                     self.end_set();
+                    ended = true;
                     continue;
                 }
                 _ => continue,
@@ -359,7 +381,8 @@ impl Dvb {
             // DVB-D03. Even a display set without a PCS is a new page instance.
             self.until = Some(start.saturating_add(i64::from(self.timeout) * 1_000_000));
         }
-        Some(())
+        // DVB-D09
+        (ended || data.iter().all(|b| matches!(b, 0 | 0xff))).then_some(())
     }
 }
 
@@ -378,6 +401,9 @@ impl Format for Dvb {
     }
 
     fn show(&mut self, time: i64, _: (u32, u32)) -> Result<Page, Error> {
+        if !self.has_display && self.earlier_display.is_none() {
+            self.fit_canvas();
+        }
         let (canvas, offset) = self.active_display();
         let mut page = Page {
             canvas,
@@ -408,10 +434,6 @@ impl Format for Dvb {
                             DEFAULT.colours(region.depth),
                         )
                     };
-                    if !self.has_display && self.earlier_display.is_none() {
-                        page.canvas.0 = page.canvas.0.max(u32::from(x).saturating_add(img.width));
-                        page.canvas.1 = page.canvas.1.max(u32::from(y).saturating_add(img.height));
-                    }
                     page.images.push(img);
                 }
             }
@@ -433,7 +455,12 @@ impl Format for Dvb {
             pages: self.pages,
             earlier_cluts,
             earlier_display,
-            ..Self::new(&[])
+            canvas: if self.has_display {
+                DEFAULT_CANVAS
+            } else {
+                self.canvas
+            },
+            ..Self::default()
         };
     }
 
