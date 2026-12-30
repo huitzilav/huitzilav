@@ -6,6 +6,8 @@
 pub mod aac;
 pub mod audio_profile;
 pub use audio_profile::{audio_profile, dts_profile, eac3_profile, truehd_profile};
+#[cfg(any(feature = "matroska", feature = "isobmff", feature = "mpegts"))]
+pub use video_stream::nal::sanitize_length_prefixed;
 /// Result of a demuxer `seek` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeekOutcome {

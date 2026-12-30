@@ -89,6 +89,10 @@ pub fn fill_keyframe_hdr(codec: &mut huitzil_core::CodecConfig, mut packet: &[u8
         let Some((nal, rest)) = rest.split_at_checked(len) else {
             return false;
         };
+        if hevc && nal.len() < 2 {
+            packet = rest;
+            continue;
+        }
         match (hevc, kind) {
             (true, 33) | (false, 7) if need_sps => {
                 fill_sps_color(video, hevc, nal);
