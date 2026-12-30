@@ -360,6 +360,8 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
 
         if !demuxer.reader.seekable() {
             demuxer.first_times()?;
+        } else {
+            demuxer.adjust_cut_clip_duration()?;
         }
         Ok(demuxer)
     }

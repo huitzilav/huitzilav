@@ -266,4 +266,235 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         }
         Ok(result)
     }
+
+    /// Corrects `duration_us` on cut Matroska clips where the muxer wrote the end timestamp
+    /// (rather than the span) into `Info.Duration` (e.g. `ffmpeg -copyts` cuts).
+    /// Fail-closed: only activates when the first Cluster starts > 30 s, `declared > start`,
+    /// and the Cues (or last Cluster) confirm media ends near `declared`, not `start + declared`.
+    pub(super) fn adjust_cut_clip_duration(&mut self) -> Result<(), Error> {
+        const MIN_CUT_START_US: i64 = 30_000_000;
+        const TAIL_SCAN_MAX: u64 = 1024 * 1024;
+
+        let Some(declared_us) = self.duration_us else {
+            return Ok(());
+        };
+        if self.is_live || !self.reader.seekable() || declared_us <= MIN_CUT_START_US {
+            return Ok(());
+        }
+        let end = self
+            .segment_end
+            .or_else(|| self.reader.size())
+            .unwrap_or(u64::MAX);
+        let back = self.first_cluster_offset;
+        self.reader.seek_to(back);
+        let Some(first) = self.cluster_header(end)? else {
+            self.reader.seek_to(back);
+            return Ok(());
+        };
+        self.remember(first);
+        self.reader.seek_to(back);
+
+        let first_us = ticks_to_us(first.time_ticks, self.timestamp_scale);
+        if first_us <= MIN_CUT_START_US || declared_us <= first_us {
+            return Ok(());
+        }
+
+        let mut end_is_declared = false;
+        let saved = self.reader.go_aside(back);
+        if !self.cues.loaded
+            && self.cues.location.is_some()
+            && let Some(primary) = primary_track(self.tracks.iter())
+        {
+            let goal = cues::Goal {
+                primary_id: primary,
+                ticks: first.time_ticks,
+                duration_ticks: Some(us_to_ticks(declared_us, self.timestamp_scale)),
+            };
+            let _ = self.cues.load(
+                &mut self.reader,
+                self.segment_data_offset,
+                &self.limits,
+                goal,
+            );
+        }
+
+        if self.cues.entries.len() >= 2 {
+            let mut last_cue_us = i64::MIN;
+            let mut prev_us: Option<i64> = None;
+            let mut max_gap_us = 0i64;
+            for e in &self.cues.entries {
+                let t = ticks_to_us(e.time_ticks, self.timestamp_scale);
+                if t > last_cue_us {
+                    last_cue_us = t;
+                }
+                if let Some(p) = prev_us
+                    && t > p
+                {
+                    max_gap_us = max_gap_us.max(t - p);
+                }
+                prev_us = Some(t);
+            }
+            let min_start = MIN_CUT_START_US.max(max_gap_us.saturating_mul(2));
+            let span_end_us = first_us.saturating_add(declared_us);
+            if first_us > min_start
+                && last_cue_us >= first_us
+                && last_cue_us <= declared_us.saturating_add(2_000_000)
+                && last_cue_us < span_end_us.saturating_sub(first_us / 2)
+            {
+                end_is_declared = true;
+            }
+        } else if end < u64::MAX && end > back {
+            let tail_start = end.saturating_sub(TAIL_SCAN_MAX).max(back);
+            let tail_len = (end - tail_start) as usize;
+            self.reader.seek_to(tail_start);
+            let mut buf = vec![0u8; tail_len];
+            let got = if self.reader.read_exact(&mut buf)? {
+                tail_len
+            } else {
+                0
+            };
+            let slice = &buf[..got];
+            let cluster_id = ID_CLUSTER.to_be_bytes();
+            let mut last_cluster_us = None;
+            let mut pos = slice.len();
+            while pos >= 4 {
+                if let Some(rel) = slice[..pos].windows(4).rposition(|w| w == cluster_id) {
+                    let off = tail_start + rel as u64;
+                    self.reader.seek_to(off);
+                    if let Ok(Some(entry)) = self.cluster_header(end) {
+                        last_cluster_us = Some(ticks_to_us(entry.time_ticks, self.timestamp_scale));
+                        break;
+                    }
+                    pos = rel;
+                } else {
+                    break;
+                }
+            }
+            if let Some(last_us) = last_cluster_us {
+                let span_end_us = first_us.saturating_add(declared_us);
+                if last_us >= first_us
+                    && last_us <= declared_us
+                    && declared_us - last_us <= 10_000_000
+                    && last_us < span_end_us.saturating_sub(10_000_000)
+                {
+                    end_is_declared = true;
+                }
+            }
+        }
+        self.reader.go_back(saved);
+
+        if end_is_declared {
+            let old_ticks = us_to_ticks(declared_us, self.timestamp_scale);
+            let corrected_us = declared_us - first_us;
+            let new_ticks = us_to_ticks(corrected_us, self.timestamp_scale);
+            self.duration_us = Some(corrected_us);
+            for track in &mut self.tracks {
+                if track.duration == Some(old_ticks) {
+                    track.duration = Some(new_ticks);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cut_duration_tests {
+    use super::*;
+    use huitzil_core::HeapAllocator;
+
+    struct MemSource<'a>(&'a [u8]);
+    impl ByteSource for MemSource<'_> {
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, huitzil_core::IoError> {
+            let start = (offset as usize).min(self.0.len());
+            let n = buf.len().min(self.0.len() - start);
+            buf[..n].copy_from_slice(&self.0[start..start + n]);
+            Ok(n)
+        }
+        fn size(&self) -> Option<u64> {
+            Some(self.0.len() as u64)
+        }
+        fn seekable(&self) -> bool {
+            true
+        }
+    }
+
+    fn elem(id: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let bytes = id.to_be_bytes();
+        let start = bytes.iter().position(|&b| b != 0).unwrap_or(3);
+        out.extend_from_slice(&bytes[start..]);
+        let len = body.len() as u64;
+        if len < 0x7f {
+            out.push(0x80 | (len as u8));
+        } else {
+            out.push(0x40 | ((len >> 8) as u8));
+            out.push((len & 0xff) as u8);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn uint_bytes(v: u64) -> Vec<u8> {
+        if v == 0 {
+            return vec![0];
+        }
+        let b = v.to_be_bytes();
+        let start = b.iter().position(|&x| x != 0).unwrap_or(7);
+        b[start..].to_vec()
+    }
+
+    fn make_mkv(duration_ms: f64, cluster_ts_ms: &[u64]) -> Vec<u8> {
+        let ebml = elem(0x1A45_DFA3, &elem(0x4282, b"matroska"));
+        let mut info_body = elem(0x2A_D7B1, &uint_bytes(1_000_000));
+        info_body.extend(elem(0x4489, &duration_ms.to_be_bytes()));
+        let info = elem(0x1549_A966, &info_body);
+
+        let mut track_entry = elem(0xD7, &[1]); // TrackNumber = 1
+        track_entry.extend(elem(0x83, &[2])); // TrackType = audio
+        track_entry.extend(elem(0x86, b"A_OPUS"));
+        track_entry.extend(elem(0xE1, &elem(0xB5, &48000.0f64.to_be_bytes())));
+        let tracks = elem(0x1654_AE6B, &elem(0xAE, &track_entry));
+
+        let mut seg_body = Vec::new();
+        seg_body.extend(info);
+        seg_body.extend(tracks);
+        for &ts in cluster_ts_ms {
+            let mut c = elem(0xE7, &uint_bytes(ts));
+            // Minimal SimpleBlock: track 1 (0x81), rel ts 0, flags 0x80, 2 bytes payload.
+            c.extend(elem(0xA3, &[0x81, 0x00, 0x00, 0x80, 0x01, 0x02]));
+            seg_body.extend(elem(0x1F43_B675, &c));
+        }
+        let mut out = ebml;
+        out.extend(elem(0x1853_8067, &seg_body));
+        out
+    }
+
+    #[test]
+    fn cut_clip_end_timestamp_duration_is_corrected() {
+        // Starts at 3904.5 s, ends at 3920.3 s; ffmpeg -copyts wrote 3920.3 s into Duration.
+        let bytes = make_mkv(3_920_300.0, &[3_904_500, 3_912_000, 3_919_800]);
+        let demuxer =
+            MkvDemuxer::open(MemSource(&bytes), HeapAllocator, Limits::default()).unwrap();
+        assert_eq!(demuxer.duration_us(), Some(15_800_000));
+        assert_eq!(demuxer.tracks()[0].duration, Some(15_800));
+    }
+
+    #[test]
+    fn cut_clip_span_duration_is_preserved() {
+        // mkvmerge writes the span (15.8 s) even though clusters start at 3904.5 s.
+        let bytes = make_mkv(15_800.0, &[3_904_500, 3_912_000, 3_919_800]);
+        let demuxer =
+            MkvDemuxer::open(MemSource(&bytes), HeapAllocator, Limits::default()).unwrap();
+        assert_eq!(demuxer.duration_us(), Some(15_800_000));
+    }
+
+    #[test]
+    fn long_clip_starting_late_with_real_span_is_preserved() {
+        // Starts at 3904.5 s, span is 4000 s (last cluster near 7900 s).
+        let bytes = make_mkv(4_000_000.0, &[3_904_500, 7_900_000]);
+        let demuxer =
+            MkvDemuxer::open(MemSource(&bytes), HeapAllocator, Limits::default()).unwrap();
+        assert_eq!(demuxer.duration_us(), Some(4_000_000_000));
+    }
 }
