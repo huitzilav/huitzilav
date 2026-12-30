@@ -124,11 +124,17 @@ pub fn describe_all(
                 other.kind = K::Other;
                 other.codec.codec = C::Unknown([0; 4]);
                 other.codec.extradata.clear();
-                describe(&other, index, start, selected, mp4)
+                let mut m = describe(&other, index, start, selected, mp4)?;
+                m.fields.kind = 2;
+                Ok(m)
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if unknown && found.iter().all(|m| m.fields.kind != 2) {
+    if unknown
+        && found
+            .iter()
+            .all(|m| m.fields.kind != 2 || m.fields.codec == 0)
+    {
         return Err(UNSUPPORTED);
     }
     Ok(found)

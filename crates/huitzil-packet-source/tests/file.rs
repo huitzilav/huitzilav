@@ -283,7 +283,7 @@ fn unknown_sound_is_left_out() {
         let mut t = Track::new();
         // SAFETY: the session and the descriptor live through the call.
         assert_eq!(unsafe { ((*api()).track)(s.0, track, &mut t) }, OK);
-        assert_eq!((t.kind, t.codec, t.flags, t.valid), (4, 0, 1, 0));
+        assert_eq!((t.kind, t.codec, t.flags, t.valid), (2, 0, 1, 0));
         let packets = s.drain();
         assert!(packets.iter().all(|p| p.0 != track));
         assert!(packets.iter().any(|p| p.0 == 2));

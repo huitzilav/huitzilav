@@ -157,9 +157,9 @@ typedef struct huitzil_pks_packet {
  *
  * Rust file_source returns one reference. wait_open does the work on the
  * calling thread. File order includes NOT_READ tracks (codec zero if unknown).
- * Sound the library can't describe becomes an OTHER track that isn't read, so
- * check the kind of the sound track you want. If no sound is left, opening
- * returns HUITZIL_PKS_E_UNSUPPORTED.
+ * Sound the library can't describe stays an AUDIO track with codec zero and
+ * NOT_READ, so audio ordinals match the file. If no readable sound is left,
+ * opening returns HUITZIL_PKS_E_UNSUPPORTED.
  * zero_us is the first picture or audible sample, unknown for HLS.
  * If the index and the header say enough, wait_open doesn't wait for the place
  * it starts from. landed_us then comes from the index, and connection errors
