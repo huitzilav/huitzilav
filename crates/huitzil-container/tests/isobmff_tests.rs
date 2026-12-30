@@ -221,6 +221,94 @@ fn quicktime_pcm_byte_order() {
 }
 
 #[test]
+fn pcm_with_a_configuration_box() {
+    let entry = |kind, setup: &[u8]| sound_entry(kind, 16, &[], &make_box(b"pcmC", setup));
+    let codec = |kind, flags, bits| entry(kind, &[0, 0, 0, 0, flags, bits]).codec;
+    for (flags, big_endian) in [(0, true), (1, false)] {
+        for (kind, bits, float) in [
+            (b"ipcm", 16, false),
+            (b"ipcm", 24, false),
+            (b"ipcm", 32, false),
+            (b"fpcm", 32, true),
+            (b"fpcm", 64, true),
+        ] {
+            let expected = CodecId::Pcm {
+                bits,
+                float,
+                big_endian,
+            };
+            assert_eq!(codec(kind, flags, bits), expected);
+        }
+    }
+    let audio = entry(b"ipcm", &[0, 0, 0, 0, 1, 24]).audio.unwrap();
+    assert_eq!((audio.channels, audio.sample_rate), (2, 48_000));
+    // Eight bits, odd sizes, other versions and a missing or short box.
+    for (kind, bits) in [(b"ipcm", 8), (b"ipcm", 20), (b"ipcm", 64), (b"fpcm", 16)] {
+        assert_eq!(codec(kind, 1, bits), CodecId::Unknown(*kind));
+    }
+    for setup in [&[1, 0, 0, 0, 1, 16][..], &[0, 0, 0, 0, 1], &[]] {
+        assert_eq!(entry(b"ipcm", setup).codec, CodecId::Unknown(*b"ipcm"));
+    }
+    assert_eq!(
+        sound_entry(b"ipcm", 16, &[], &[]).codec,
+        CodecId::Unknown(*b"ipcm")
+    );
+}
+
+#[test]
+fn sample_rates_above_65535_hz() {
+    let rate = |version, kind: &[u8; 4], boxes: &[u8]| {
+        let mut entry = vec![0u8; 28];
+        entry[9] = version;
+        entry[17] = 2;
+        entry[19] = 16;
+        entry[24..26].copy_from_slice(&48_000u16.to_be_bytes());
+        entry.extend_from_slice(boxes);
+        let mut stsd = vec![version, 0, 0, 0, 0, 0, 0, 1];
+        stsd.extend(make_box(kind, &entry));
+        let config = parse_stsd(&stsd).unwrap();
+        (config.codec, config.audio.unwrap().sample_rate)
+    };
+    let pcm = CodecId::Pcm {
+        bits: 24,
+        float: false,
+        big_endian: false,
+    };
+    let setup = make_box(b"pcmC", &[0, 0, 0, 0, 1, 24]);
+    let srat = make_box(b"srat", &[0, 0, 0, 0, 0, 1, 0x77, 0]);
+    // Version 1 here only adds boxes, in any order. QuickTime adds fields.
+    assert_eq!(
+        rate(1, b"ipcm", &[srat.clone(), setup.clone()].concat()),
+        (pcm, 96_000)
+    );
+    assert_eq!(
+        rate(1, b"ipcm", &[setup.clone(), srat].concat()),
+        (pcm, 96_000)
+    );
+    assert_eq!(rate(1, b"ipcm", &setup), (pcm, 48_000));
+    let zero = make_box(b"srat", &[0; 8]);
+    assert_eq!(rate(1, b"ipcm", &[setup, zero].concat()), (pcm, 48_000));
+
+    // FLAC and ALAC have the real rate in their setup.
+    let mut flac = vec![0u8; 42];
+    flac[4..8].copy_from_slice(&[0x80, 0, 0, 34]);
+    let flac = |hz: u32| {
+        let mut b = flac.clone();
+        b[18..22].copy_from_slice(&(hz << 12 | 0x2f0).to_be_bytes());
+        make_box(b"dfLa", &b)
+    };
+    assert_eq!(rate(0, b"fLaC", &flac(192_000)), (CodecId::Flac, 192_000));
+    assert_eq!(rate(0, b"fLaC", &flac(0)), (CodecId::Flac, 48_000));
+    let alac = |hz: u32| {
+        let mut b = vec![0u8; 28];
+        b[24..].copy_from_slice(&hz.to_be_bytes());
+        make_box(b"alac", &b)
+    };
+    assert_eq!(rate(0, b"alac", &alac(88_200)), (CodecId::Alac, 88_200));
+    assert_eq!(rate(0, b"alac", &alac(0)), (CodecId::Alac, 48_000));
+}
+
+#[test]
 fn quicktime_setup_inside_wave() {
     let mut esds = vec![0, 0, 0, 0, 3, 22, 0, 1, 0, 4, 17, 0x40, 0x15];
     esds.extend([0; 11]);

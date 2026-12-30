@@ -673,16 +673,16 @@ fn parse_minf<L: Layout>(
 /// Parses `stsd` (QTFF, Sample Description Atom) and returns the first sample entry's `CodecConfig`.
 pub fn parse_stsd(payload: &[u8]) -> Option<CodecConfig> {
     let mut cur = Cursor::new(payload);
-    let (_version, _flags) = cur.read_full_box_header()?;
+    let (version, _flags) = cur.read_full_box_header()?;
     let entry_count = cur.read_u32()?;
     if entry_count == 0 {
         return None;
     }
     let (fourcc, entry_data) = cur.next_box()?;
-    parse_sample_entry(fourcc, entry_data)
+    parse_sample_entry(version, fourcc, entry_data)
 }
 
-fn parse_sample_entry(fourcc: FourCc, data: &[u8]) -> Option<CodecConfig> {
+fn parse_sample_entry(box_version: u8, fourcc: FourCc, data: &[u8]) -> Option<CodecConfig> {
     let codec = match &fourcc {
         // MP4-D33. Dolby Vision entries use their base codec configuration.
         b"avc1" | b"avc3" | b"dva1" | b"dvav" => CodecId::H264,
@@ -719,6 +719,12 @@ fn parse_sample_entry(fourcc: FourCc, data: &[u8]) -> Option<CodecConfig> {
             float: matches!(&fourcc, b"fl32" | b"fl64"),
             big_endian: true, // unless enda says otherwise
         },
+        // MP4-D54. pcmC says what it is.
+        b"ipcm" | b"fpcm" => CodecId::Pcm {
+            bits: 0,
+            float: &fourcc == b"fpcm",
+            big_endian: true,
+        },
         _ => CodecId::Unknown(fourcc),
     };
 
@@ -734,7 +740,7 @@ fn parse_sample_entry(fourcc: FourCc, data: &[u8]) -> Option<CodecConfig> {
         | CodecId::Opus
         | CodecId::Alac
         | CodecId::Pcm { .. }
-        | CodecId::Flac => parse_audio_sample_entry(codec, fourcc, data),
+        | CodecId::Flac => parse_audio_sample_entry(codec, box_version, fourcc, data),
         _ => Some(CodecConfig {
             codec,
             extradata: Vec::new(),
@@ -872,8 +878,15 @@ fn lpcm(data: &[u8]) -> Option<CodecId> {
     }
 }
 
+/// A sample rate in the first `bits` bits after `pos`, unless it is zero.
+fn rate_at(data: &[u8], pos: usize, bits: u32) -> Option<u32> {
+    let bytes = data.get(pos..)?.first_chunk()?;
+    Some(u32::from_be_bytes(*bytes) >> (32 - bits)).filter(|&rate| rate != 0)
+}
+
 fn parse_audio_sample_entry(
     mut codec: CodecId,
+    box_version: u8,
     fourcc: FourCc,
     data: &[u8],
 ) -> Option<CodecConfig> {
@@ -904,7 +917,8 @@ fn parse_audio_sample_entry(
     };
 
     // QTFF Sound Sample Description version 1 adds 16 bytes; version 2 adds 36 bytes.
-    if version == 1 {
+    // MP4-D55. In MP4, where the box around it has version 1 too, it adds none.
+    if version == 1 && box_version == 0 {
         cur.skip(16)?;
     } else if version == 2 {
         // MP4-D47. The fields above only hold placeholders.
@@ -975,6 +989,10 @@ fn parse_audio_sample_entry(
                         _ => profile,
                     };
                 }
+                if &bt == b"dfLa" {
+                    // MP4-D55. 20 bits in STREAMINFO, after two headers of 4 bytes.
+                    sample_rate = rate_at(bd, 18, 20).unwrap_or(sample_rate);
+                }
                 extradata = bd.to_vec();
             }
             b"enda" if matches!(&fourcc, b"in24" | b"in32" | b"fl32" | b"fl64") => {
@@ -982,9 +1000,25 @@ fn parse_audio_sample_entry(
                     *big_endian = bd.get(..2) != Some(&[0, 1]);
                 }
             }
+            // MP4-D55. The sample entry has no room for rates above 65,535 Hz.
+            b"srat" => sample_rate = rate_at(bd, 4, 32).unwrap_or(sample_rate),
+            b"pcmC" if matches!(&fourcc, b"ipcm" | b"fpcm") => {
+                if let CodecId::Pcm {
+                    bits,
+                    float,
+                    big_endian,
+                } = &mut codec
+                    && let Some(&[0, _, _, _, flags, size]) = bd.first_chunk::<6>()
+                    && matches!((*float, size), (false, 16 | 24 | 32) | (true, 32 | 64))
+                {
+                    *bits = size;
+                    *big_endian = flags & 1 == 0;
+                }
+            }
             b"alac" if codec == CodecId::Alac => {
                 extradata = u32::try_from(bd.len() + 8).ok()?.to_be_bytes().to_vec();
                 extradata.extend_from_slice(b"alac");
+                sample_rate = rate_at(bd, 24, 32).unwrap_or(sample_rate);
                 extradata.extend_from_slice(bd);
             }
             b"dOps" => {
@@ -998,6 +1032,10 @@ fn parse_audio_sample_entry(
             b"btrt" => {}
             _ => {}
         }
+    }
+
+    if let CodecId::Pcm { bits: 0, .. } = codec {
+        codec = CodecId::Unknown(fourcc);
     }
 
     Some(CodecConfig {
@@ -1617,7 +1655,7 @@ fn mp4a_object_types() {
     let parse = |esds: &[u8]| {
         let mut entry = vec![0; 28];
         append_box(&mut entry, *b"esds", esds);
-        parse_sample_entry(*b"mp4a", &entry).unwrap()
+        parse_sample_entry(0, *b"mp4a", &entry).unwrap()
     };
     let mut esds = vec![0, 0, 0, 0, 3, 22, 0, 1, 0, 4, 17, 0x40, 0x15];
     esds.resize(24, 0);
@@ -1654,7 +1692,7 @@ fn mlpa_sample_rate() {
     let parse = |kind, raw: u32| {
         let mut entry = [0; 28];
         entry[24..28].copy_from_slice(&raw.to_be_bytes());
-        parse_sample_entry(kind, &entry)
+        parse_sample_entry(0, kind, &entry)
             .unwrap()
             .audio
             .unwrap()
@@ -1684,7 +1722,7 @@ fn dedicated_audio_entries() {
         entry[17] = 6;
         entry[24..26].copy_from_slice(&48000u16.to_be_bytes());
         append_box(&mut entry, *config, &[1, 2]);
-        let cfg = parse_sample_entry(*kind, &entry).unwrap();
+        let cfg = parse_sample_entry(0, *kind, &entry).unwrap();
         assert_eq!(cfg.codec, expected);
         assert_eq!(cfg.extradata, [1, 2]);
         let audio = cfg.audio.unwrap();
@@ -1737,7 +1775,7 @@ fn dolby_vision_entries() {
         );
         append_box(&mut entry, *b"pasp", &[0, 0, 0, 8, 0, 0, 0, 6]);
         append_box(&mut entry, *b"fiel", &[1, 0]);
-        let cfg = parse_sample_entry(*kind, &entry).unwrap();
+        let cfg = parse_sample_entry(0, *kind, &entry).unwrap();
         assert_eq!(cfg.codec, codec);
         assert_eq!(cfg.extradata, extra);
         assert_eq!(cfg.nal_format, nal);
@@ -1774,7 +1812,7 @@ fn dts_stream_construction() {
         ddts[13] = construction << 1;
         append_box(&mut entry, *b"ddts", &ddts);
         assert_eq!(
-            parse_sample_entry(*kind, &entry)
+            parse_sample_entry(0, *kind, &entry)
                 .unwrap()
                 .audio
                 .unwrap()
