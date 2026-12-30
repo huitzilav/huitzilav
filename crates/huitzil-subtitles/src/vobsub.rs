@@ -320,6 +320,7 @@ fn extract_spu(
                             let sz = usize::from(u16::from_be_bytes([spu[0], spu[1]]));
                             if sz >= 4 {
                                 expected_size = Some(sz);
+                                spu.reserve(sz.saturating_sub(spu.len()));
                             }
                         }
                         if let Some(sz) = expected_size
