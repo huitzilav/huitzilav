@@ -57,7 +57,7 @@ Cancellation wins over interruption. Clearing an interrupt while a read is still
 A failed seek leaves its error on subsequent reads until a successful seek.
 
 `wait_open` opens once on the caller's thread. It reports every track in file order, including unread tracks. Use the zero-based
-index for `subtitle_track`. The source reads one H.264 or HEVC track, all accepted audio tracks and the selected supported subtitle.
+index for `subtitle_track`. The source reads one video track (H.264, HEVC, AV1, VP9, MPEG-2, VC-1 or MPEG-4 Visual), all accepted audio tracks and the selected supported subtitle.
 It refuses a file if it cannot describe the video or any audio safely. See the header for codecs and configuration bytes.
 Opening retains up to 32 MiB of packets to find colour and HDR from the first keyframe. State reports no queued data.
 
@@ -90,7 +90,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D17 | Use the packet allocator directly. Bound opening by the retained payload and its padding. Keep tokens alive across release. | file_tracks_and_lifetime |
 | PKS-D18 | Return connection errors separately from EOF. Allow another read after damage up to 100 consecutive errors. | source_failures, cut_and_damaged, failed_allocation |
 | PKS-D19 | State the depth of lossless sound only: from the setup of FLAC and ALAC, 24 for TrueHD and for DTS that the container calls lossless. Ignore what files claim for other codecs, because an app that believes it would throw precision away. | depth_of_lossless_sound_only |
-| PKS-D20 | List sound that can't be described as another kind of track and don't read it, so the order stays that of the file. The app may have selected a different one. Refuse the film only if no sound is left. | unknown_sound_is_left_out |
+| PKS-D20 | List sound that can't be described as a sound track with codec 0 and `NOT_READ`, so the first, second or third sound track is the same as in the file. The app may have selected a different one. Refuse the film only if no sound is left. | unknown_sound_is_left_out |
 | PKS-D21 | Open a file without reading at the place it starts from, if the index gives the landing (MKV-D52, MP4 sample tables) and the header or the film's first picture says all about the picture (`picture_known`). Announce about a second of film from there with `Landing`, 512 KiB to 8 MiB by the mean rate of the file, so that it loads while the app sets up its decoder (HTTP-D96). If the index is wrong, the keyframe that comes decides from where sound is delivered. Otherwise read up to the first video keyframe before returning. | opening_in_the_middle_reads_nothing_there, a_wrong_index_costs_no_sound, opening_announces_what_plays_next, opening_in_the_middle_knows_the_brightness, interrupt_each_read_after_opening_in_the_middle |
 | PKS-D22 | If the index of an MKV has yet to arrive (`landing_ready`), return from opening without it, with `landed_us` and `list_position_us` unknown. A thread looks up the landing and announces the film there, then ends. The first read does the same if it comes first, waits for the thread otherwise, and tries again after an interrupt. A skip replaces the landing. After the last release the thread can hold the source until its read has ended. | tests/late_index.rs |
 | PKS-D23 | After a landing in an MKV, deliver what began earlier in the selected subtitle track and is still on the screen there (MKV-D54). It comes after the first picture with its real time, which is before the landing. | a_subtitle_that_began_before_the_landing |

@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* ABI 1.18. Zero initialize descriptors and set struct_size = sizeof(object)
+/* ABI 1.19. Zero initialize descriptors and set struct_size = sizeof(object)
  * including on outputs. Future trailing bytes are ignored. All pointers must
  * be aligned, live, and non-overlapping. Serialize calls except for huitzil_interrupt and the network calls below. Callbacks
  * must not throw, reenter (except huitzil_interrupt and login as below), or retain borrowed buffers. Keep opaque contexts

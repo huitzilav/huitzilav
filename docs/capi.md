@@ -1,6 +1,6 @@
 # C interface (`huitzil-capi`)
 
-The engine's C interface (ABI 1.18) includes a shared library, a static library and one hand-written header,
+The engine's C interface (ABI 1.19) includes a shared library, a static library and one hand-written header,
 [huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files on disk and [on the network](#files-from-the-network), [HLS](capi-hls.md), [sound decoders](#sound-decoders) and [subtitle drawing](#subtitle-drawing).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
 

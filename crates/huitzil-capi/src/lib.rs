@@ -382,7 +382,7 @@ fn call(h: *mut Handle, f: impl FnOnce(&mut State) -> Call) -> i32 {
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_abi_version() -> u32 {
-    catch_unwind(|| (1 << 16) | 18).unwrap_or(0)
+    catch_unwind(|| (1 << 16) | 19).unwrap_or(0)
 }
 #[unsafe(no_mangle)]
 extern "C" fn huitzil_has_capability(p: *const c_char) -> i32 {

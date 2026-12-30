@@ -8,7 +8,7 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 ## Packet source for files
 
 - The first Matroska timestamps come from up to 1 MiB of clusters. Later tracks can have an unknown start. A forward-only source can only supply buffered timestamps at open and cannot seek.
-- Only H.264 and HEVC with decoder configuration and dimensions are accepted. The packet interface refuses multiple video tracks and encrypted video. It leaves out sound it can't describe and refuses films with no other sound. That includes AAC at up to 24 kHz whose settings don't say whether the sound has twice that rate (HE-AAC). Attachments and cover art outside the track list are omitted.
+- Video needs its dimensions and, for H.264 and HEVC in MKV and MP4, the decoder configuration. In AVI, H.264 and HEVC are refused. The packet interface refuses multiple video tracks and encrypted video. It leaves out sound it can't describe and refuses films with no other sound. That includes AAC at up to 24 kHz whose settings don't say whether the sound has twice that rate (HE-AAC). Attachments and cover art outside the track list are omitted.
 - A forward-only Matroska reader stages BlockGroups, encoded blocks and laces so an interruption can resume without reading backwards. Ordinary SimpleBlocks go directly into the packet allocation.
 - A forward-only MP4 can still load bytes of tracks the caller ignores because the demuxer may need to reorder samples.
 
@@ -21,16 +21,17 @@ There are two network readers: the default one (`HttpSource`) and the fast one (
 - The MP4 reader reports how much sound to cut before the start of a film, but not yet the padding at its end. For HE-AAC whose settings only mention the lower rate, it counts at that rate and cuts half as much as it should.
 - Opus is refused if the channels aren't meant for speakers in their usual places (mapping families other than 0 and 1). The redundant copies that some packets carry for lost ones aren't used.
 - There are two AAC adapters, both off by default. `Ruaac` (feature `aac`) plays AAC-LC and HE-AAC (versions 1 and 2) and is the faster one. `FdkAac` (feature `fdk-aac`) also plays AAC in LATM, the low-delay kinds and xHE-AAC, but computes with 16 bits, and its library has [a licence of its own](provenance.md#the-licence-of-fdk-aac-rs). Its loudness and dynamics metadata aren't used. AAC in LATM can't be decoded before the first packet that brings the settings. According to the README of `ruaac`, some US patents on HE-AAC may run until late 2027, and those on xHE-AAC are newer.
-- Blu-ray PCM packing, signed 8-bit PCM and non-interleaved QuickTime sound are unsupported. Built-in decoders use the usual speaker masks of their format, ignoring custom channel assignments.
+- Blu-ray PCM packing and non-interleaved QuickTime sound are unsupported. Built-in decoders use the usual speaker masks of their format, ignoring custom channel assignments.
 - The native FLAC reader requires the file signature and STREAMINFO first. The decoder itself can take a complete frame without settings.
 - The probe writes a single WAV format. A change of rate or layout or a file too large for RIFF stops export and leaves the part already decoded.
 
 ## Missing
 
-- **Encrypted streams.** HLS refuses them with "unsupported". Matroska leaves out encrypted tracks. In MP4 there is no check yet: an encrypted track appears with an unknown codec.
+- **Encrypted streams.** The Rust HLS reader decrypts AES-128 with whole segments and refuses every other kind, such as SAMPLE-AES. The C interface still refuses all encrypted lists with "unsupported". Matroska leaves out encrypted tracks. In MP4 there is no check yet: an encrypted track appears with an unknown codec.
 - **HLS:** one quality and one selected audio rendition. No packed audio or switching between renditions.
-  Playlists and segments come over HTTP/1.1, also where a film in one file would use HTTP/2 or HTTP/3.
-- **HDR10+ in HEVC and AV1 streams** isn't read from the pictures themselves. What the container carries is passed on.
+- **DASH:** only a parser for the list of a film in one file per track. Nothing plays it yet.
+- **HDR10+ in HEVC streams** isn't attached to the packets. A Rust host can read it, HDR Vivid and the Dolby Vision data from each packet with `extract_dynamic_hdr`. For AV1 only what the container carries is passed on.
+- **A second sound track in Blu-ray streams for mixing (DTS Express)** isn't read. The main sound is.
 - **DTS:X is reported as DTS-HD MA.** No public document says how to tell them apart. It plays as DTS-HD MA.
 
 ## Not tested

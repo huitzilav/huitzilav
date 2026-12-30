@@ -90,3 +90,8 @@ See sound_redirect_and_callbacks and smoke.c.
 
 `huitzil_hls_info` ends with the four times of HLS-D46 in milliseconds, `UINT32_MAX` for a step that never came, and with two counters: the packets that were cut or rewritten and
 the times that were made up. They take the place of reserved fields, so the size stays the same and an older host sees no difference.
+
+## CAPI-D51 — What ABI 1.19 adds
+
+The functions for subtitle files (`huitzil_subtitles_from_sup`, `huitzil_subtitles_from_vobsub`), the palette switch and CEA-708, two kinds of side data, signed 8-bit PCM and the fields of CAPI-D50.
+A host built for 1.18 runs unchanged. See abi_version and smoke.c.
