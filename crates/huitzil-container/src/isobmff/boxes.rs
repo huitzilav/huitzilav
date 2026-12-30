@@ -822,6 +822,7 @@ fn parse_visual_sample_entry(
                     Some(0x20) | None => CodecId::Mpeg4Visual,
                     Some(0x60..=0x65) => CodecId::Mpeg2Video,
                     Some(0x6A) => CodecId::Mpeg1Video,
+                    Some(0xA3) => CodecId::Vc1,
                     Some(_) => return None,
                 };
                 if let Some(d) = dsi {
@@ -1743,7 +1744,7 @@ fn mp4v_object_types() {
         (0x6a, CodecId::Mpeg1Video),
         (0x6c, unknown),
         (0x6d, unknown),
-        (0xa3, unknown),
+        (0xa3, CodecId::Vc1),
         (0xff, unknown),
     ] {
         let mut esds = vec![0, 0, 0, 0, 3, 22, 0, 1, 0, 4, 17, oti, 0x11];
