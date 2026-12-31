@@ -72,6 +72,13 @@ impl SegmentFetcher for Parts {
             Self::Network(s) => s.reload_playlist(),
         }
     }
+    fn reload(&mut self) -> Result<Option<huitzil_hls::Reloaded>, IoError> {
+        match self {
+            Self::Host(h) => h.reload(),
+            #[cfg(feature = "http")]
+            Self::Network(s) => s.reload(),
+        }
+    }
     fn reload_uri(&self) -> Option<&str> {
         match self {
             Self::Host(h) => h.reload_uri(),

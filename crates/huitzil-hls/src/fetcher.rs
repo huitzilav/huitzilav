@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
+use crate::MediaPlaylist;
 use huitzil_core::ByteSource;
 use huitzil_core::IoError;
+
+/// What a host hands over when it asked for the media playlist again.
+#[derive(Debug, Clone)]
+pub enum Reloaded {
+    /// The answer as it came.
+    Bytes(Vec<u8>),
+    /// The list, if the host had to parse it anyway. It has to be parsed with the address that the
+    /// answer came from and with the variables the playlist was opened with.
+    List(Box<MediaPlaylist>),
+}
 
 /// Kind of HLS segment requested from the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +64,12 @@ pub trait SegmentFetcher {
     /// before answering or calling `read_packet` again.
     fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
         Ok(None)
+    }
+
+    /// HLS-D50. Like [`Self::reload_playlist`], for a host that parses the list itself, for example to
+    /// find out when to ask again. The reader calls only this one.
+    fn reload(&mut self) -> Result<Option<Reloaded>, IoError> {
+        Ok(self.reload_playlist()?.map(Reloaded::Bytes))
     }
 
     /// Effective base URI of the last reload, if it followed a redirect (HLS-D35).

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CAPI-D42. Identify and load the list once, then give each film its own cursor.
 use super::*;
-use huitzil_hls::{FetchedPlaylist, LoadedPlaylist, Playlist, SegmentFetcher, SegmentRequest};
+use huitzil_hls::{
+    FetchedPlaylist, LoadedPlaylist, MediaPlaylist, Playlist, Reloaded, SegmentFetcher,
+    SegmentRequest,
+};
 use huitzil_transport_http::HttpSource;
 use std::{sync::OnceLock, time::Instant};
 mod parts;
@@ -34,7 +37,8 @@ struct Snapshot {
     trusted: bool,
     uri: String,
     live: bool,
-    latest: Option<FetchedPlaylist>,
+    /// The latest answer, if it ends before the list in `loaded`.
+    stale: Option<MediaPlaylist>,
     generation: u64,
 }
 
@@ -49,20 +53,28 @@ impl Snapshot {
         let response = response?;
         let list = session.parse_reload(&response, &self.uri, self.loaded.imports.as_ref())?;
         self.reload.loaded(list.target_duration, reload::end(&list));
-        self.publish(response, list);
+        self.publish(list);
         Ok(())
     }
 
-    fn publish(&mut self, response: FetchedPlaylist, mut list: huitzil_hls::MediaPlaylist) {
+    fn publish(&mut self, mut list: MediaPlaylist) {
         // Give active readers stale replies for restart detection. A stale
         // ENDLIST must not disable future requests on the shared download.
         if reload::end(&list) >= reload::end(&self.loaded.playlist) {
             self.live |= list.media_sequence > self.loaded.playlist.media_sequence;
             list.start = list.start.or(self.loaded.playlist.start);
             self.loaded.playlist = list;
+            self.stale = None;
+        } else {
+            self.stale = Some(list);
         }
-        self.latest = Some(response);
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// The latest answer, parsed (HLS-D50).
+    fn latest(&self) -> Reloaded {
+        let list = self.stale.as_ref().unwrap_or(&self.loaded.playlist);
+        Reloaded::List(Box::new(list.clone()))
     }
 }
 
@@ -284,7 +296,7 @@ impl Snapshot {
             stats: session.stats.get(),
             trusted: session.trusted.get(),
             live,
-            latest: None,
+            stale: None,
             generation: 0,
         })))
     }
@@ -359,7 +371,7 @@ impl Session {
         response: &FetchedPlaylist,
         uri: &str,
         imports: Option<&std::collections::BTreeMap<String, String>>,
-    ) -> Result<huitzil_hls::MediaPlaylist, IoError> {
+    ) -> Result<MediaPlaylist, IoError> {
         let parsed = huitzil_hls::parse_with_options(
             &response.bytes,
             response.effective_uri.as_deref().unwrap_or(uri),

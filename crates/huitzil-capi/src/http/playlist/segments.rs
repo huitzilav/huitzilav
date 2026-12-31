@@ -21,7 +21,6 @@ pub(crate) struct Fetcher {
     ahead: Option<Announcement>,
     init: Option<Announcement>,
     uri: String,
-    effective: Option<String>,
     imports: Option<BTreeMap<String, String>>,
     reload: Reload,
     cache: Arc<Mutex<Snapshot>>,
@@ -40,7 +39,6 @@ impl Fetcher {
             ahead: None,
             init: None,
             uri: snapshot.uri.clone(),
-            effective: None,
             imports: snapshot.loaded.imports.clone(),
             reload: snapshot.reload,
             cache,
@@ -157,7 +155,7 @@ impl SegmentFetcher for Fetcher {
         }
         self.fresh(req, None)
     }
-    fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
+    fn reload(&mut self) -> Result<Option<Reloaded>, IoError> {
         self.session.poll()?;
         let trusted = self.session.trusted.get();
         let result = if self.live {
@@ -172,9 +170,7 @@ impl SegmentFetcher for Fetcher {
                 return Ok(None);
             }
             self.generation = snapshot.generation;
-            let response = snapshot.latest.as_ref().ok_or(IoError::UnexpectedEof)?;
-            self.effective = response.effective_uri.clone();
-            Some(response.bytes.clone())
+            snapshot.latest()
         } else {
             if !self.reload.begin(Instant::now()) {
                 return Ok(None);
@@ -184,7 +180,6 @@ impl SegmentFetcher for Fetcher {
                 .session
                 .parse_reload(&response, &self.uri, self.imports.as_ref())?;
             self.reload.loaded(list.target_duration, reload::end(&list));
-            self.effective = response.effective_uri.clone();
             if list.media_sequence > self.origin {
                 // This film just observed the first slide on a previously growing list.
                 let mut snapshot = self.cache.lock().unwrap();
@@ -192,26 +187,22 @@ impl SegmentFetcher for Fetcher {
                 if !snapshot.live {
                     snapshot.reload = self.reload;
                     snapshot.trusted &= self.session.trusted.get();
-                    let bytes = response.bytes.clone();
-                    snapshot.publish(response, list);
+                    snapshot.publish(list);
                     self.generation = snapshot.generation;
                     if self.session.trusted.get() != trusted {
                         self.ahead = None;
                         self.init = None;
                     }
-                    return Ok(Some(bytes));
+                    return Ok(Some(snapshot.latest()));
                 }
             }
-            Some(response.bytes)
+            Reloaded::List(Box::new(list))
         };
         if self.session.trusted.get() != trusted {
             self.ahead = None;
             self.init = None;
         }
-        Ok(result)
-    }
-    fn reload_uri(&self) -> Option<&str> {
-        self.effective.as_deref()
+        Ok(Some(result))
     }
 }
 

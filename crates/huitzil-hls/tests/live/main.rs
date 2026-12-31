@@ -22,6 +22,8 @@ struct Film {
     fail_read: Option<IoError>,
     /// Media from this sequence number on is gone, as on a server that started again.
     lost_from: u64,
+    /// Whether this reload hands over the list parsed (HLS-D50). Every other one does by default.
+    parsed: fn(usize) -> bool,
 }
 
 impl Film {
@@ -91,6 +93,7 @@ impl Server {
             interrupt_open: false,
             fail_read: None,
             lost_from: u64::MAX,
+            parsed: |reloads| reloads % 2 == 0,
         })))
     }
     fn open_reader(&self, hint: Option<i64>) -> Reader {
@@ -160,6 +163,17 @@ impl SegmentFetcher for Server {
         }
         Ok(Some(f.list()))
     }
+    fn reload(&mut self) -> Result<Option<Reloaded>, IoError> {
+        let bytes = self.reload_playlist()?.unwrap();
+        let f = self.0.borrow();
+        if !(f.parsed)(f.reloads) {
+            return Ok(Some(Reloaded::Bytes(bytes)));
+        }
+        let Playlist::Media(list) = parse(&bytes, "list").unwrap() else {
+            panic!()
+        };
+        Ok(Some(Reloaded::List(Box::new(list))))
+    }
 }
 
 fn compare(p: Packet, r: &mut Reader) {
@@ -170,6 +184,39 @@ fn compare(p: Packet, r: &mut Reader) {
         (p.track_id, p.pts, p.pos),
         (expected.track_id, expected.pts, expected.pos)
     );
+}
+
+/// HLS-D50.
+#[test]
+fn a_parsed_list_counts_like_its_bytes() {
+    for format in FORMATS {
+        let run = |parsed| {
+            let s = Server::new(format);
+            // Something to complain about in every list.
+            (s.0.borrow_mut().tags, s.0.borrow_mut().parsed) =
+                ("#EXT-X-VERSION:x".to_owned(), parsed);
+            let mut d = s.open_reader(None);
+            let mut seen = vec![];
+            loop {
+                match d.read_packet() {
+                    Ok(Some(p)) => seen.push((p.track_id, p.pts, p.pos, p.data.to_vec())),
+                    Ok(None) => break,
+                    Err(Error::NotReady) => {
+                        let mut f = s.0.borrow_mut();
+                        f.now = (f.now + 2).min(16);
+                        f.ended = f.now == 16;
+                    }
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+            let f = s.0.borrow();
+            assert!(f.reloads > 4);
+            (seen, d.take_diagnostics(), f.requests.clone(), f.reloads)
+        };
+        let (bytes, parsed) = (run(|_| false), run(|_| true));
+        assert!(bytes.1.len() > 4);
+        assert!(bytes == parsed);
+    }
 }
 
 #[test]

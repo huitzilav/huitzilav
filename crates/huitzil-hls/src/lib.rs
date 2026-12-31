@@ -17,7 +17,7 @@ pub mod uri;
 
 pub use demuxer::{HlsDemuxer, OpenOptions, OpenTimings, Window};
 pub use error::Error;
-pub use fetcher::{RequestKind, SegmentFetcher, SegmentRequest};
+pub use fetcher::{Reloaded, RequestKind, SegmentFetcher, SegmentRequest};
 pub use huitzil_container::SeekOutcome;
 pub use load::{
     FetchedPlaylist, LoadedPlaylist, PlaylistFetcher, SoundPlaylist, load_media_playlist,

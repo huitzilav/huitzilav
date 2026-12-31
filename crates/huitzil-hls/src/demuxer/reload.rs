@@ -44,29 +44,36 @@ impl<F: SegmentFetcher> SharedChain<F> {
         if self.playlist.end_list {
             return Ok(false);
         }
-        let Some(bytes) = self.fetcher.reload_playlist()? else {
+        let Some(reloaded) = self.fetcher.reload()? else {
             return Ok(false);
         };
         self.reloads += 1;
-        let parsed = parse_with_options(
-            &bytes,
-            self.fetcher.reload_uri().unwrap_or(&self.playlist.uri),
-            self.imports.as_ref(),
-            &self.limits,
-        )
-        .map_err(|e| IoError::Other(e.to_string()))?;
-        let Playlist::Media(p) = parsed.playlist else {
-            return Err(IoError::Other("reloaded playlist is not a media playlist".into()).into());
+        let mut p = match reloaded {
+            Reloaded::Bytes(bytes) => self.parse(&bytes)?,
+            Reloaded::List(list) => *list,
         };
+        let diagnostics = std::mem::take(&mut p.diagnostics);
         let end = self.playlist.end();
         let changed = self.playlist.merge(p, self.seg_idx)?;
-        self.diagnostics.extend(parsed.diagnostics);
+        self.diagnostics.extend(diagnostics);
         if self.seg_idx == end
             && let Some(run) = self.playlist.run(end)
         {
             self.run_ended = run != self.run;
         }
         Ok(changed)
+    }
+
+    fn parse(&self, bytes: &[u8]) -> Result<MediaPlaylist, IoError> {
+        let uri = self.fetcher.reload_uri().unwrap_or(&self.playlist.uri);
+        let parsed = parse_with_options(bytes, uri, self.imports.as_ref(), &self.limits)
+            .map_err(|e| IoError::Other(e.to_string()))?;
+        match parsed.playlist {
+            Playlist::Media(list) => Ok(list),
+            _ => Err(IoError::Other(
+                "reloaded playlist is not a media playlist".into(),
+            )),
+        }
     }
 
     pub(super) fn try_reload_event(&mut self) -> Result<bool, IoError> {

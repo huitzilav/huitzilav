@@ -266,3 +266,12 @@ Addresses and attributes of a manifest are decoded before use: `&amp;`, `&lt;`, 
 that isn't one of the five, and a number that is no XML character, stay as they are.
 
 Tests: `dash::tests::character_references_are_decoded`
+
+## HLS-D50 — A list is parsed once
+
+A host that parses a reloaded list itself, for example to find out when to ask again, can hand over the result with
+`SegmentFetcher::reload` instead of the bytes. The reader then doesn't parse it a second time. It takes over the diagnostics as well, and
+everything else happens as with the bytes. The host has to use the address the answer came from and the variables the playlist was opened with.
+The C interface's own network code does this. It keeps the latest list parsed and no longer its bytes.
+
+Test: `a_parsed_list_counts_like_its_bytes`, and every second reload of the other tests in `live` hands over a parsed list.

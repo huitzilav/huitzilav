@@ -15,7 +15,7 @@ use huitzil_core::{
 };
 
 use crate::error::Error;
-use crate::fetcher::{RequestKind, SegmentFetcher, SegmentRequest};
+use crate::fetcher::{Reloaded, RequestKind, SegmentFetcher, SegmentRequest};
 use crate::playlist::{
     KeyInfo, MediaPlaylist, Playlist, SegmentMap, check_encryption, parse_with_options,
 };
