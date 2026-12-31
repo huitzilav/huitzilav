@@ -261,8 +261,8 @@ See [Live lists](capi-hls.md#live-lists) for the window, pause and recovery call
 automatically with `hls_separate_audio` (ABI 1.18). Each list has its own reload deadline and redirect history.
 Encryption and multiple qualities remain unsupported. Use `huitzil_seek` on the film. It cannot use `huitzil_resume`.
 
-Playlist and segment requests use HTTP/1.1 even when the client allows newer versions. They reuse the client's
-connections. Relative addresses use the final location after redirects. User-Agent follows every request.
+Playlist and segment requests to an https address share one HTTP/2 or HTTP/3 connection if the server and the client allow
+it ([HTTP-D107](rules/transport-http.md)), and otherwise reuse the client's HTTP/1.1 connections. Relative addresses use the final location after redirects. User-Agent follows every request.
 Other app headers and login stay with the original origin, including a same-host HTTPS upgrade under
 [HTTP-D50](rules/transport-http.md). Once a foreign server chooses an address, its redirects and playlist
 references cannot restore these headers or login, even on a return to the original server or a later reload.
