@@ -73,12 +73,26 @@ struct MuxSink {
     shared: Arc<Shared>,
     limit: Limit,
     stats: Arc<StatsInner>,
+    /// Bytes are coming since then, unless there is no room for them.
+    since: Instant,
+    paused: bool,
     #[cfg(feature = "http3")]
     quic: bool,
+}
+impl MuxSink {
+    /// HTTP-D52. Adds the time in which bytes were coming.
+    fn received(&mut self) {
+        let now = Instant::now();
+        if !self.paused {
+            self.stats.body_time(now.duration_since(self.since));
+        }
+        self.since = now;
+    }
 }
 
 impl Sink for MuxSink {
     fn head(&mut self, status: StatusCode, headers: HeaderMap, _: Duration) -> bool {
+        self.since = Instant::now();
         self.shared.lock().head = Some((status, headers));
         self.shared.changed.notify_all();
         status == StatusCode::OK
@@ -86,9 +100,16 @@ impl Sink for MuxSink {
     fn room(&mut self) -> bool {
         let mut r = self.shared.lock();
         r.full = !r.left && !self.limit.room(r.queued);
-        !r.full
+        let full = r.full;
+        drop(r);
+        if full != self.paused {
+            self.received();
+            self.paused = full;
+        }
+        !full
     }
     fn data(&mut self, data: Bytes) -> bool {
+        self.received();
         let mut r = self.shared.lock();
         if self.limit.cut() {
             r.done.get_or_insert(Err(StreamError::Lost));
@@ -150,6 +171,8 @@ impl Stream {
             shared: shared.clone(),
             limit: limit.clone(),
             stats: stats.clone(),
+            since: Instant::now(),
+            paused: false,
             #[cfg(feature = "http3")]
             quic: session.quic(),
         };

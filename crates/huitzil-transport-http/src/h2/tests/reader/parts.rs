@@ -350,6 +350,26 @@ fn an_answer_that_nobody_reads_stays_within_its_buffer() {
     assert_eq!(s.log.accepted.load(Relaxed), 1);
 }
 
+/// HTTP-D52: how long bytes were coming, without the time in which nobody made room for them.
+#[test]
+fn receiving_takes_time_and_a_full_buffer_does_not() {
+    let s = server(true, 3000);
+    let (mut source, monitor) = s.part("/endless", 1 << 20);
+    check_part(&mut source, 0, 8 << 20, false);
+    let time = || monitor.stats().download_time;
+    assert!(time() > Duration::ZERO);
+    let mut received = 0;
+    while received != monitor.stats().bytes_received {
+        received = monitor.stats().bytes_received;
+        thread::sleep(Duration::from_millis(200));
+    }
+    let before = time();
+    thread::sleep(Duration::from_millis(1000));
+    check_part(&mut source, 8 << 20, 2 << 20, false);
+    let more = time() - before;
+    assert!(more < Duration::from_millis(500), "{more:?}");
+}
+
 /// HTTP-D108: at 150 ms a round trip, 1 MiB for each would be 56 Mbit/s.
 #[test]
 fn a_large_buffer_lets_much_be_under_way() {
