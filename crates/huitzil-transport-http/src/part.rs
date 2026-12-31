@@ -12,9 +12,18 @@ use ureq::http::Uri;
 pub(crate) struct Origin {
     pub parent: Arc<CancelInner>,
     pub uri: Uri,
+    /// The address itself came from a foreign response, so no request shows the login.
+    pub restricted: AtomicBool,
+    /// Every answer that gave bytes came without a foreign hop.
     pub trusted: AtomicBool,
     /// HTTP-D116.
     pub resumes: AtomicBool,
+}
+
+impl Origin {
+    pub fn restricted(&self) -> bool {
+        self.restricted.load(Ordering::Acquire)
+    }
 }
 
 impl HttpSource {
@@ -24,7 +33,7 @@ impl HttpSource {
         self.cancel
             .part
             .as_ref()
-            .is_some_and(|part| part.trusted.load(Ordering::Acquire))
+            .is_some_and(|part| !part.restricted() && part.trusted.load(Ordering::Acquire))
     }
 }
 
@@ -84,6 +93,7 @@ impl SharedReader {
                 part: Some(Origin {
                     parent: self.cancel.clone(),
                     uri: origin,
+                    restricted: AtomicBool::new(false),
                     trusted: AtomicBool::new(true),
                     resumes: AtomicBool::new(false),
                 }),
@@ -98,7 +108,7 @@ impl HttpPart {
     /// A foreign response supplied this address. Suppress origin headers and login.
     pub fn restrict_origin(&self) {
         if let Some(part) = &self.cancel.part {
-            part.trusted.store(false, Ordering::Release);
+            part.restricted.store(true, Ordering::Release);
         }
     }
 

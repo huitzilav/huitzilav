@@ -848,8 +848,20 @@ pub(crate) struct Forward {
 }
 
 impl Forward {
+    /// Whether an answer that ends here was the last one. HTTP-D20, HTTP-D26: a short body is never
+    /// EOF.
+    fn complete(&self) -> bool {
+        match self.size {
+            Some(size) => self.at >= size,
+            None => self.resume.as_ref().is_none_or(|r| r.end.is_none()),
+        }
+    }
+
     /// Asks for the rest after a cut. False if there is none.
     fn go_on(&mut self, stop: &AtomicBool) -> Result<bool, HttpFailure> {
+        if self.size.is_some() && self.complete() {
+            return Ok(false);
+        }
         let Some(resume) = &mut self.resume else {
             // HTTP-D11, HTTP-D20, HTTP-D26, HTTP-D27: the host has to reopen.
             let kind = HttpErrorKind::StreamLost { at: self.at };
@@ -892,10 +904,7 @@ fn progressive_loop(
         };
         let max_read = avail.min(chunk.len());
         match stats.download(|| reader.read(&mut chunk[..max_read])) {
-            // HTTP-D20, HTTP-D26: a short body is never EOF.
-            Ok(0) if from.size.is_none_or(|size| from.at >= size) => {
-                return finish_stream(&state, Ok(()));
-            }
+            Ok(0) if from.complete() => return finish_stream(&state, Ok(())),
             Ok(0) | Err(_) => from.reader = None,
             Ok(n) => {
                 from.at += n as u64;

@@ -90,8 +90,11 @@ impl<S: Write> Write for Quiet<S> {
 
 #[cfg(test)]
 pub(crate) fn certificate() -> (rustls::ServerConfig, Vec<u8>) {
-    let cert = rcgen::generate_simple_self_signed(vec![std::net::Ipv4Addr::LOCALHOST.to_string()])
-        .unwrap();
+    let names = [
+        std::net::Ipv4Addr::LOCALHOST.to_string(),
+        "localhost".into(),
+    ];
+    let cert = rcgen::generate_simple_self_signed(names).unwrap();
     let der = cert.cert.der().clone();
     let mut server = rustls::ServerConfig::builder_with_provider(crate::http::tls_provider())
         .with_safe_default_protocol_versions()

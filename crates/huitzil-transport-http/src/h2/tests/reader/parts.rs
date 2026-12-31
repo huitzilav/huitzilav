@@ -29,13 +29,14 @@ fn plan(path: &str, login: bool) -> (u16, u64, u64) {
     match path {
         "/endless" => (200, ENDLESS, ENDLESS),
         "/short" | "/cut" | "/stall" | "/gone" => (200, PROMISED, CUT),
+        "/full" => (200, CUT, CUT),
         "/away" if login => (302, 0, 0),
         "/away" => (401, 0, 0),
         _ => (200, SMALL, SMALL),
     }
 }
 
-/// Here every answer is whole, and `/gone` isn't there.
+/// Here every answer is whole, and `/gone` and `/full` aren't there.
 pub(super) fn classic(mut r: BufReader<Peer>, log: &Log) -> std::io::Result<()> {
     loop {
         let (mut path, mut login, mut from) = (String::new(), false, None);
@@ -57,11 +58,12 @@ pub(super) fn classic(mut r: BufReader<Peer>, log: &Log) -> std::io::Result<()> 
             }
         }
         let (status, size, _) = plan(&path, login);
-        if path == "/gone" {
+        if path == "/gone" || path == "/full" {
             r.get_mut()
                 .write_all(b"HTTP/1.1 404 No\r\nContent-Length: 0\r\n\r\n")?;
             continue;
         }
+        let from = from.filter(|_| status == 200);
         let at = from.unwrap_or(0);
         if from.is_some() {
             let last = size - 1;
@@ -115,10 +117,10 @@ impl Answer {
         match &*self.path {
             "/short" => drop(self.stream.send_data(Bytes::new(), true)),
             // Any sooner, and it could overtake the head.
-            "/cut" if self.sent.is_some_and(|at| at.elapsed() > SOON) => {
+            "/cut" | "/full" if self.sent.is_some_and(|at| at.elapsed() > SOON) => {
                 self.stream.send_reset(Reason::INTERNAL_ERROR)
             }
-            "/cut" => {
+            "/cut" | "/full" => {
                 self.sent.get_or_insert_with(Instant::now);
                 return true;
             }
@@ -321,6 +323,30 @@ fn a_redirect_into_the_fallback_keeps_the_login() {
     assert_eq!(source.final_url(), target);
     assert!(!source.part_trusted());
     assert!(!answers.join().unwrap().contains("x-login"));
+}
+
+/// HTTP-D116: the rest is asked for at the first address, which wants its login again.
+#[test]
+fn a_cut_after_a_redirect_keeps_the_login() {
+    let s = server(true, 3000);
+    let target = format!("https://localhost:{}/cut", s.addr.port());
+    *s.log.parts.location.lock().unwrap() = target.clone();
+    let (mut source, _) = s.part("/away", 1 << 20);
+    assert_eq!(source.final_url(), target);
+    assert_eq!(s.log.classic.load(Relaxed), 0);
+    check_part(&mut source, 0, PROMISED, true);
+    assert!(!source.part_trusted());
+    assert_eq!(*s.log.parts.places.lock().unwrap(), [CUT]);
+}
+
+/// Everything that was promised is here, and only the end mark isn't.
+#[test]
+fn a_whole_answer_without_its_end_is_whole() {
+    let s = server(true, 3000);
+    let (mut source, stats) = s.part("/full", 1 << 20);
+    check_part(&mut source, 0, CUT, true);
+    assert_eq!(stats.stats().requests, 1);
+    assert_eq!(stats.last_error(), None);
 }
 
 /// HTTP-D108.

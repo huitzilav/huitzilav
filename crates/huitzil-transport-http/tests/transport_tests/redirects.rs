@@ -329,3 +329,67 @@ fn shared_part_follows_origin_policy() {
     assert_eq!(hops.len(), 2);
     assert!(hops.iter().all(|h| !h.config && h.agent && !h.cookie));
 }
+
+/// Every try starts at the first address, and that one gets the login each time.
+#[test]
+fn a_part_that_asks_again_shows_its_login_again() {
+    let cut = |b: &mut ServerBehavior| {
+        b.drop_after_bytes = Some(4096);
+        b.drop_times.store(1, Ordering::Release);
+    };
+    let busy = |b: &mut ServerBehavior| b.fail_503_times.store(1, Ordering::Release);
+    let blocks = |_: &mut ServerBehavior| {};
+    for (mode, trouble) in [
+        (Mode::Progressive, &cut as &dyn Fn(&mut ServerBehavior)),
+        (Mode::Progressive, &busy),
+        (Mode::Auto, &busy),
+        (Mode::Auto, &blocks),
+    ] {
+        let (mut b, foreign) = server();
+        trouble(&mut b);
+        let target = TestServer::start(b.clone());
+        let (a, original) = server();
+        original.route("/media", 302, &target.url());
+        let source = TestServer::start(a);
+        let mut cfg = config(&source);
+        cfg.block_size = 32 << 10;
+        cfg.headers.extend(Provider::default().headers());
+        let client = HttpClient::new(&Default::default()).unwrap();
+        let reader = huitzil_transport_http::SharedReader::new(&client, cfg);
+        let interrupter = huitzil_transport_http::Interrupter::new();
+        let mut part = reader.part(&source.url(), mode, true, interrupter).unwrap();
+        part.resume_after_cut();
+        let mut part = part.open().unwrap();
+        let mut got = vec![0; b.data.len()];
+        let mut at = 0;
+        while at < got.len() {
+            let n = part.read_at(at as u64, &mut got[at..]).unwrap();
+            assert_ne!(n, 0);
+            at += n;
+        }
+        assert!(got == *b.data);
+        assert!(!part.part_trusted());
+        let asked = original.hops.lock().unwrap().len();
+        assert!(asked > 1);
+        original.check(asked, true);
+        foreign.check(asked, false);
+    }
+}
+
+/// Only a part whose own address came from another host never shows it.
+#[test]
+fn a_restricted_part_never_shows_its_login() {
+    let (mut b, script) = server();
+    b.fail_503_times.store(1, Ordering::Release);
+    let source = TestServer::start(b);
+    let mut cfg = config(&source);
+    cfg.headers.extend(Provider::default().headers());
+    let client = HttpClient::new(&Default::default()).unwrap();
+    let reader = huitzil_transport_http::SharedReader::new(&client, cfg);
+    let interrupter = huitzil_transport_http::Interrupter::new();
+    let part = reader.part(&source.url(), Mode::Progressive, true, interrupter);
+    let part = part.unwrap();
+    part.restrict_origin();
+    assert!(!part.open().unwrap().part_trusted());
+    script.check(2, false);
+}

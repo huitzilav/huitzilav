@@ -309,9 +309,11 @@ impl MuxReader {
         Ok(())
     }
 
-    /// Waits for the next bytes. False at the end of a complete answer (HTTP-D111).
+    /// Waits for the next bytes. False at the end of a complete answer (HTTP-D111), and if only its
+    /// end mark got lost.
     fn receive(&mut self) -> Result<bool, IoError> {
         let until = Instant::now() + self.patience;
+        let whole = self.size == Some(self.pos);
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match self.stream.next(left) {
@@ -319,14 +321,16 @@ impl MuxReader {
                     self.current = chunk;
                     return Ok(true);
                 }
-                Some(Err(Ok(()))) if self.size.is_none_or(|n| n == self.pos) => return Ok(false),
+                Some(Err(end)) if whole || (end.is_ok() && self.size.is_none()) => {
+                    return Ok(false);
+                }
                 Some(Err(_)) => return Err(self.lost()),
                 None => {}
             }
             self.check()?;
             if Instant::now() >= until {
                 self.stream.session.retire();
-                return Err(self.lost());
+                return if whole { Ok(false) } else { Err(self.lost()) };
             }
         }
     }

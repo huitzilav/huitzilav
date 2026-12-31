@@ -9,7 +9,7 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use huitzil_core::IoError;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::{Acquire, Release};
+use std::sync::atomic::Ordering::Release;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 use ureq::http::Uri;
@@ -87,7 +87,7 @@ impl<'a> Opening<'a> {
         let shared = self.part.cancel.part.as_ref();
         let origin = shared.map_or_else(|| uri.clone(), |p| p.uri.clone());
         let mut trusted = redirect::allow_hop(&origin, &origin, &uri, true)
-            && shared.is_none_or(|p| p.trusted.load(Acquire));
+            && shared.is_none_or(|p| !p.restricted());
         for _ in 0..=MAX_REDIRECTS {
             self.check()?;
             let Some((stream, status, headers)) = self.ask(&uri, trusted)? else {

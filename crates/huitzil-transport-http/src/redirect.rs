@@ -3,7 +3,6 @@
 use ureq::http::{Response, Uri};
 
 use crate::HttpConfig;
-use std::sync::atomic::Ordering;
 
 pub(crate) const MAX_REDIRECTS: usize = 10;
 
@@ -115,16 +114,12 @@ pub(crate) fn get(
             cfg.auth.as_ref().map(|a| a.headers()).unwrap_or_default(),
         )
     };
-    // Once another origin has picked the target, headers stay off, even on the way back.
-    let origin = cancel.part.as_ref().map_or(&original, |part| &part.uri);
-    let mut allow = trusted(origin, &target);
+    // Once another origin has picked the target, headers stay off, even on the way back. The next
+    // request begins at the first address again, and so does this.
+    let part = cancel.part.as_ref();
+    let origin = part.map_or(&original, |part| &part.uri);
+    let mut allow = trusted(origin, &target) && part.is_none_or(|part| !part.restricted());
     for redirects in 0..=MAX_REDIRECTS {
-        if let Some(part) = &cancel.part {
-            if !allow {
-                part.trusted.store(false, Ordering::Release);
-            }
-            allow &= part.trusted.load(Ordering::Acquire);
-        }
         let mut req = agent.get(target.clone());
         for (name, value) in cfg.headers.iter().chain(&auth) {
             if allow || name.eq_ignore_ascii_case("user-agent") {

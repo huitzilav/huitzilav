@@ -22,6 +22,8 @@ pub(crate) struct Resume {
     window: RetryWindow,
     stats: Arc<StatsInner>,
     cancel: Arc<CancelInner>,
+    /// Where the range of the latest answer ends, if it had one. The file may go on there.
+    pub end: Option<u64>,
 }
 
 impl Resume {
@@ -51,6 +53,7 @@ impl Resume {
             window: RetryWindow::default(),
             stats: stats.clone(),
             cancel: cancel.clone(),
+            end: None,
         }))
     }
 
@@ -68,9 +71,12 @@ impl Resume {
         let range = format!("bytes={at}-");
         loop {
             let (retry, stats) = (&self.cfg.retry, &self.stats);
-            self.window
-                .wait(retry, stats, &self.cancel, Some(stop), None, None)?;
-            stats.reconnects.fetch_add(1, Ordering::Relaxed);
+            // A server may send less than it was asked for, and that is no failure.
+            if self.end != Some(at) {
+                self.window
+                    .wait(retry, stats, &self.cancel, Some(stop), None, None)?;
+                stats.reconnects.fetch_add(1, Ordering::Relaxed);
+            }
             let answer = match get_with_retry(
                 &self.agent,
                 &self.cfg,
@@ -95,7 +101,7 @@ impl Resume {
     }
 
     /// Where this answer begins. A server without ranges sends everything again.
-    fn start(&self, answer: &Response<ureq::Body>, at: u64) -> Result<u64, HttpFailure> {
+    fn start(&mut self, answer: &Response<ureq::Body>, at: u64) -> Result<u64, HttpFailure> {
         let headers = answer.headers();
         let whole = answer.status() != 206;
         let range = headers.get("content-range").and_then(|v| v.to_str().ok());
@@ -112,6 +118,7 @@ impl Resume {
         if !whole && start != at {
             return Err(HttpFailure::from_kind(HttpErrorKind::UnexpectedRange));
         }
+        self.end = range.map(|r| r.1.saturating_add(1));
         Ok(start)
     }
 

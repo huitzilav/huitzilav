@@ -917,6 +917,9 @@ pub(crate) fn get_with_retry(
             Ok((resp, trusted, generation)) => {
                 let status = resp.status().as_u16();
                 if (200..300).contains(&status) {
+                    if let Some(part) = &cancel.part {
+                        part.trusted.fetch_and(trusted, Ordering::AcqRel);
+                    }
                     return Ok(resp);
                 }
                 if status == 401 {

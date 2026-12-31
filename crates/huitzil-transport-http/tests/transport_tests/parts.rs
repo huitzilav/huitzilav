@@ -135,6 +135,31 @@ fn a_part_without_a_length_goes_on() {
     assert_eq!(s.requests(), 2);
 }
 
+/// Such an answer doesn't say that the file ends with it.
+#[test]
+fn a_rest_that_comes_in_pieces_is_not_the_end() {
+    let mut b = ServerBehavior::new(data(SIZE));
+    b.chunked_cut_after_bytes = Some(CUT);
+    b.chunked_cut_times.store(1, Ordering::Release);
+    b.unknown_total = true;
+    b.range_cap = Some(50_000);
+    let s = TestServer::start(b.clone());
+    let mut part = open(&s);
+    assert_eq!(part.rest(0), (b.data.to_vec(), None));
+    let from = |n: usize| Some(format!("bytes={n}-"));
+    let places = [
+        CUT,
+        CUT + 50_000,
+        CUT + 100_000,
+        CUT + 150_000,
+        CUT + 200_000,
+    ];
+    assert_eq!(ranges(&b)[1..6], places.map(from));
+    assert_eq!(ranges(&b)[6..], [from(SIZE)]);
+    // Only the cut was a failure.
+    assert_eq!(part.monitor.stats().reconnects, 1);
+}
+
 /// Bytes of two files must not become one segment.
 #[test]
 fn another_file_at_the_same_address_is_an_error() {
