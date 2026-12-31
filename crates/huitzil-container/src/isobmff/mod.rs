@@ -3,6 +3,7 @@
 
 pub mod boxes;
 mod first;
+mod first_fragments;
 mod fragment_seek;
 mod moov_walk;
 mod packed_runs;
@@ -735,6 +736,7 @@ fn parse_open_stream<S: ByteSource>(
     mut source: S,
     limits: &Limits,
     start_time: Option<i64>,
+    wait_for_fragments: bool,
 ) -> Result<OpenedStream<S>, Error> {
     let mut diagnostics = Vec::new();
     let seekable = source.seekable();
@@ -746,6 +748,8 @@ fn parse_open_stream<S: ByteSource>(
         None => OPEN_PROBE_SIZE,
     };
     let mut buf = read_chunk_once(&mut source, 0, probe_len)?;
+    // Up to where a source that can seek was asked for bytes. It may have handed over fewer.
+    let mut asked = probe_len as u64;
     let mut buf_offset = 0u64;
     let mut rel = 0usize;
     let mut pages = HashMap::new();
@@ -753,7 +757,7 @@ fn parse_open_stream<S: ByteSource>(
     let mut moov_after_mdat = false;
     let mut seen_sidx: Option<(u64, u64)> = None;
 
-    let (moov_payload, moov_end, leftover_buf, leftover_base, leftover_rel) = loop {
+    let (moov_payload, moov_end, mut leftover_buf, leftover_base, leftover_rel) = loop {
         if rel >= buf.len() {
             if !seekable {
                 // On a non-seekable source, read the next chunk sequentially.
@@ -809,6 +813,7 @@ fn parse_open_stream<S: ByteSource>(
                     None => OPEN_PROBE_SIZE,
                 };
                 buf = read_box_start(&mut source, box_offset, fetch_len)?;
+                asked = box_offset.saturating_add(fetch_len as u64);
                 if buf.is_empty() {
                     return Err(Error::MissingMoov);
                 }
@@ -994,6 +999,7 @@ fn parse_open_stream<S: ByteSource>(
             None => OPEN_PROBE_SIZE,
         };
         buf = read_box_start(&mut source, next_box_offset, fetch_len)?;
+        asked = next_box_offset.saturating_add(fetch_len as u64);
         if buf.is_empty() {
             return Err(Error::MissingMoov);
         }
@@ -1032,37 +1038,41 @@ fn parse_open_stream<S: ByteSource>(
     }
 
     let mut moov = boxes::parse_movie::<Compact>(&moov_payload, limits, &mut remaining)?;
-    // MP4-D30. Only use a fragment already buffered at open.
-    let fragment = if moov.tracks.iter().any(|pt| {
-        pt.track.codec.video.is_some() && pt.sample_table.stts.entries().all(|run| run.count == 0)
-    }) {
-        buffered_fragment(&leftover_buf, leftover_rel, limits)
-    } else {
-        None
+    // MP4-D30, MP4-D63. A source that can seek is asked for the first times later (MP4-D46).
+    let default = |id| {
+        let mut defaults = moov.trex_defaults.iter().filter(|t| t.track_id == id);
+        defaults.next().map(|t| t.default_sample_duration)
     };
+    let wanted = moov.tracks.iter().filter(|pt| {
+        let kind = pt.track.kind;
+        pt.sample_table.stts.entries().all(|run| run.count == 0)
+            && (kind == TrackKind::Video || kind == TrackKind::Audio && !seekable)
+    });
+    let wanted = wanted.map(|pt| (pt.track.id, default(pt.track.id).unwrap_or(0)));
+    let mut behind = first_fragments::Behind {
+        source: &mut source,
+        buf: &mut leftover_buf,
+        base: leftover_base,
+        until: match wait_for_fragments && !moov.trex_defaults.is_empty() {
+            true if seekable => asked,
+            true => u64::MAX,
+            false => 0,
+        },
+    };
+    let durations = behind.durations(leftover_rel, wanted.collect(), limits)?;
     for pt in &mut moov.tracks {
         if let Some(video) = &mut pt.track.codec.video {
-            let id = pt.track.id;
-            let default = fragment
-                .as_ref()
-                .and_then(|m| m.trafs.iter().find(|t| t.tfhd.track_id == id))
-                .and_then(|t| t.tfhd.default_sample_duration)
-                .or_else(|| {
-                    moov.trex_defaults
-                        .iter()
-                        .find(|t| t.track_id == id)
-                        .map(|t| t.default_sample_duration)
-                });
-            video.frame_rate = rate_from_entries(
-                pt.track.time_base.den,
-                pt.sample_table.stts.entries(),
-                default,
-            );
+            let (id, scale) = (pt.track.id, pt.track.time_base.den);
             crate::video_stream::fill_config(
                 video,
                 pt.track.codec.codec,
                 &pt.track.codec.extradata,
             );
+            let rate = match durations.iter().find(|(track, _)| *track == id) {
+                Some((_, durations)) => first_fragments::rate(scale, durations, video.frame_rate),
+                None => rate_from_entries(scale, pt.sample_table.stts.entries(), default(id)),
+            };
+            video.frame_rate = rate.or(video.frame_rate);
         }
     }
     diagnostics.extend(moov.diagnostics.iter().copied());
@@ -1159,7 +1169,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         options: &crate::any::OpenOptions,
     ) -> Result<Self, Error> {
         let start_time = options.start_time_us.filter(|_| source.seekable());
-        let mut opened = parse_open_stream(source, &limits, start_time)?;
+        let mut opened = parse_open_stream(source, &limits, start_time, !options.late_fragments)?;
         let has_mvex = !opened.moov.trex_defaults.is_empty();
 
         let mut tracks = Vec::with_capacity(opened.moov.tracks.len());
@@ -1282,7 +1292,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
     /// codec ids), returns an error (`Error::NotContinuation` on mismatch) and leaves the
     /// demuxer's state unchanged.
     pub fn resume(&mut self, source: S, timeline: Timeline) -> Result<(), Error> {
-        let mut opened = parse_open_stream(source, &self.limits, None)?;
+        let mut opened = parse_open_stream(source, &self.limits, None, false)?;
 
         // Continuation check: same track count, ids, kinds, and codec ids.
         if opened.moov.tracks.len() != self.tracks.len() {
@@ -1827,13 +1837,15 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
     }
 
     fn moof_primary_first_pts(moof: &MoofData, primary_id: u32, edit_offset: i64) -> Option<i64> {
-        let traf = moof.trafs.iter().find(|t| t.tfhd.track_id == primary_id)?;
+        let first = |t: &boxes::TrafData| {
+            let mut samples = t.truns.iter().flat_map(|run| &run.samples);
+            samples.next().map(|s| s.composition_time_offset)
+        };
+        let trafs = || moof.trafs.iter().filter(|t| t.tfhd.track_id == primary_id);
+        // There can be an empty one in front of that with the samples.
+        let traf = (trafs().find(|t| first(t).is_some())).or_else(|| trafs().next())?;
         let dts_raw = traf.base_media_decode_time.unwrap_or(0);
-        let cto = traf
-            .truns
-            .first()
-            .and_then(|tr| tr.samples.first())
-            .map_or(0, |s| s.composition_time_offset);
+        let cto = first(traf).unwrap_or(0);
         Some(
             (dts_raw as i64)
                 .saturating_add(edit_offset)
@@ -3123,24 +3135,6 @@ fn rate_from_entries(
     })
 }
 
-fn buffered_fragment(buf: &[u8], mut pos: usize, limits: &Limits) -> Option<MoofData> {
-    loop {
-        let h = parse_box_header_slice(buf, pos)?;
-        let size = h.total_size?;
-        if size < h.header_size {
-            return None;
-        }
-        let end = pos.checked_add(usize::try_from(size).ok()?)?;
-        if &h.box_type == b"moof" {
-            if size - h.header_size > limits.max_box_size {
-                return None;
-            }
-            return parse_moof(buf.get(pos + h.header_size as usize..end)?, limits).ok();
-        }
-        pos = end;
-    }
-}
-
 #[test]
 fn modal_video_rate() {
     use stbl::SttsEntry as Run;
@@ -3158,14 +3152,6 @@ fn modal_video_rate() {
         Some(huitzil_core::Rational::new(24000, 1001))
     );
     assert_eq!(sample_rate_from_runs(0, &[], Some(1)), None);
-    assert!(
-        buffered_fragment(
-            &[0, 0, 0, 32, b'm', b'o', b'o', b'f'],
-            0,
-            &Limits::default()
-        )
-        .is_none()
-    );
 }
 
 #[test]

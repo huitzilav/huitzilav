@@ -28,7 +28,13 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             r.seek_to(start);
             // Some files give each track a fragment of its own.
             let mut last = end;
+            if !r.seekable() {
+                // The open has read this far (MP4-D63). There can be more by chance.
+                last = last.min(start.saturating_add(first_fragments::NEAR as u64));
+            }
+            let mut fragments = 0;
             while r.pos < last
+                && fragments < first_fragments::MOST
                 && let Some((at, h)) = r.read_box_header()?
             {
                 let Some(size) = h.total_size else { break };
@@ -36,18 +42,21 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                     break;
                 }
                 if &h.box_type == b"moof" {
+                    fragments += 1;
                     if let Some(bytes) = r.read_payload((size - h.header_size) as usize)?
                         && let Ok(m) = parse_moof(&bytes, &self.limits)
                     {
                         for (t, v) in self.tracks.iter().zip(&mut starts) {
                             let edit = self.track_states[&t.id].edit_offset;
-                            *v = v.or_else(|| Self::moof_primary_first_pts(&m, t.id, edit));
+                            if v.is_none() && first_fragments::has_samples(&m, t.id) {
+                                *v = Self::moof_primary_first_pts(&m, t.id, edit);
+                            }
                         }
                     }
                     if !crate::first_times::incomplete(&self.tracks, &starts) {
                         break;
                     }
-                    last = last.min(at.saturating_add(1 << 20));
+                    last = last.min(at.saturating_add(first_fragments::NEAR as u64));
                 }
                 r.seek_to(at + size);
             }

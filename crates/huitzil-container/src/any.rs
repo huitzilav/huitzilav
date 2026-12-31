@@ -73,6 +73,9 @@ pub struct OpenOptions {
     /// `attachments()` stays empty then. Each large file takes a round trip, so an app that never
     /// asks for them starts sooner.
     pub skip_attachments: bool,
+    /// Don't wait for the first fragments of an MP4 that have yet to arrive (MP4-D63). The first
+    /// times and the frame rate may be missing then.
+    pub late_fragments: bool,
 }
 
 macro_rules! open_format {

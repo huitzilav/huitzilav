@@ -1843,7 +1843,10 @@ fn open_run<F: SegmentFetcher, A: Allocator>(
     match format {
         RunFormat::Empty => Ok(InnerDemuxer::Empty),
         RunFormat::Fmp4 => {
-            let d = Mp4Demuxer::open(source, allocator.clone(), limits)
+            // Segments are fetched when their packets are wanted, not to learn the frame rate.
+            let mut options = huitzil_container::any::OpenOptions::default();
+            options.late_fragments = true;
+            let d = Mp4Demuxer::open_with(source, allocator.clone(), limits, &options)
                 .map_err(|e| map_mp4_err(e, shared))?;
             Ok(InnerDemuxer::Mp4(Box::new(d)))
         }

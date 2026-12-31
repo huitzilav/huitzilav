@@ -13,6 +13,8 @@ const MKV: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/mkv/mk
 const MP4: &[u8] = include_bytes!("../../huitzil-container/tests/fixtures/tiny_h264_aac.mp4");
 const FRAGMENTS: &[u8] =
     include_bytes!("../../huitzil-container/tests/fixtures/separate_moofs.mp4");
+const REORDERED_FRAGMENTS: &[u8] =
+    include_bytes!("../../huitzil-container/tests/fixtures/fragments_23976.mp4");
 const MULTI: &[u8] =
     include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_hevc_ac3_flac_vorbis.mkv");
 const TABLE: &[u8] = include_bytes!("../../../test-media/open/avc.mp4");
@@ -36,6 +38,8 @@ struct Control {
     source: AtomicPtr<std::ffi::c_void>,
     /// The part of the film that hasn't arrived. Reading there fails.
     missing: Mutex<Range<usize>>,
+    /// One read ends here.
+    cut: AtomicUsize,
     /// Where the demuxer said that it will play.
     landings: Mutex<Vec<(u64, u64)>>,
 }
@@ -73,6 +77,12 @@ impl ByteSource for Input {
             missing.start
         } else {
             self.0.len()
+        };
+        let cut = c.cut.load(SeqCst);
+        let end = if (at as usize) < cut {
+            end.min(cut)
+        } else {
+            end
         };
         let bytes = self.0.get(at as usize..end).unwrap_or_default();
         let n = bytes.len().min(out.len()).min(2048);
@@ -873,4 +883,53 @@ fn a_new_clock_in_a_live_stream() {
     };
     assert!(highest_step(false) > 490 * 90_000);
     assert!(highest_step(true) < 90_000);
+}
+
+/// MP4-D63. The times of a film that can't be skipped in must not depend on how its bytes arrive.
+#[test]
+fn a_read_that_ends_at_a_fragment_changes_nothing() {
+    let open = |film: &[u8], forward: bool, cut: usize| {
+        let s = Session::input(film, 0, 0, 0, forward);
+        s.1.cut.store(cut, SeqCst);
+        let info = s.open().unwrap();
+        let tracks: Vec<_> = (0..info.track_count)
+            .map(|i| {
+                let mut t = Track::new();
+                // SAFETY: the session holds a reference and the output has its size.
+                assert_eq!(unsafe { ((*api()).track)(s.0, i, &mut t) }, OK);
+                (t.kind, t.start, t.fps_num, t.fps_den, t.valid)
+            })
+            .collect();
+        ((info.zero_us, info.landed_us), tracks)
+    };
+    // Neither its pictures nor its sound begin at 0.
+    let mut later = REORDERED_FRAGMENTS.to_vec();
+    for at in 0..later.len() - 16 {
+        if &later[at..at + 4] == b"tfdt" {
+            assert_eq!(later[at + 4], 1, "64 bits");
+            let ticks = u32::from_be_bytes(later[at + 12..at + 16].try_into().unwrap());
+            later[at + 12..at + 16].copy_from_slice(&(ticks + 8000).to_be_bytes());
+        }
+    }
+    let expected = open(&later, false, 0);
+    assert!(expected.0.0 > 100_000 && expected.0.0 == expected.0.1);
+    assert_eq!(expected.1[0].2, 24000);
+    for film in [&later, REORDERED_FRAGMENTS, FRAGMENTS] {
+        let expected = open(film, false, 0);
+        assert!(expected.1.iter().all(|t| t.1 != i64::MIN));
+        let moof = film.windows(4).position(|w| w == b"moof").unwrap() - 4;
+        let mdat = film.windows(4).position(|w| w == b"mdat").unwrap() - 4;
+        for cut in [
+            moof - 1,
+            moof,
+            moof + 7,
+            moof + 8,
+            moof + 60,
+            mdat,
+            mdat + 8,
+            mdat + 99,
+        ] {
+            assert_eq!(open(film, true, cut), expected, "{cut}");
+        }
+    }
 }
