@@ -475,6 +475,8 @@ dependencies = [
  "huitzil-capi",
  "huitzil-container",
  "huitzil-core",
+ "huitzil-transport-http",
+ "rustls",
 ]
 
 [[package]]

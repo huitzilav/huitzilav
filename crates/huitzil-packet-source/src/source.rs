@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PKS-D07. One lock orders network interrupts, cancellation and seek handoff.
-use crate::{net::Host, queue::Queue, tracks::Media, types::*, worker};
+use crate::{link::Network, queue::Queue, tracks::Media, types::*, worker};
 use std::{
-    ffi::CString,
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread,
 };
 
 use crate::api::{Backend, Source};
 pub struct Shared {
-    pub host: Host,
+    pub network: Network,
     pub config: Config,
     pub limit: u64,
     inner: Mutex<Inner>,
@@ -52,9 +51,12 @@ impl Inner {
     }
 }
 impl Source {
-    pub fn spawn(host: Host, config: Config, uri: CString) -> Result<Arc<Self>, i32> {
+    pub fn spawn(network: Network, config: Config) -> Result<Arc<Self>, i32> {
+        if config.start_us < 0 || config.flags & !(LIVE | SEPARATE_AUDIO) != 0 {
+            return Err(ARG);
+        }
         let shared = Arc::new(Shared {
-            host,
+            network,
             config,
             limit: if config.queue_bytes == 0 {
                 16 << 20
@@ -69,7 +71,7 @@ impl Source {
         });
         let worker = shared.clone();
         thread::Builder::new()
-            .spawn(move || worker.run(uri))
+            .spawn(move || worker.run())
             .map_err(|_| NOMEM)?;
         Ok(Arc::new(Self(shared)))
     }
@@ -81,10 +83,9 @@ impl Shared {
     pub fn wait<'a>(&self, g: MutexGuard<'a, Inner>) -> MutexGuard<'a, Inner> {
         self.changed.wait(g).unwrap_or_else(|p| p.into_inner())
     }
-    fn run(&self, uri: CString) {
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker::run(self, &uri)))
-                .unwrap_or(Err(INTERNAL));
+    fn run(&self) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker::run(self)))
+            .unwrap_or(Err(INTERNAL));
         let mut g = self.lock();
         g.stopped = true;
         if !g.cancelled {
@@ -95,7 +96,7 @@ impl Shared {
         }
         self.changed.notify_all();
         drop(g);
-        self.host.released()
+        self.network.released()
     }
 }
 impl Backend for Shared {
@@ -105,7 +106,7 @@ impl Backend for Shared {
             g.cancelled = true;
             g.finish(CANCELLED);
             if !g.stopped {
-                self.host.interrupt(true)
+                self.network.interrupt(true)
             }
             let old = std::mem::take(&mut g.queue);
             self.changed.notify_all();
@@ -179,12 +180,12 @@ impl Backend for Shared {
         g.seek = Some((target, tolerance));
         g.answer = None;
         g.side.clear();
-        self.host.interrupt(true);
+        self.network.interrupt(true);
         self.changed.notify_all();
         loop {
             g.active()?;
             if g.paused {
-                self.host.interrupt(false);
+                self.network.interrupt(false);
                 g.paused = false;
                 self.changed.notify_all();
             }

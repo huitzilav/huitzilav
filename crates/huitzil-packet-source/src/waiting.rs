@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PKS-D08. Only condition-variable sleep consumes the reload budget.
-use crate::{net::Bridge, source::Shared, types::*};
+use crate::{link::Link, source::Shared, types::*};
 use huitzil::ffi::HlsInfo;
 use std::time::{Duration, Instant};
 
@@ -24,13 +24,13 @@ pub struct Budget {
     pub interval: Duration,
 }
 impl Budget {
-    pub fn observe(&mut self, b: &Bridge, start: Instant, info: HlsInfo) -> Result<(), i32> {
-        if b.panic.get() {
+    pub fn observe(&mut self, b: &Link, start: Instant, info: HlsInfo) -> Result<(), i32> {
+        if b.panicked() {
             return Err(INTERNAL);
         }
         self.interval =
             Duration::from_micros(info.target_duration_us).clamp(TIMING.minimum, TIMING.maximum);
-        let slow = b.last_list.get() >= start && start.elapsed() > TIMING.slow;
+        let slow = b.last_list() >= start && start.elapsed() > TIMING.slow;
         if slow || info.segment_count > self.count {
             self.spent = Duration::ZERO
         }

@@ -19,6 +19,12 @@ FFmpeg's types. The header is the full reference. This is the part of the contra
 - **Accepted:** one H.264 or HEVC track with at most one AAC, AC-3 or E-AC-3 track. Subtitles and other kinds are left out. Everything else is refused
   while opening with `HUITZIL_PKS_E_UNSUPPORTED`, so that the host can play the stream another way.
 
+**Our own network.** In Rust `list_source(reader, config, allowed)` takes a `SharedReader` instead of the callbacks (feature `http`) and returns the
+reference for `api()` with a monitor for the counters. Everything else stays as described here. The reader lends its address, headers, login, retries,
+buffer, connections and outage switch, and isn't opened. `allowed` is asked for each address before a request, so that a list can't send the app elsewhere.
+A redirect isn't asked about, but the segments beside a list that was redirected are.
+A cut segment goes on where it ended, and `net_error` holds an HTTP status or one of `HUITZIL_HTTP_*` as a negative number.
+
 **Threads.** `read` and `seek` come from one thread at a time. All other calls may come from any thread. `interrupt_read(1)` makes `read`
 return `HUITZIL_PKS_E_INTERRUPTED` until `interrupt_read(0)`, without losing a packet.
 
@@ -106,6 +112,8 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D33 | A packet that was cut or rewritten lies in the host's memory like every other one. | repaired_packets_are_delivered |
 | PKS-D34 | Jump over the attachments of an MKV (MKV-D57). The interface has no call for them. | no_request_for_fonts |
 | PKS-D35 | Wake waiting threads for a packet only if the queue was empty: a read waits for nothing else, and each wake-up is a system call. The first tracks, the end, errors, seeks and cancellation always wake. | packets_and_resume, refresh_race_200, race_200 |
+| PKS-D36 | A list source has a network of one of two kinds, and the worker treats both alike: the host's calls, or a `SharedReader` (CAPI-D55). With the second one the film ends its own requests when it is cancelled, moved or released, and leaves the reader as it is. The engine prepares the sound by itself there, so SEPARATE_AUDIO changes nothing. | same_film_as_over_calls, growing_and_sliding_lists, waits_end_at_once, cancelled_and_moved_at_any_time |
+| PKS-D37 | Ask the app about every address of a list source before a request, the first one included, and refuse the film as unsupported if it says no. Report an HTTP status in `net_error` as it is and any other reason as a negative number, so that the two can't be mixed up. | refused_addresses, errors_and_what_comes_after |
 
 ## HLS queue details
 

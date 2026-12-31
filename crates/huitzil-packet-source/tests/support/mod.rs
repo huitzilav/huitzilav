@@ -240,12 +240,25 @@ extern "C" fn released(p: Ptr) {
     g.released += 1;
     c.1.notify_all()
 }
-pub struct Session {
+/// One reference to a source.
+pub struct Film {
     pub p: Ptr,
-    pub ctx: Box<Context>,
 }
 // SAFETY: scoped tests serialize read/seek, other calls are concurrent by contract.
-unsafe impl Sync for Session {}
+unsafe impl Sync for Film {}
+// SAFETY: as above.
+unsafe impl Send for Film {}
+/// A film over the calls of a test host.
+pub struct Session {
+    film: Film,
+    pub ctx: Box<Context>,
+}
+impl std::ops::Deref for Session {
+    type Target = Film;
+    fn deref(&self) -> &Film {
+        &self.film
+    }
+}
 impl Session {
     pub fn new(script: Script, config: Config) -> Self {
         let ctx = Box::new(Context(Mutex::new(script), Condvar::new()));
@@ -265,8 +278,11 @@ impl Session {
             unsafe { (api().create)(c"index.m3u8".as_ptr(), &net, &config, &mut p) },
             OK
         );
-        Self { p, ctx }
+        let film = Film { p };
+        Self { film, ctx }
     }
+}
+impl Film {
     pub fn info(&self) -> Result<Info, i32> {
         let mut i = Info::new();
         // SAFETY: session holds a reference, output has size.
@@ -325,10 +341,18 @@ impl Session {
         }
     }
 }
+impl Drop for Film {
+    fn drop(&mut self) {
+        // SAFETY: consumes the reference of create once.
+        unsafe { (api().release)(std::mem::replace(&mut self.p, ptr::null_mut())) }
+    }
+}
 impl Drop for Session {
     fn drop(&mut self) {
-        // SAFETY: consumes create reference once, waiting for callback before dropping context.
-        unsafe { (api().release)(self.p) }
+        // Wait for the callback before the context goes.
+        drop(Film {
+            p: std::mem::replace(&mut self.film.p, ptr::null_mut()),
+        });
         self.ctx.wait(|g| g.released > 0);
         let g = self.ctx.lock();
         assert_eq!(g.released, 1);

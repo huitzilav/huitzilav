@@ -61,23 +61,17 @@ unsafe extern "C" fn create(
             return Err(ARG);
         }
         // SAFETY: terminated input and initialized descriptors after prefix checks.
-        let (uri, host, config) = unsafe {
+        let (uri, net, config) = unsafe {
             check(n)?;
             check(c)?;
-            (
-                std::ffi::CStr::from_ptr(uri),
-                crate::net::Host::new(*n)?,
-                *c,
-            )
+            (std::ffi::CStr::from_ptr(uri), *n, *c)
         };
-        if uri.is_empty()
-            || uri.to_str().is_err()
-            || config.start_us < 0
-            || config.flags & !(LIVE | SEPARATE_AUDIO) != 0
-        {
+        if uri.is_empty() || uri.to_str().is_err() {
             return Err(ARG);
         }
-        let source = Source::spawn(host, config, uri.to_owned())?;
+        // SAFETY: the host fulfils the contract of its calls.
+        let host = unsafe { crate::net::Host::new(net, uri.to_owned())? };
+        let source = Source::spawn(crate::link::Network::Calls(host), config)?;
         // SAFETY: exclusive output receives one strong reference.
         unsafe { out.write(Arc::into_raw(source).cast_mut().cast()) }
         Ok(())

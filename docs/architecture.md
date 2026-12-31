@@ -40,7 +40,7 @@ behind the same interface.
 | `huitzil-hls` | Playlist parser and `HlsDemuxer`. The host fetches through `SegmentFetcher` | core, container |
 | `huitzil-transport-http` | `HttpSource` and `SharedReader` over HTTP/1.1, optionally HTTP/2 and HTTP/3 | core |
 | `huitzil-capi` | The C interface with its header `huitzil.h`. See [capi.md](capi.md) | core, audio, container, HLS, subtitles |
-| `huitzil-packet-source` | An HLS worker thread with a packet queue behind a small C table. See [its rules](rules/packet-source.md) | `huitzil-capi` |
+| `huitzil-packet-source` | An HLS worker thread with a packet queue behind a small C table. See [its rules](rules/packet-source.md) | `huitzil-capi`, optionally `huitzil-transport-http` |
 | `huitzil-audio` | `AudioDecoder`, the `Codec` and `Decoder` traits and the default features `pcm`, `flac`, `alac`, `mp3`, `vorbis` and `opus` | core |
 | `huitzil-audio-adapters` | `Ruaac` and `FdkAac` for AAC, `OpusPure` for Opus and `TrueHd` for Dolby TrueHD and MLP, each behind a feature that is off by default. See [its rules](rules/audio-adapters.md) | core, audio |
 | `huitzil-audio-convert` | `Converter`, which turns decoded sound into 32-bit floats for the speakers and the rate of the output. See [its rules](rules/audio-convert.md) | audio, only for the format |

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PKS-D05 and PKS-D13. The worker owns the handle exclusively, borrowing its callbacks.
 use crate::{
+    link::Link,
     memory::{self, Payload},
-    net::Bridge,
     types as p,
 };
 use huitzil::ffi::*;
-use std::{ffi::CStr, ptr, slice};
+use std::{ptr, slice};
 
 fn status(live: bool, code: i32) -> Result<(), i32> {
     Err(match code {
@@ -30,7 +30,7 @@ fn status(live: bool, code: i32) -> Result<(), i32> {
 pub struct Engine<'a> {
     handle: *mut Handle,
     live: bool,
-    _bridge: &'a Bridge<'a>,
+    _link: &'a Link<'a>,
 }
 impl Drop for Engine<'_> {
     fn drop(&mut self) {
@@ -61,7 +61,7 @@ unsafe fn side(data: *const Side, n: u32, kind: u32) -> Vec<u8> {
     vec![]
 }
 impl<'a> Engine<'a> {
-    pub fn open(b: &'a Bridge, uri: &CStr, c: p::Config) -> Result<Self, i32> {
+    pub fn open(link: &'a Link, c: p::Config) -> Result<Self, i32> {
         let live = c.flags & p::LIVE != 0;
         let config = Config {
             struct_size: size_of::<Config>() as _,
@@ -78,20 +78,15 @@ impl<'a> Engine<'a> {
             ..Default::default()
         };
         let mut handle = ptr::null_mut();
-        // SAFETY: descriptors copied synchronously, bridge borrowed until destroy.
+        let separate = c.flags & p::SEPARATE_AUDIO != 0;
+        // SAFETY: descriptors copied synchronously, link borrowed until destroy.
         status(live, unsafe {
-            huitzil_open_hls(
-                uri.as_ptr(),
-                &b.io(c.flags & p::SEPARATE_AUDIO != 0),
-                &memory::allocator(),
-                &config,
-                &mut handle,
-            )
+            link.open(separate, &memory::allocator(), &config, &mut handle)
         })?;
         let engine = Self {
             handle,
             live,
-            _bridge: b,
+            _link: link,
         };
         if !live && c.start_us == 0 && engine.window()?.dropped != 0 {
             return Err(p::UNSUPPORTED);

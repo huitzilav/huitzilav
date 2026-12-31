@@ -12,6 +12,7 @@ use std::{
 
 pub struct Host {
     net: Net,
+    uri: CString,
     pub abort: AtomicBool,
 }
 // SAFETY: create requires transferable callbacks and context through released.
@@ -19,7 +20,7 @@ unsafe impl Send for Host {}
 // SAFETY: only the host's thread-safe interrupt races worker callbacks.
 unsafe impl Sync for Host {}
 impl Host {
-    pub unsafe fn new(net: Net) -> Result<Self, i32> {
+    pub unsafe fn new(net: Net, uri: CString) -> Result<Self, i32> {
         if net.open.is_none()
             || net.close.is_none()
             || net.final_uri.is_none()
@@ -31,6 +32,7 @@ impl Host {
         }
         Ok(Self {
             net,
+            uri,
             abort: false.into(),
         })
     }
@@ -78,6 +80,9 @@ impl<'a> Bridge<'a> {
             error: Cell::default(),
             panic: Cell::default(),
         }
+    }
+    pub fn uri(&self) -> &CStr {
+        &self.host.uri
     }
     pub fn io(&self, separate: bool) -> HlsIo {
         HlsIo {

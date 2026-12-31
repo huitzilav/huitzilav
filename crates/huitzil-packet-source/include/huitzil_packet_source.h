@@ -213,6 +213,8 @@ typedef struct huitzil_pks_packet {
  * open and read on the network return -1 on interruption or a lower value
  * on failure. A request that returns -1 without an interrupt also fails.
  * Outside idle refreshes, network failure stops loading until a seek. net_error holds the host code.
+ * With Rust list_source there are no callbacks. net_error is then an HTTP status, or a reason HUITZIL_HTTP_*
+ * of huitzil.h as a negative number.
  *
  * state.status is zero while loading. It shows the final status immediately.
  * read delivers queued packets before returning that status. HUITZIL_PKS_E_DATA may

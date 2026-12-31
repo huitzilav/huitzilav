@@ -2,14 +2,14 @@
 //! PKS-D09 to D12. Only this thread enters the engine.
 use crate::{
     engine::Engine,
-    net::Bridge,
+    link::Link,
     source::{Inner, Shared},
     tracks,
     types::*,
     waiting::{Budget, TIMING},
 };
 use huitzil::ffi::{HUITZIL_HLS_ENDED, HlsInfo};
-use std::{ffi::CStr, time::Instant};
+use std::time::Instant;
 
 fn snapshot(s: &Shared, engine: &Engine) -> Result<HlsInfo, i32> {
     let mut i = engine.info()?;
@@ -34,11 +34,11 @@ fn snapshot(s: &Shared, engine: &Engine) -> Result<HlsInfo, i32> {
 fn ended(i: HlsInfo) -> bool {
     i.flags & HUITZIL_HLS_ENDED != 0
 }
-fn open<'a>(s: &Shared, b: &'a Bridge, uri: &CStr, budget: &mut Budget) -> Result<Engine<'a>, i32> {
+fn open<'a>(s: &Shared, b: &'a Link, budget: &mut Budget) -> Result<Engine<'a>, i32> {
     loop {
         let start = Instant::now();
         b.positioning();
-        let result = Engine::open(b, uri, s.config);
+        let result = Engine::open(b, s.config);
         b.discard();
         let info = match &result {
             Ok(e) => snapshot(s, e)?,
@@ -53,7 +53,7 @@ fn open<'a>(s: &Shared, b: &'a Bridge, uri: &CStr, budget: &mut Budget) -> Resul
 }
 struct Playback<'a> {
     s: &'a Shared,
-    b: &'a Bridge<'a>,
+    b: &'a Link<'a>,
     engine: Engine<'a>,
     budget: Budget,
     landing: Option<i64>,
@@ -104,7 +104,7 @@ impl Playback<'_> {
         }
     }
     fn command(&mut self, target: i64, tol: u64) {
-        self.b.error.set(0);
+        self.b.clear_error();
         let result = self.position(target, tol, false);
         let mut g = self.s.lock();
         if g.cancelled {
@@ -123,11 +123,7 @@ impl Playback<'_> {
                 }
                 Err(code) => {
                     g.finish(code);
-                    g.error = if code == NETWORK {
-                        self.b.error.get()
-                    } else {
-                        0
-                    }
+                    g.error = if code == NETWORK { self.b.error() } else { 0 }
                 }
             }
         }
@@ -224,11 +220,7 @@ impl Playback<'_> {
             Err(NOT_LISTED) => g.finish(STALLED),
             Err(code) => {
                 g.finish(code);
-                g.error = if code == NETWORK {
-                    self.b.error.get()
-                } else {
-                    0
-                }
+                g.error = if code == NETWORK { self.b.error() } else { 0 }
             }
         }
         self.publish(&mut g, i);
@@ -243,9 +235,9 @@ impl Playback<'_> {
     fn refresh(&mut self) -> Result<(), i32> {
         let start = Instant::now();
         // The next one is due an interval later, even if this one sends no request.
-        self.b.last_list.set(start);
+        self.b.refreshing(start);
         let result = self.engine.refresh();
-        self.b.error.set(0);
+        self.b.clear_error();
         let i = snapshot(self.s, &self.engine)?;
         self.budget.observe(self.b, start, i)?;
         if result == Err(NOT_CONTINUATION) {
@@ -299,7 +291,7 @@ impl Playback<'_> {
                 let delay = self
                     .budget
                     .interval
-                    .saturating_sub(self.b.last_list.get().elapsed());
+                    .saturating_sub(self.b.last_list().elapsed());
                 if delay.is_zero() {
                     drop(g);
                     self.refresh()?;
@@ -315,11 +307,11 @@ impl Playback<'_> {
         }
     }
 }
-pub fn run(s: &Shared, uri: &CStr) -> Result<(), i32> {
-    let b = Bridge::new(&s.host);
+pub fn run(s: &Shared) -> Result<(), i32> {
+    let b = s.network.link();
     let result = (|| {
         let mut budget = Budget::default();
-        let mut engine = open(s, &b, uri, &mut budget)?;
+        let mut engine = open(s, &b, &mut budget)?;
         let tracks = match tracks::discover(&engine) {
             // A table-only TS can describe a track without any decoder setup.
             Err(UNSUPPORTED) if ended(engine.info()?) => {
@@ -348,7 +340,7 @@ pub fn run(s: &Shared, uri: &CStr) -> Result<(), i32> {
         p.play()
     })();
     if result == Err(NETWORK) {
-        s.lock().error = b.error.get()
+        s.lock().error = b.error()
     }
     result
 }

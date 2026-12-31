@@ -12,8 +12,14 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["hls"]
 hls = ["dep:huitzil-capi"]
+# `list_source`: lists over our own network instead of the host's calls.
+http = ["hls", "huitzil-capi/http", "dep:huitzil-transport-http"]
 
 [dependencies]
 huitzil-core = { path = "../huitzil-core" }
 huitzil-container = { path = "../huitzil-container", default-features = false, features = ["matroska", "isobmff", "mpegts", "avi"] }
 huitzil-capi = { optional = true, path = "../huitzil-capi", default-features = false, features = ["hls"] }
+huitzil-transport-http = { optional = true, path = "../huitzil-transport-http", default-features = false }
+
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

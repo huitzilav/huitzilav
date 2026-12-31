@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
-fn sound(rolling: bool) -> Script {
+pub fn sound(rolling: bool) -> Script {
     let mut s = Script {
         short: 317,
         ..Default::default()

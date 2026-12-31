@@ -314,6 +314,8 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
   A rolling list uses a nonnegative hint, then EXT-X-START, then a delay of three target durations.
   See [Live lists](capi-hls.md#live-lists) for C. For the packet source set `HUITZIL_PKS_LIVE` and call `window` for the latest interval.
   Set `HUITZIL_PKS_SEPARATE_AUDIO` for sound in its own playlist. Allow simultaneous requests for both lists.
+  A Rust app can leave the network of the packet source to `list_source` (PKS-D36): prepare a `SharedReader` with headers,
+  `on_login` and retries as for a file, but don't open it.
 - For growing lists, retry an empty open or a stalled read after `Error::NotReady`. A seek near the listed
   end can land on a keyframe already found. At or beyond the estimated end, seek reloads once before
   choosing a segment. A failed reload or still-unlisted target leaves playback in place (HLS-D21–D23).
