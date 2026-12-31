@@ -257,13 +257,14 @@ impl<S: ByteSource, A: Allocator> AnyDemuxer<S, A> {
             _ => Err(Error::Unsupported("bounded reads".into())),
         }
     }
-    /// Allow MKV and seekable MP4 to skip payloads of these track IDs.
-    /// The caller still filters packets already buffered before this hint.
+    /// Allow MKV and seekable MP4 to skip payloads of these track IDs. The caller still filters
+    /// the packets that come anyway: those buffered before, and those of the track whose keyframes
+    /// decide where a seek lands (MKV-D58).
     pub fn ignore_payloads(&mut self, _ids: Vec<u32>) {
         #[allow(unreachable_patterns)]
         match self {
             #[cfg(feature = "matroska")]
-            Self::Mkv(d) => d.ignored = _ids,
+            Self::Mkv(d) => d.ignore(_ids),
             #[cfg(feature = "isobmff")]
             Self::Mp4(d) => d.ignored = _ids,
             _ => {}

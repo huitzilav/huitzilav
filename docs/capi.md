@@ -39,7 +39,7 @@ Most calls return an `int32_t` status code, where 0 and above mean success.
 | `huitzil_open(io, alloc, config, out_handle)` | Opens with an automatic format or a forced one (`config.format`). Reads text sidecars in full and headers for other formats. Releases allocations on failure |
 | `huitzil_format_info(h, out)` | Format id, duration in µs, track/chapter/attachment counts, seekable |
 | `huitzil_track_info(h, index, out)` | One track (see "Track description") |
-| `huitzil_set_track_enabled(h, index, on)` | Packets of a disabled track are read, dropped and counted. The parsers have no per-track filter |
+| `huitzil_set_track_enabled(h, index, on)` | Whether packets of this track are delivered, from the current place on. MKV and seekable MP4 files jump over those of a disabled track. In other formats, and for the video of an MKV, they are read, dropped and counted |
 | `huitzil_read_packet(h, out)` | Next packet, or `HUITZIL_END` |
 | `huitzil_packet_free(h, packet)` | Frees a packet or attachment from the engine's own heap |
 | `huitzil_deliver_earlier_subtitles(h, tracks, count)` | Before a Matroska seek, select track indices to get subtitles that began before the landing. They follow the first video packet with their original times. Pass NULL and zero to switch it off. An invalid index leaves the selection unchanged. Other formats and HLS ignore a valid selection. Capability `earlier_subtitles` is always present since ABI 1.14 (65550) |
@@ -49,7 +49,7 @@ Most calls return an `int32_t` status code, where 0 and above mean success.
 | `huitzil_clear_interrupt(h)` | Re-arms the handle after an interrupt |
 | `huitzil_chapter_info`, `huitzil_attachment_info`, `huitzil_read_attachment` | Chapters (Matroska), and attachments (Matroska, fonts in ASS files) read on demand into allocator memory |
 | `huitzil_take_diagnostics(h, buf, cap, out_count)` | Rule IDs (static strings, for example `MKV-D36`), byte offset and track, oldest first. Up to 1024 wait to be taken |
-| `huitzil_counters(h, out)` | Fixed counters: reads, bytes read, direct and copied packet bytes at delivery, resyncs, dropped packets |
+| `huitzil_counters(h, out)` | Fixed counters: reads, bytes read, direct and copied packet bytes at delivery, resyncs, packets of disabled tracks that were read anyway |
 | `huitzil_state(h)` | `HUITZIL_OK`, or `HUITZIL_E_INTERNAL` on a poisoned handle, so a caller can tell a panic from bad data |
 | `huitzil_destroy(h)` | Accepts NULL and poisoned handles. Releases every allocator buffer still held |
 

@@ -156,6 +156,15 @@ impl State {
         }
         Ok(())
     }
+    /// CAPI-D53. Tell the reader of a file which tracks nobody wants. Some of their packets still
+    /// come, and huitzil_read_packet drops those.
+    fn skip_disabled(&mut self) {
+        #[cfg_attr(not(feature = "hls"), allow(irrefutable_let_patterns))]
+        if let Engine::File(d, _) = &mut self.demux {
+            let disabled = self.tracks.iter().filter(|t| !t.enabled);
+            d.ignore_payloads(disabled.map(|t| t.id).collect());
+        }
+    }
 }
 
 struct OpenContext {
@@ -561,6 +570,7 @@ extern "C" fn huitzil_track_info(h: *mut Handle, index: u32, out: *mut Track) ->
 extern "C" fn huitzil_set_track_enabled(h: *mut Handle, index: u32, on: i32) -> i32 {
     call(h, |h| {
         h.tracks.get_mut(index as usize).ok_or(Status::Arg)?.enabled = on != 0;
+        h.skip_disabled();
         Ok(Status::Ok)
     })
 }
@@ -814,6 +824,7 @@ extern "C" fn huitzil_resume(h: *mut Handle, io: *const Io, timeline: u32, start
         h.strings.clear();
         *previous = Input::Host(io);
         h.format.seekable = seekable(h.format.format, previous);
+        h.skip_disabled();
         Ok(Status::Ok)
     })
 }

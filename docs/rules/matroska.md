@@ -1,4 +1,4 @@
-# Matroska / WebM Demuxer Rules (`MKV-D01` … `MKV-D57`)
+# Matroska / WebM Demuxer Rules (`MKV-D01` … `MKV-D58`)
 
 Every rule below documents the implemented behaviour of `MkvDemuxer` in `crates/huitzil-container/src/matroska/`, mapping to the behaviour specification (`docs/behaviour/matroska.md`, `MKV-B01` … `MKV-B38`) or to a choice of our own.
 
@@ -81,6 +81,7 @@ Every rule below documents the implemented behaviour of `MkvDemuxer` in `crates/
 | **MKV-D55** | MKV-B25, black box (`ffprobe` on VC-1 and MPEG-4 with B pictures, muxed by mkvmerge and FFmpeg) | The blocks of a `V_MS/VFW/FOURCC` video track say when a picture is decoded. Hand that over as `dts`. Only a picture that is shown at once gets the same `pts`: B pictures of MPEG-4 and VC-1, and every picture of MS MPEG-4 v3, which has none. The others have no `pts`. Seeks go by the block's time as before. | SMPTE ST 421 tables 35 and 105 | `b_pictures_are_shown_when_decoded`, `picture_kinds` |
 | **MKV-D56** | Own choice (cut clips) | Some muxers write the end time of a cut clip into `Duration` instead of its length. Subtract the start if the first Cluster begins after 30 s, `Duration` is above that time, and the last Cluster begins at most 10 s before `Duration` and not behind it. Find that Cluster from the last one in the Cues on, over at most 16 elements, else in the last MiB of the file. If it isn't found, `Duration` stays. An abort or interrupt ends the open. With `late_index` (MKV-D52) nothing is read for this and `Duration` stays. | Own fixtures | `cut_duration_tests` |
 | **MKV-D57** | Own choice (fonts nobody asks for) | With `skip_attachments` an open jumps over the `Attachments` element, neither announces nor reads a listed one, and `attachments()` stays empty. Only for a host that never shows them: each large file takes a round trip. Off by default. | MKV-D05, MKV-D08, MKV-D50 | `skipped_fonts` |
+| **MKV-D58** | MKV-D33 | Jump over the blocks of the tracks that the host names with `ignore_payloads`, but always read the first video track (or the first track of a file without video), also when it is named: only its keyframes end a seek. Without them a seek read on through many clusters and landed at the wrong place. | Own choice | `skips_land_at_the_same_place`, `the_others_stay_the_same` (huitzil-capi, tests/disabled_tracks.rs) |
 
 ## 6. Open-Choice Parameters
 

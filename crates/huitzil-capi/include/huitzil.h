@@ -611,6 +611,8 @@ int32_t huitzil_format_info(huitzil_handle *, huitzil_format *);
  * Unknown times are INT64_MIN. Track and packet times are track ticks
  * except explicit _ns fields. */
 int32_t huitzil_track_info(huitzil_handle *, uint32_t index, huitzil_track *);
+/* From the current place on. MKV and seekable MP4 files jump over the packets of a disabled track,
+ * except those of the first video track of an MKV. dropped_packets counts what was read anyway. */
 int32_t huitzil_set_track_enabled(huitzil_handle *, uint32_t index, int32_t on);
 /* On OK the host owns its token. For engine heap packets instead call
  * huitzil_packet_free once with the original handle before destroying it. */

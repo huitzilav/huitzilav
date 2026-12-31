@@ -182,7 +182,7 @@ pub struct MkvDemuxer<S, A> {
     segment_end: Option<u64>,
     first_cluster_offset: u64,
     first_times: Option<crate::FirstTimes>,
-    pub(crate) ignored: Vec<u32>,
+    ignored: Vec<u32>,
     tracks: Vec<Track>,
     pub(crate) pending_keyframes: crate::video_stream::PendingKeyframes,
     track_states: HashMap<u32, TrackState>,
@@ -372,6 +372,13 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
     /// The first returned AVC or HEVC keyframe can fill missing colour and HDR fields.
     pub fn tracks(&self) -> &[Track] {
         &self.tracks
+    }
+
+    /// MKV-D58. A seek needs the keyframes of the primary track, so that one is always read.
+    pub(crate) fn ignore(&mut self, mut ids: Vec<u32>) {
+        let primary = primary_track(self.tracks.iter());
+        ids.retain(|&id| Some(id) != primary);
+        self.ignored = ids;
     }
 
     pub fn chapters(&self) -> &[Chapter] {
