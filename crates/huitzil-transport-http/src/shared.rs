@@ -78,6 +78,11 @@ impl SharedReader {
         }
     }
 
+    /// The address it was made for. It may contain secrets, so keep it out of logs.
+    pub fn url(&self) -> &str {
+        &self.cfg.url
+    }
+
     /// Call once. Returns the file length.
     pub fn open(&self) -> Result<u64, HttpErrorKind> {
         {

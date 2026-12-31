@@ -28,6 +28,8 @@ pub mod ffi;
 mod hls;
 #[cfg_attr(not(feature = "http"), path = "http/disabled.rs")]
 mod http;
+#[cfg(all(feature = "http", feature = "hls"))]
+pub use http::lists::ListDownload;
 mod metadata;
 mod source;
 mod storage;

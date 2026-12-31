@@ -6,9 +6,11 @@ use huitzil_core::{HintPriority, TransportHint};
 use huitzil_transport_http::{HttpClient, HttpErrorKind, Interrupter, SharedReader};
 use std::{
     sync::{Condvar, Mutex, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 mod config;
+#[cfg(feature = "hls")]
+pub(crate) mod lists;
 #[cfg(feature = "hls")]
 pub(crate) mod playlist;
 pub(super) mod saved;
@@ -82,7 +84,8 @@ impl Opening {
         let result = catch_unwind(AssertUnwindSafe(|| {
             #[cfg(feature = "hls")]
             {
-                self.playlist.load(reader, &address.0, address.1)
+                let stop = playlist::Stop::default();
+                self.playlist.load(reader, &address.0, address.1, stop)
             }
             #[cfg(not(feature = "hls"))]
             {
@@ -263,7 +266,7 @@ pub(super) extern "C" fn huitzil_open_http(
             return file
                 .opening
                 .playlist
-                .open(file.reader.clone(), context, out);
+                .open(file.reader.clone(), context, Instant::now(), out);
         }
         let interrupt = Interrupter::new();
         let view = file.reader.view(0).with_interrupter(interrupt.clone());
@@ -303,15 +306,24 @@ pub(super) extern "C" fn huitzil_http_get_info(h: *mut Http, out: *mut HttpInfo)
         descriptor(out)?;
         let file = live(h)?;
         let state = *file.opening.state.lock().unwrap();
-        let s = file.reader.stats();
-        let (error, http_status) = reason(file.reader.last_error());
         #[allow(unused_mut)]
-        let mut info = HttpInfo {
+        let (mut s, mut error) = (file.reader.stats(), file.reader.last_error());
+        #[allow(unused_mut)]
+        let mut size = file.reader.view(0).size();
+        #[cfg(feature = "hls")]
+        if file.opening.playlist.active() {
+            size = None;
+            s.buffered_bytes = 0;
+            s += file.opening.playlist.stats();
+            error = file.opening.playlist.last_error();
+        }
+        let (error, http_status) = reason(error);
+        let info = HttpInfo {
             struct_size: size_of::<HttpInfo>() as _,
             state,
             error,
             http_status,
-            size: file.reader.view(0).size().unwrap_or(u64::MAX),
+            size: size.unwrap_or(u64::MAX),
             bytes_received: s.bytes_received,
             buffered_bytes: s.buffered_bytes,
             requests: s.requests,
@@ -323,8 +335,6 @@ pub(super) extern "C" fn huitzil_http_get_info(h: *mut Http, out: *mut HttpInfo)
             download_us: s.download_time.as_micros() as _,
             ..Default::default()
         };
-        #[cfg(feature = "hls")]
-        file.opening.playlist.info(&mut info, s);
         write(out, info);
         Ok(Status::Ok)
     })

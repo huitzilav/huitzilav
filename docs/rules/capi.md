@@ -116,3 +116,10 @@ See disabled_tracks.rs (the_others_stay_the_same, skips_land_at_the_same_place, 
 ABI 1.21 takes the first reserved number of `huitzil_http_request` for `history_bytes` (HTTP-D115). Zero, which older hosts pass, means 16 MiB as
 before, and more than that counts as 16 MiB. The size of the struct stays the same.
 See http.rs (what_was_read_stays_as_long_as_the_host_wants).
+
+## CAPI-D55 — A list film for Rust
+
+`ListDownload` gives a Rust host, in practice the packet source, what `huitzil_open_http` does with a list (CAPI-D42), over a `SharedReader` of its own and
+without the C descriptors around it. It differs in three points. The host can interrupt while the lists still load, because the interrupt belongs to the download and not
+to the handle. Every address needs the host's consent before a request. The counters are those of the transport and count the lists and segments only.
+It is not part of the C interface. See network.rs of the packet source.

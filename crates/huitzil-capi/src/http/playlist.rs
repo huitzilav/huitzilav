@@ -5,7 +5,7 @@ use huitzil_hls::{
     FetchedPlaylist, LoadedPlaylist, MediaPlaylist, Playlist, Reloaded, SegmentFetcher,
     SegmentRequest,
 };
-use huitzil_transport_http::HttpSource;
+use huitzil_transport_http::{HttpSource, TransportStats};
 use std::{sync::OnceLock, time::Instant};
 mod parts;
 mod reload;
@@ -17,6 +17,13 @@ pub(crate) use segments::{Fetcher, Stream};
 const MAGIC: &[u8; 7] = b"#EXTM3U";
 /// How often a list is asked for if its answers are cut (HTTP-D116).
 const LIST_TRIES: usize = 3;
+
+/// What ends the waits of a film.
+#[derive(Clone, Default)]
+pub(super) struct Stop {
+    pub flag: Arc<AtomicBool>,
+    pub interrupt: Interrupter,
+}
 
 #[derive(Default)]
 pub(super) struct Download {
@@ -81,6 +88,12 @@ impl Snapshot {
 }
 
 impl Download {
+    pub fn restricted(allowed: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            parts: Arc::new(Parts::restricted(Box::new(allowed))),
+            loaded: OnceLock::new(),
+        }
+    }
     pub fn close(&self) {
         self.parts.close();
     }
@@ -90,10 +103,17 @@ impl Download {
     pub fn active(&self) -> bool {
         self.parts.playlist.load(Ordering::Acquire)
     }
-    pub fn info(&self, info: &mut HttpInfo, s: huitzil_transport_http::TransportStats) {
-        if self.active() {
-            self.parts.info(info, s);
-        }
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.get().is_some()
+    }
+    pub fn stats(&self) -> TransportStats {
+        self.parts.stats()
+    }
+    pub fn last_error(&self) -> Option<HttpErrorKind> {
+        self.parts.last_error()
+    }
+    pub fn last_list(&self) -> Option<Instant> {
+        self.parts.last_list()
     }
 
     fn identify(
@@ -129,7 +149,13 @@ impl Download {
         }
     }
 
-    pub fn load(&self, reader: Arc<SharedReader>, url: &str, format: u32) -> Result<(), Status> {
+    pub fn load(
+        &self,
+        reader: Arc<SharedReader>,
+        url: &str,
+        format: u32,
+        stop: Stop,
+    ) -> Result<(), Status> {
         let limits = Limits::default();
         let Some(probe) = Self::identify(&reader, url, format, limits.max_hls_playlist_bytes)?
         else {
@@ -139,8 +165,8 @@ impl Download {
         let session = Session {
             reader,
             parts: self.parts.clone(),
-            interrupt: Interrupter::new(),
-            flag: Default::default(),
+            interrupt: stop.interrupt,
+            flag: stop.flag,
             stats: Default::default(),
             failure: Default::default(),
             request_error: Default::default(),
@@ -177,12 +203,12 @@ impl Download {
         &self,
         reader: Arc<SharedReader>,
         mut context: OpenContext,
+        asked: Instant,
         out: *mut *mut Handle,
     ) -> Result<Status, Status> {
         if !matches!(context.config.format, 0 | HLS) {
             return Err(Status::Arg);
         }
-        let asked = Instant::now();
         let lists = self.loaded.get().ok_or(Status::Internal)?;
         let cache = &lists.main;
         let mut snapshot = cache.lock().unwrap();
@@ -190,8 +216,7 @@ impl Download {
             struct_size: size_of::<Counters>() as _,
             ..snapshot.stats
         });
-        let interrupt = Interrupter::new();
-        context.network = Some(interrupt.clone());
+        let interrupt = context.network.get_or_insert_default().clone();
         let session = Rc::new(Session {
             reader,
             parts: self.parts.clone(),

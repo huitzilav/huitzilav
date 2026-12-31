@@ -6,8 +6,12 @@ use huitzil_transport_http::{
 };
 use std::sync::mpsc::{self, RecvTimeoutError};
 
+pub(super) type Allowed = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 #[derive(Default)]
 pub(super) struct Parts {
+    /// Which addresses may be asked for. Without it, all of them.
+    allowed: Option<Allowed>,
     pub closed: AtomicBool,
     pub playlist: AtomicBool,
     /// The sound has a playlist of its own.
@@ -18,21 +22,9 @@ pub(super) struct Parts {
 #[derive(Default)]
 struct State {
     active: Vec<(CancelHandle, TransportMonitor)>,
-    done: HttpInfo,
+    done: TransportStats,
     error: Option<HttpErrorKind>,
-}
-
-fn add(info: &mut HttpInfo, s: TransportStats) {
-    info.bytes_received += s.bytes_received;
-    info.requests += s.requests;
-    info.reconnects += s.reconnects;
-    info.retries += s.retries;
-    info.waits += s.waited_reads;
-    info.wait_us += s.read_wait_time.as_micros() as u64;
-    info.longest_wait_us = info
-        .longest_wait_us
-        .max(s.longest_read_wait.as_micros() as u64);
-    info.download_us += s.download_time.as_micros() as u64;
+    last_list: Option<Instant>,
 }
 
 impl State {
@@ -41,13 +33,23 @@ impl State {
             if !cancel.is_idle() {
                 return true;
             }
-            add(&mut self.done, monitor.stats());
+            self.done += TransportStats {
+                buffered_bytes: 0,
+                cached_bytes: 0,
+                ..monitor.stats()
+            };
             false
         });
     }
 }
 
 impl Parts {
+    pub fn restricted(allowed: Allowed) -> Self {
+        Self {
+            allowed: Some(allowed),
+            ..Self::default()
+        }
+    }
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
         for (cancel, _) in &self.state.lock().unwrap().active {
@@ -59,30 +61,29 @@ impl Parts {
             cancel.set_stream_buffer(bytes);
         }
     }
-    pub fn info(&self, info: &mut HttpInfo, file: TransportStats) {
+    /// Everything so far, and what is in memory now.
+    pub fn stats(&self) -> TransportStats {
         let mut state = self.state.lock().unwrap();
         state.collect();
         let mut total = state.done;
-        add(&mut total, file);
         for (cancel, monitor) in &state.active {
-            let s = monitor.stats();
-            if !cancel.is_cancelled() {
-                total.buffered_bytes += s.buffered_bytes;
+            let mut s = monitor.stats();
+            if cancel.is_cancelled() {
+                (s.buffered_bytes, s.cached_bytes) = (0, 0);
             }
-            add(&mut total, s);
+            total += s;
         }
-        let (error, http_status) = reason(state.error);
-        *info = HttpInfo {
-            struct_size: info.struct_size,
-            state: info.state,
-            size: u64::MAX,
-            error,
-            http_status,
-            ..total
-        };
+        total
     }
     pub fn error(&self, error: Option<HttpErrorKind>) {
         self.state.lock().unwrap().error = error;
+    }
+    pub fn last_error(&self) -> Option<HttpErrorKind> {
+        self.state.lock().unwrap().error
+    }
+    /// When a list was last asked for.
+    pub fn last_list(&self) -> Option<Instant> {
+        self.state.lock().unwrap().last_list
     }
 }
 
@@ -122,8 +123,14 @@ impl Session {
             Wanted::List => (false, false, None),
         };
         let mode = if range { Mode::Auto } else { Mode::Progressive };
+        if self.parts.allowed.as_ref().is_some_and(|ok| !ok(uri)) {
+            return Err(self.fail(Status::Unsupported));
+        }
         let mut state = self.parts.state.lock().unwrap();
         state.collect();
+        if !same {
+            state.last_list = Some(Instant::now());
+        }
         // Reserve room before announcing. Even if all films abandon their
         // current hints together, at most four such calls per list can still be running.
         let lists = 1 + usize::from(self.parts.sound.load(Ordering::Acquire));

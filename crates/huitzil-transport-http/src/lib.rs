@@ -717,6 +717,33 @@ pub struct TransportStats {
     #[cfg(feature = "http3")]
     pub udp_packets_sent: u64,
 }
+/// Of two files or parts together. The longest wait stays the longest of them.
+impl std::ops::AddAssign for TransportStats {
+    fn add_assign(&mut self, other: Self) {
+        self.download_time += other.download_time;
+        self.waited_reads += other.waited_reads;
+        self.read_wait_time += other.read_wait_time;
+        self.longest_read_wait = self.longest_read_wait.max(other.longest_read_wait);
+        self.requests += other.requests;
+        self.warmup_requests += other.warmup_requests;
+        self.warmup_bytes += other.warmup_bytes;
+        self.bytes_received += other.bytes_received;
+        self.cache_hits += other.cache_hits;
+        self.cache_misses += other.cache_misses;
+        self.retries += other.retries;
+        self.reconnects += other.reconnects;
+        self.cached_bytes += other.cached_bytes;
+        self.buffered_bytes += other.buffered_bytes;
+        self.idle_closes += other.idle_closes;
+        self.interrupted_bytes += other.interrupted_bytes;
+        #[cfg(feature = "http3")]
+        {
+            self.http3_bytes += other.http3_bytes;
+            self.udp_packets_received += other.udp_packets_received;
+            self.udp_packets_sent += other.udp_packets_sent;
+        }
+    }
+}
 
 const SIDE_LIMIT: u64 = 1024 * 1024;
 
