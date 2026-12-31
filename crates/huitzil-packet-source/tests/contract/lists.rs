@@ -294,9 +294,53 @@ fn untyped_list_starts_at_its_first_segment() {
     plain.info().unwrap();
     let s = Session::new(script, quick(0));
     s.info().unwrap();
-    // A seek leaves out sound that ends before the first picture.
-    plain.seek(0, 0).unwrap();
     assert_eq!(s.drain(), plain.drain());
+}
+
+/// PKS-D24. What the open read is where the film begins, so no segment and no list is asked for twice.
+#[test]
+fn opening_at_the_start_asks_once() {
+    for kind in ["fmp4", "ts"] {
+        let film = |first: u64, ended: bool, tag: &str| {
+            let mut script = Script::film(kind);
+            let list = snapshot(&script.files["index.m3u8"], 0, 8, ended);
+            let list = String::from_utf8(list)
+                .unwrap()
+                .replace("SEQUENCE:100", &format!("SEQUENCE:{first}"))
+                .replace("#EXT-X-TARGET", &format!("{tag}#EXT-X-TARGET"));
+            script.lists = [list.into_bytes()].into();
+            let s = Session::new(script, quick(0));
+            s.info().unwrap();
+            let packets = s.drain().0;
+            let g = s.ctx.lock();
+            assert_eq!(
+                g.media,
+                (first..first + 8).map(|k| (0, k)).collect::<Vec<_>>()
+            );
+            let last = g
+                .requests
+                .iter()
+                .rposition(|r| !r.ends_with("m3u8"))
+                .unwrap();
+            let lists = g.requests[..last].iter().filter(|r| r.ends_with("m3u8"));
+            assert_eq!(lists.count(), 1, "{kind} {first} {ended} {tag}");
+            packets
+        };
+        let whole = film(0, true, "");
+        for first in [0, 100] {
+            for tag in [
+                "",
+                "#EXT-X-PLAYLIST-TYPE:EVENT\n",
+                "#EXT-X-START:TIME-OFFSET=0\n",
+            ] {
+                assert_eq!(film(first, true, tag), whole);
+                // The end of the last TS picture is known only when the list ends.
+                let growing = film(first, false, tag);
+                assert!(growing.len() + 2 >= whole.len());
+                assert_eq!(growing, whole[..growing.len()]);
+            }
+        }
+    }
 }
 
 #[test]

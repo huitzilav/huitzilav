@@ -18,7 +18,7 @@ Every behaviour, recovery, or design choice in `huitzil-hls` is recorded here an
 | `HLS-D12` | Own choice (no mid-stream track changes & PID remapping) | If a post-discontinuity run has different track count, track kinds, codec IDs or time bases than the initial run, emit diagnostic `HLS-D12` and return `Error::TrackMismatch`. Otherwise, map the new run's track IDs onto the initial run's track IDs by position and rewrite `pkt.track_id` for every packet. | `crates/huitzil-hls/tests/hls_tests.rs::discontinuity_maps_timeline_monotonically`, `discontinuity_with_different_pids_remaps_track_ids` |
 | `HLS-D13` | Seeking | Land on a primary keyframe using observed times and EXTINF. See below. | hls_tests.rs, listed below |
 | `HLS-D14` | RFC 8216 §6.3.4 | Reload at the listed end. See below. | event_playlist_grows_across_reloads |
-| `HLS-D15` | RFC 8216 §4.3.5.2 | EXT-X-START counts from the start, or from the end if negative. See HLS-D38. | ext_x_start_seeks_on_open |
+| `HLS-D15` | RFC 8216 §4.3.5.2 | EXT-X-START counts from the start, or from the end if negative. At or before the start it changes nothing: the open is there already, and a seek would ask for the first segment again. See HLS-D38. | ext_x_start_seeks_on_open, tag_at_the_start_asks_for_nothing, a_seek_to_the_start_asks_for_nothing, a_seek_to_the_start_loses_no_sound, live_start_slides_out_of_the_list |
 | `HLS-D16` | RFC 8216 §4.3.2.8 (`EXT-X-GAP`) | Segments marked with `EXT-X-GAP` are skipped without fetching, emitting diagnostic `HLS-D16`, while their `EXTINF` duration still advances the playlist timeline. | `crates/huitzil-hls/tests/hls_tests.rs::gap_segment_is_skipped_with_diagnostic` |
 | `HLS-D17` | Own choice (recoverable fetch error & abort) | If `SegmentFetcher::open` returns `IoError`, `read_packet` returns `Error::Io(e)` without advancing segment state. If a segment's `ByteSource::read_at` fails mid-segment, the broken source is dropped while keeping `seg_pos` (or `init_pos`); on retry the segment is reopened through the fetcher and resumed at that offset (directly if `seekable()`, or by reading and discarding up to that offset on forward-only sources). `ByteSource::aborted()` is forwarded through. | `crates/huitzil-hls/tests/hls_tests.rs::retry_after_transient_fetch_error`, `retry_mid_segment_read_error_on_forward_only_source`, `forward_retry.rs` (MP4-D41 and TS) |
 | `HLS-D18` | Own choice (safety & resource bounds) | `#![forbid(unsafe_code)]`, fallible `try_reserve`/`try_reserve_exact` allocations (segments pre-counted from `#EXTINF` capped at `max_hls_segments`), checked arithmetic, and `Limits` bounds on playlist size (`max_hls_playlist_bytes`, default 16 MiB), expanded text (`max_hls_expanded_bytes`, default 32 MiB), segment count, line length, define count, seek step-backs, and held seek packets and bytes (`max_hls_seek_hold_packets`, `max_hls_seek_hold_bytes`). Inherited `EXT-X-MAP` and `EXT-X-KEY` values are shared via `Arc` (and kept as the same `Arc` when repeated with an equal value) rather than cloned per segment. A line may not grow past `max_hls_line_bytes` through variable substitution, and total bytes added by `EXT-X-DEFINE` substitution and relative URI base resolution are bounded by `Limits::max_hls_expanded_bytes`. Malformed inputs return errors or diagnostics and never panic. | `crates/huitzil-hls/tests/hls_tests.rs::fuzz_truncated_and_mutated_inputs_never_panic`, `crates/huitzil-hls/tests/fuzz_regressions.rs` |
@@ -90,8 +90,8 @@ length-prefixed AVC or HEVC NALs preceding the first slice. Leave packets in pla
 
 ## HLS-D28 — Start hint
 
-Count microseconds from the first listed segment. For a nonnegative hint below the listed duration, choose the segment by cumulative
-`EXTINF`, moving back over gaps. The first playable segment qualifies. Open normally if no playable segment starts at or before
+Count microseconds from the first listed segment, which is time zero even if it is a gap or empty. For a positive hint
+below the listed duration, choose the segment by cumulative `EXTINF`, moving back over gaps. The first playable segment qualifies. Open normally if no playable segment starts at or before
 the hint or a discontinuity or map change separates the chosen segment from the start. Use the current snapshot even for EVENT.
 Do not reload for a hint.
 
@@ -102,13 +102,16 @@ Keep the landing buffered for playback or repeated seeks from the landing
 through the target, inclusive. For an early stop under HLS-D29, every such target is within the same tolerance of the landing.
 A read or any other seek ends reuse, even if it fails.
 
-An applicable positive hint overrides EXT-X-START. Reading without a seek starts at the landing. At zero, EXT-X-START wins.
-Without that tag, a zero hint must preserve ordinary playback until a seek. Open normally if the first primary packet is not
-a timestamped keyframe or the scan would skip it. A discarded probe can cause a second request for the first segment.
+An applicable positive hint overrides EXT-X-START. Reading without a seek starts at the landing.
 
-Also open normally after a missing packet, track or primary timestamp, a container parse failure,
+Every open at the start, with a zero hint or without any, is an ordinary open. If its first primary packet is a timestamped
+keyframe and no other track begins in an earlier segment, keep that landing too. Only a seek to the start leaves out sound
+before the keyframe. At zero, an EXT-X-START behind the start wins. With separate sound, a list that begins with a gap or an
+empty segment can still cause a second request for the sound at that seek.
+
+After a positive hint also open normally after a missing packet, track or primary timestamp, a container parse failure,
 or a TS segment without the data that describes an audio or video track. Discard the attempt's
-diagnostics and state. Return I/O, interrupt, allocation and limit errors directly.
+diagnostics and state. It can cause a second request for the first segment. Return I/O, interrupt, allocation and limit errors directly.
 
 ## HLS-D29 — Seek tolerance
 
@@ -208,11 +211,12 @@ See shared_epochs and sound_with_other_break_numbers_does_not_wait_for_ever.
 Keep the picture list’s non-audio tracks, then the selected list’s audio tracks with fresh IDs. Fill missing language and name from the rendition.
 Open sound in the picture’s discontinuity sequence and correct the estimate on the packet clock. Preserve leading sound at the start.
 Sound may begin up to two of its packets behind the landing, at most 100 ms, or one packet if that is longer. Lists cut by their own clocks begin that
-far apart, and the segment before would cost a request for a single packet.
+far apart, and the segment before would cost a request for a single packet. If nothing earlier is listed, the open doesn't look for it.
 A variant without a picture keeps its own sound.
 Compare one packet from each list by DTS, falling back to PTS and then the preceding time. Picture wins ties. Drain either complete tail.
 See sound_complete, sound_seek, sound_lengths, sound_breaks, sound_replaces_embedded_track, sound_just_behind_the_picture_takes_one_request,
-sound_begins_soon_after_a_skip and variant_without_picture_keeps_its_own_sound.
+sound_begins_soon_after_a_skip, sound_that_starts_later_is_asked_for_once, sound_behind_an_empty_segment_keeps_its_time
+and variant_without_picture_keeps_its_own_sound.
 
 ## HLS-D43 — Retrying with two lists
 

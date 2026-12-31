@@ -658,6 +658,145 @@ fn zero_without_seek() {
     }
 }
 
+/// HLS-D15. The open is at the start already, so a tag that names it changes nothing.
+#[test]
+fn tag_at_the_start_asks_for_nothing() {
+    for name in ["ts_vod", "fmp4_vod"] {
+        let plain = playlist(name);
+        for time_offset in [0., -0., -600.] {
+            let mut pl = playlist(name);
+            pl.start = Some(huitzil_hls::StartOffset {
+                time_offset,
+                precise: true,
+            });
+            for hint in [None, Some(0), Some(-1)] {
+                let (f, expected) = (Fetch::default(), Fetch::default());
+                let mut d = open(&f, &pl, hint).unwrap();
+                let mut r = open(&expected, &plain, hint).unwrap();
+                if hint == Some(0) {
+                    d.seek(d.start_us()).unwrap();
+                    r.seek(r.start_us()).unwrap();
+                }
+                assert!(read_all_packets(&mut d) == read_all_packets(&mut r));
+                assert_eq!(f.events, expected.events, "{name} {time_offset} {hint:?}");
+                let first = f.events.borrow().iter().filter(|e| *e == "0").count();
+                assert_eq!(first, 1);
+            }
+        }
+    }
+}
+
+/// HLS-D28. The list counts from its first segment, whether or not that can be played. What the open
+/// read serves a seek to the start, as a seek from somewhere else would.
+#[test]
+fn a_seek_to_the_start_asks_for_nothing() {
+    for name in ["ts_vod", "fmp4_vod"] {
+        let whole = playlist(name);
+        let base = open(&Fetch::default(), &whole, None).unwrap().start_us();
+        for first in ["plain", "of no length", "gap", "empty"] {
+            let mut pl = whole.clone();
+            let mut f = Fetch::default();
+            let (start, landing) = match first {
+                "of no length" => {
+                    pl.segments[0].duration_secs = 0.;
+                    (0, 0)
+                }
+                "gap" => {
+                    pl.segments[0].gap = true;
+                    (0, 2_000_000)
+                }
+                "empty" => {
+                    pl.segments.remove(0);
+                    pl.media_sequence = 1;
+                    f.replacement = Some(vec![]);
+                    (2_000_000, 4_000_000)
+                }
+                _ => (0, 0),
+            };
+            let fetch = || Fetch {
+                events: Rc::default(),
+                ..f.clone()
+            };
+            let mut cold = open(&fetch(), &pl, None).unwrap();
+            while cold.read_packet().unwrap().is_some() {}
+            let landed = cold.seek(cold.start_us()).unwrap();
+            assert_eq!(
+                landed,
+                SeekOutcome::Done {
+                    landed_us: base + landing
+                }
+            );
+            let rest = read_all_packets(&mut cold);
+            for hint in [None, Some(0)] {
+                let what = format!("{name} {first} {hint:?}");
+                let f = fetch();
+                let mut d = open(&f, &pl, hint).unwrap();
+                assert_eq!(d.start_us(), base + start, "{what}");
+                let before = f.events.borrow().clone();
+                assert_eq!(d.seek(d.start_us()).unwrap(), landed, "{what}");
+                assert_eq!(*f.events.borrow(), before, "{what}");
+                assert!(read_all_packets(&mut d) == rest, "{what}");
+            }
+        }
+    }
+}
+
+/// The packets of one segment, one PID at a time from the last to the first, or without the times of its pictures.
+fn rebuilt(uri: &str, how: &str) -> Vec<u8> {
+    let pid = |p: &[u8; 188]| u16::from(p[1] & 0x1f) << 8 | u16::from(p[2]);
+    let mut packets = fs::read(uri).unwrap().as_chunks::<188>().0.to_vec();
+    match how {
+        "sound first" => packets.sort_by_key(|p| pid(p) == 0x100),
+        "sound only" => packets.retain(|p| pid(p) != 0x100),
+        _ => {
+            for p in packets.iter_mut().filter(|p| pid(p) == 0x100) {
+                let pes = 4 + if p[3] & 0x20 != 0 {
+                    1 + usize::from(p[4])
+                } else {
+                    0
+                };
+                if p[1] & 0x40 != 0 {
+                    p[pes + 7] &= 0x3f;
+                }
+            }
+        }
+    }
+    packets.into_flattened()
+}
+
+/// HLS-D28. A seek to the start right after the open does what it does later.
+#[test]
+fn a_seek_to_the_start_loses_no_sound() {
+    let whole = playlist("ts_vod");
+    let base = open(&Fetch::default(), &whole, None).unwrap().start_us();
+    let mut pl = whole.clone();
+    pl.segments.remove(0);
+    pl.media_sequence = 1;
+    for how in ["sound first", "sound only", "no times"] {
+        let fetch = || Fetch {
+            replacement: Some(rebuilt(&pl.segments[0].uri, how)),
+            ..Default::default()
+        };
+        let mut cold = open(&fetch(), &pl, None).unwrap();
+        assert_eq!(cold.start_us(), base + 2_000_000, "{how}");
+        while cold.read_packet().unwrap().is_some() {}
+        let landed = cold.seek(cold.start_us()).unwrap();
+        let SeekOutcome::Done { landed_us } = landed else {
+            panic!()
+        };
+        // The sound of this segment begins 20 ms after it.
+        assert!(landed_us < cold.start_us() + 50_000, "{how}: {landed_us}");
+        let rest = read_all_packets(&mut cold);
+        for hint in [None, Some(0)] {
+            let mut warm = open(&fetch(), &pl, hint).unwrap();
+            assert_eq!(warm.seek(warm.start_us()).unwrap(), landed, "{how}");
+            let packets = read_all_packets(&mut warm);
+            assert_eq!(packets.len(), rest.len(), "{how} {hint:?}");
+            assert!(packets == rest, "{how} {hint:?}");
+        }
+    }
+}
+
 #[test]
 fn first_playable_after_gap() {
     for name in ["ts_vod", "fmp4_vod"] {
@@ -731,7 +870,7 @@ fn first_segment_without_initial_keyframe() {
     let mut plain = open(&fetch(), &pl, None).unwrap();
     let f = fetch();
     let mut zero = open(&f, &pl, Some(0)).unwrap();
-    assert_eq!(f.events.borrow().iter().filter(|s| *s == "1").count(), 2);
+    assert_eq!(f.events.borrow().iter().filter(|s| *s == "1").count(), 1);
     assert_eq!(plain.take_diagnostics(), zero.take_diagnostics());
     let packets = read_all_packets(&mut plain);
     assert!(!packets[0].keyframe);

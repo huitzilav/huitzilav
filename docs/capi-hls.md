@@ -182,7 +182,7 @@ After open, get `huitzil_hls_info` and seek to `start_us + start_time_us`.
 
 - A position in the first continuous run can open directly, including in the first playable segment. The library then has the landing ready
   for that seek, and reading without a seek starts there.
-- A positive hint can override `EXT-X-START`. Outside rolling lists, zero honours that tag and preserves ordinary playback until a seek. Negative hints open normally.
+- A positive hint can override `EXT-X-START`. Outside rolling lists, zero honours a tag behind the start and preserves ordinary playback until a seek. Negative hints open normally.
 - `start_us` stays fixed for the handle. It is exact for segment zero. For later segments it is estimated from the listed durations before them,
   including gaps.
 

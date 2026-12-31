@@ -105,6 +105,19 @@ impl Listed {
             })
             .or_else(|| Some(self.live_point(0, self.end_us())))
     }
+
+    /// HLS-D15. Where the EXT-X-START of a list that doesn't roll asks to begin, counted from the first
+    /// segment. None without the tag and at the start, where the open is already.
+    pub(super) fn tagged_start_us(&self) -> Option<i64> {
+        let offset = self.start.filter(|_| !self.rolling())?.time_offset;
+        let us = (offset * 1_000_000.).round() as i64;
+        let us = if offset < 0. {
+            self.end_us().saturating_add(us)
+        } else {
+            us
+        };
+        (us > 0).then_some(us)
+    }
 }
 
 impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {

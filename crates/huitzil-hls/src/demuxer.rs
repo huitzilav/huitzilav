@@ -809,10 +809,10 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         }
 
         let initial_diags = playlist.diagnostics.clone();
-        let start_offset = playlist.start;
 
         let playlist = Listed::new(playlist)?;
         let join = playlist.join(options.start_time_us);
+        let tagged = playlist.tagged_start_us();
         let shared = Rc::new(RefCell::new(SharedChain {
             #[cfg(test)]
             legacy_seek: false,
@@ -851,12 +851,13 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         }));
 
         let first_idx = find_next_non_gap(&shared, 0)?;
+        let first_us = shared.borrow().playlist.time(first_idx);
         if let sound::Mode::Audio(idx) = mode {
             let mut d = Self::discover(shared, shared_alloc, limits, idx, false, 0)?;
             d.finish_landing(true);
             return Ok(d);
         }
-        if let Some(hint) = join.or(options.start_time_us)
+        if let Some(hint) = join.or(options.start_time_us).filter(|&h| h > 0)
             && let Some(mut d) = Self::try_start(
                 &shared,
                 &shared_alloc,
@@ -878,24 +879,16 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             seek_tolerance_us,
         )?;
 
+        demuxer.keep_start(first_idx, first_us);
+
         // HLS-D15: honour EXT-X-START on open.
         if let Some(offset) = join {
             // HLS-D38. After a hint the host seeks, since that place may not be listed yet.
             if offset > 0 && options.start_time_us.is_none_or(|h| h < 0) {
                 demuxer.seek(demuxer.base_offset_us.saturating_add(offset))?;
             }
-        } else if let Some(start) = start_offset {
-            let total_dur_us = demuxer.listed_duration_us();
-            let offset_us = (start.time_offset * 1_000_000.0) as i64;
-            let target_us = if start.time_offset >= 0.0 {
-                demuxer.base_offset_us.saturating_add(offset_us)
-            } else {
-                demuxer
-                    .base_offset_us
-                    .saturating_add(total_dur_us)
-                    .saturating_add(offset_us)
-            };
-            demuxer.seek(target_us)?;
+        } else if let Some(offset) = tagged {
+            demuxer.seek(demuxer.base_offset_us.saturating_add(offset))?;
         }
         demuxer.fill_buffered_hdr();
         demuxer.finish_landing(true);
@@ -1116,15 +1109,8 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             && self.seek_tolerance_us >= required_tolerance_us
             && (target_us == end || (landed_us..end).contains(&target_us))
         {
-            // HLS-D28: a zero hint preserves leading packets until the host actually seeks.
+            // HLS-D28: an open at the start keeps earlier sound until the host actually seeks.
             if self.seek_non_primary_floor_us.is_none() {
-                while self
-                    .buffered_packets
-                    .front()
-                    .is_some_and(|p| p.track_id != self.primary_track_id)
-                {
-                    self.buffered_packets.pop_front();
-                }
                 self.filter_landing(landed_us);
             }
             return Ok(SeekOutcome::Done { landed_us });
@@ -1204,7 +1190,6 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         mut target_us: i64,
         mut probing_hint: bool,
     ) -> Result<Landing, Error> {
-        let zero_hint = probing_hint && target_us == 0;
         // 2. Open segment and step back if its first primary-track PTS is past target_us (`HLS-D13`).
         let mut step_backs = 0usize;
         let mut first_batch: VecDeque<Packet> = VecDeque::new();
@@ -1240,10 +1225,6 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                         if later && first_other_raw_us.is_some() {
                             // This segment has a time already, only not for the primary track.
                         } else if pkt.track_id == self.primary_track_id {
-                            // HLS-D28: the fallback timestamp alone does not prove a keyframe.
-                            if zero_hint && (!pkt.keyframe || t_us.is_none()) {
-                                return Err(Error::InvalidPlaylist("no initial keyframe"));
-                            }
                             first_primary_raw_us = t_us;
                             first_primary_segment = segment.unwrap_or(seg_idx);
                         } else if first_other_raw_us.is_none() {
@@ -1394,22 +1375,16 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                     fallback_first_us = Some(t_us);
                 }
                 if pkt.keyframe && (t_us <= target_us || landed_us.is_none()) {
-                    if zero_hint && t_us <= target_us {
-                        if landed_us.is_some() {
-                            return Err(Error::InvalidPlaylist("later keyframe at start"));
+                    // HLS-D13. Audio can arrive before the keyframe it belongs with.
+                    held_bytes = 0;
+                    held.retain(|p| {
+                        let keep = p.track_id != self.primary_track_id
+                            && self.packet_time_us(p).is_none_or(|t| t >= t_us);
+                        if keep {
+                            held_bytes = held_bytes.saturating_add(p.data.len() as u64);
                         }
-                    } else {
-                        // HLS-D13. Audio can arrive before the keyframe it belongs with.
-                        held_bytes = 0;
-                        held.retain(|p| {
-                            let keep = p.track_id != self.primary_track_id
-                                && self.packet_time_us(p).is_none_or(|t| t >= t_us);
-                            if keep {
-                                held_bytes = held_bytes.saturating_add(p.data.len() as u64);
-                            }
-                            keep
-                        });
-                    }
+                        keep
+                    });
                     landed_us = Some(t_us);
                 }
                 if t_us <= target_us {
@@ -1460,9 +1435,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             .unwrap_or_else(|| self.estimated_segment_start_us(seg_idx));
 
         self.buffered_packets = held;
-        if !zero_hint {
-            self.filter_landing(final_landed_us);
-        }
+        self.filter_landing(final_landed_us);
         Ok(Landing {
             landed_us: final_landed_us,
             target_us,
@@ -1491,11 +1464,12 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                     self.rewrite_track_id(&mut pkt);
                     let is_primary = pkt.track_id == self.primary_track_id;
                     let t_us = self.packet_time_us(&pkt);
+                    let segment = self.shared.borrow().segment_at(pkt.pos);
                     probed_bytes = probed_bytes.saturating_add(pkt.data.len() as u64);
                     self.buffered_packets.push_back(pkt);
                     if is_primary && let Some(us) = t_us {
                         self.base_offset_us = us;
-                        self.record_observed_seg_start(first_idx, us, true);
+                        self.record_observed_seg_start(segment.unwrap_or(first_idx), us, true);
                         found = true;
                         break;
                     }

@@ -168,9 +168,13 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                 return Err(Error::NotReady);
             }
             let reach = reader.sound_reach(landing);
-            if reader.estimated_segment_start_us(idx) > reach
-                || reader.segment_index_for_time(reach) != idx
-            {
+            // Sound that starts later in its list than the picture has nothing earlier to look for.
+            let elsewhere = if reader.estimated_segment_start_us(idx) > reach {
+                reader.prev_non_gap(idx).is_some()
+            } else {
+                reader.segment_index_for_time(reach) != idx
+            };
+            if elsewhere {
                 reader.seek(landing)?;
             }
         }
@@ -293,8 +297,16 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
         let raw = self.base_offset_us;
         self.settle_offset(idx, raw, 0, landing);
         let first = raw.saturating_add(self.run_offset_us);
-        self.base_offset_us = first.saturating_sub(self.playlist_time_us_before(idx));
-        self.record_observed_seg_start(idx, first, true);
+        let primary = |p: &&Packet| p.track_id == self.primary_track_id;
+        // Segments in front of it can be empty.
+        let segment = self
+            .buffered_packets
+            .iter()
+            .find(primary)
+            .and_then(|p| self.shared.borrow().segment_at(p.pos))
+            .unwrap_or(idx);
+        self.base_offset_us = first.saturating_sub(self.playlist_time_us_before(segment));
+        self.record_observed_seg_start(segment, first, true);
         let mut packets = std::mem::take(&mut self.buffered_packets);
         for packet in &mut packets {
             self.apply_run_offset(packet)

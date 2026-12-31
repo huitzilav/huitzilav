@@ -89,3 +89,49 @@ fn variant_without_picture_keeps_its_own_sound() {
         assert!(a.0.borrow().requests.is_empty());
     }
 }
+
+/// HLS-D42. Sound that starts later in its list than the picture has nothing earlier to look for.
+#[test]
+fn sound_that_starts_later_is_asked_for_once() {
+    for fmt in FORMATS {
+        for late in 0..3 {
+            let mut lists = [(7, "video", 0), (9, "audio", late)].map(|(first, part, late)| {
+                let mut l = list(fmt, part);
+                l.segments.drain(..late);
+                l.segments.truncate(5);
+                (l.media_sequence, l.end_list) = (first, false);
+                l
+            });
+            let [video, audio] = &mut lists;
+            let (v, a) = (Server::default(), Server::default());
+            let mut d = open(&v, &a, video.clone(), audio.clone(), Some(0)).unwrap();
+            for _ in 0..4 {
+                d.read_packet().unwrap().unwrap();
+            }
+            for s in [&v, &a] {
+                let s = s.0.borrow();
+                let mut asked = s.requests.clone();
+                asked.retain(|r| matches!(r, RequestKind::Media { .. }));
+                let mut once = asked.clone();
+                once.dedup();
+                assert_eq!(asked, once, "{fmt} {late}");
+                assert_eq!(s.reloads, 0, "{fmt} {late}");
+            }
+        }
+    }
+}
+
+/// HLS-D42. An empty first segment of the sound doesn't move the window.
+#[test]
+fn sound_behind_an_empty_segment_keeps_its_time() {
+    for fmt in FORMATS {
+        let whole = pair(fmt, None);
+        let mut audio = list(fmt, "audio");
+        audio.segments[0].byte_range = audio.segments[0].byte_range.map(|(at, _)| (at, 0));
+        let v = list(fmt, "video");
+        let d = open(&Server::default(), &Server::default(), v, audio, None).unwrap();
+        assert_eq!(d.start_us(), whole.start_us());
+        let near = d.window().oldest_us - whole.window().oldest_us;
+        assert!(near.abs() < 50_000, "{fmt} {near}");
+    }
+}

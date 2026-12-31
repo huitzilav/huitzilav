@@ -320,7 +320,7 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
   MP4 takes a packet time. HLS counts microseconds from the first listed segment. In C, check `hls_start_hint`
   and set `HUITZIL_START_HINT`. After opening, seek to `start_us() + hint` (C uses `huitzil_hls_info.start_us + hint`).
   The first playable segment qualifies. A positive hint can override EXT-X-START and start playback at the buffered landing.
-  On other lists zero preserves ordinary playback until a seek and honors EXT-X-START. A negative hint opens normally.
+  On other lists zero preserves ordinary playback until a seek and honors an EXT-X-START behind the start. A negative hint opens normally.
   The origin is exact for segment zero. For later segments it uses preceding listed durations, including gaps, so rounding
   can change the landing near a keyframe (HLS-D28).
 - If you start playback at the landing, set `seek_tolerance_us` at open to get the first picture sooner (HLS-D29).

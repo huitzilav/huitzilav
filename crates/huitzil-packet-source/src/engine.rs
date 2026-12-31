@@ -62,20 +62,21 @@ unsafe fn side(data: *const Side, n: u32, kind: u32) -> Vec<u8> {
 }
 impl<'a> Engine<'a> {
     pub fn open(b: &'a Bridge, uri: &CStr, c: p::Config) -> Result<Self, i32> {
+        let live = c.flags & p::LIVE != 0;
         let config = Config {
             struct_size: size_of::<Config>() as _,
             padding: 64,
             align: 64,
-            flags: if c.start_us > 0 {
-                HUITZIL_START_HINT | HUITZIL_SEEK_TOLERANCE
-            } else {
-                0
+            // PKS-D24. Without a hint a list that rolls opens near its end.
+            flags: match c.start_us > 0 {
+                true => HUITZIL_START_HINT | HUITZIL_SEEK_TOLERANCE,
+                false if !live => HUITZIL_START_HINT,
+                false => 0,
             },
             start_time_us: c.start_us,
             seek_tolerance_us: c.tolerance_us,
             ..Default::default()
         };
-        let live = c.flags & p::LIVE != 0;
         let mut handle = ptr::null_mut();
         // SAFETY: descriptors copied synchronously, bridge borrowed until destroy.
         status(live, unsafe {
@@ -87,20 +88,13 @@ impl<'a> Engine<'a> {
                 &mut handle,
             )
         })?;
-        let mut engine = Self {
+        let engine = Self {
             handle,
             live,
             _bridge: b,
         };
-        // PKS-D24. Without a hint such a list opens near its end.
-        if !live && c.start_us == 0 {
-            let w = engine.window()?;
-            if w.dropped != 0 {
-                return Err(p::UNSUPPORTED);
-            }
-            if w.flags & HUITZIL_HLS_ROLLING != 0 {
-                engine.seek(engine.info()?.start_us, 0)?;
-            }
+        if !live && c.start_us == 0 && engine.window()?.dropped != 0 {
+            return Err(p::UNSUPPORTED);
         }
         Ok(engine)
     }

@@ -20,6 +20,8 @@ struct Film {
     interrupt_list: bool,
     interrupt_open: bool,
     fail_read: Option<IoError>,
+    /// Segments that appear with every reload.
+    step: usize,
     /// Media from this sequence number on is gone, as on a server that started again.
     lost_from: u64,
     /// Whether this reload hands over the list parsed (HLS-D50). Every other one does by default.
@@ -92,6 +94,7 @@ impl Server {
             interrupt_list: false,
             interrupt_open: false,
             fail_read: None,
+            step: 0,
             lost_from: u64::MAX,
             parsed: |reloads| reloads % 2 == 0,
         })))
@@ -158,6 +161,7 @@ impl SegmentFetcher for Server {
     fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
         let mut f = self.0.borrow_mut();
         f.reloads += 1;
+        f.now += f.step;
         if std::mem::take(&mut f.interrupt_list) {
             return Err(IoError::Interrupted);
         }
@@ -343,6 +347,35 @@ fn live_join() {
                 compare(d.read_packet().unwrap().unwrap(), &mut r);
             }
         }
+    }
+}
+
+/// HLS-D28. The open reads on for the sound, and the first segment leaves the list meanwhile.
+#[test]
+fn live_start_slides_out_of_the_list() {
+    for silent in 1..4 {
+        let s = Server::new("mpegts");
+        let start = s.reference().start_us();
+        let mut f = s.0.borrow_mut();
+        let (_, end) = f.all.segments[silent - 1]
+            .byte_range
+            .map(|(at, n)| (at, at + n))
+            .unwrap();
+        let mut bytes = f.bytes.to_vec();
+        for p in bytes[..end as usize].as_chunks_mut::<188>().0 {
+            if (u16::from(p[1] & 0x1f) << 8 | u16::from(p[2])) == 0x101 {
+                p[1] |= 0x1f;
+                p[2] = 0xff;
+            }
+        }
+        f.bytes = bytes.leak();
+        (f.now, f.width, f.step, f.grace) = (1, 1, 1, 9);
+        drop(f);
+        let d = s.open_reader(Some(0));
+        assert_eq!(d.start_us(), start, "{silent}");
+        let w = d.window();
+        let first = s.0.borrow().first() as i64;
+        assert_eq!(w.oldest_us, start + first * 1_000_000, "{silent}");
     }
 }
 

@@ -32,10 +32,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
     }
 
     fn hint_segment(&self, first: usize, hint: i64) -> Option<usize> {
-        if hint < 0
-            || (hint == 0 && self.playlist.start.is_some() && !self.playlist.rolling())
-            || hint >= self.playlist.end_us()
-        {
+        if hint >= self.playlist.end_us() {
             return None;
         }
         let k = self.playlist.select(hint, None)?;
@@ -46,6 +43,41 @@ impl<F: SegmentFetcher> SharedChain<F> {
 }
 
 impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
+    /// HLS-D28. After an open at `first`, the first playable segment: count from the first listed one, which
+    /// can be a gap or empty, and keep what was read for a seek to the start. `first_us` is the listed time
+    /// of `first`, because the open can read on until that segment has left the list.
+    pub(super) fn keep_start(&mut self, first: usize, first_us: i64) {
+        let chain = self.shared.borrow();
+        let segment_of = |p: &Packet| chain.segment_at(p.pos).unwrap_or(first);
+        let Some((picture, landed_us)) = self
+            .buffered_packets
+            .iter()
+            .filter(|p| p.track_id == self.primary_track_id)
+            .find_map(|p| Some((p, self.packet_time_us(p)?)))
+        else {
+            return;
+        };
+        let segment = segment_of(picture);
+        let before_us = match chain.playlist.get(segment) {
+            Some(_) => chain.playlist.time(segment),
+            None => first_us,
+        };
+        let target_us = landed_us.saturating_sub(before_us);
+        // A seek would land on sound from an earlier segment, and it passes over pictures without a time.
+        let same_landing = picture.keyframe
+            && self.buffered_packets.iter().all(|p| {
+                std::ptr::eq(p, picture)
+                    || p.track_id != self.primary_track_id && segment_of(p) == segment
+            });
+        self.hinted_landing = same_landing.then_some(Landing {
+            landed_us,
+            target_us,
+            required_tolerance_us: 0,
+        });
+        drop(chain);
+        self.base_offset_us = target_us;
+    }
+
     /// HLS-D28: TS describes a track only in its data, which one segment may lack. An init segment describes all.
     fn ts_tracks_described(&self) -> bool {
         matches!(self.inner, InnerDemuxer::Mp4(_))

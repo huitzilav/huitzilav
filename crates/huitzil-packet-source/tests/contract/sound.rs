@@ -36,6 +36,38 @@ fn sound_parity() {
     }
 }
 
+/// PKS-D24 with separate sound: both lists begin at their first segment, each asked for once.
+#[test]
+fn growing_sound_opens_at_the_start_once() {
+    let config = Config {
+        flags: SEPARATE_AUDIO,
+        list_wait_ms: 5,
+        ..Config::new()
+    };
+    let s = Session::new(sound(true), config);
+    s.info().unwrap();
+    let growing = s.drain().0;
+    let whole = Session::new(sound(false), config);
+    whole.info().unwrap();
+    let whole = whole.drain().0;
+    for track in 0..2 {
+        let of = |v: &[Sample]| {
+            v.iter()
+                .filter(|p| p.0 == track)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let (growing, whole) = (of(&growing), of(&whole));
+        assert!(growing.len() > 40, "{track}: {}", growing.len());
+        assert!(growing == whole[..growing.len()], "{track}");
+    }
+    let mut media = s.ctx.lock().media.clone();
+    let asked = media.len();
+    media.sort_unstable();
+    media.dedup();
+    assert_eq!(media.len(), asked);
+}
+
 #[test]
 fn overlapping_sound() {
     let mut script = sound(false);

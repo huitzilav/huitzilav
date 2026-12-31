@@ -586,8 +586,8 @@ int32_t huitzil_open(const huitzil_io *, const huitzil_allocator *, const huitzi
  * With "hls_start_hint", pass HUITZIL_START_HINT and a playlist position.
  * After open, get huitzil_hls_info and seek to start_us + start_time_us.
  * The first playable segment qualifies. On rolling lists zero overrides
- * EXT-X-START. On other lists zero honors EXT-X-START and
- * preserves ordinary playback until a seek. Negative hints open normally.
+ * EXT-X-START. On other lists zero honors an EXT-X-START behind the start
+ * and preserves ordinary playback until a seek. Negative hints open normally.
  * The fixed origin is exact for segment zero. Later direct opens use
  * preceding playlist durations, including gaps.
  * Use format AUTO or HLS. Retry HUITZIL_E_NOT_READY later on growing lists. */
