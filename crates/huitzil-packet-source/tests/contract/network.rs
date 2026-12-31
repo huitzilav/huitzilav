@@ -446,6 +446,49 @@ fn a_cut_after_a_redirect() {
     }
 }
 
+/// For a while another host has the newer lists and their files. The server still wants its login.
+#[test]
+fn a_live_list_that_moves_and_comes_back() {
+    let slide = |ends: &[usize]| {
+        let mut script = Script::film("fmp4");
+        for &end in ends {
+            script.slide(end, end == 14);
+        }
+        script
+    };
+    let away = Mutex::new(slide(&[8, 11]));
+    let other = Server::new(None, move |request, out| {
+        if request.contains("x-session") {
+            return status(out, 500, "");
+        }
+        let name = request.split_whitespace().nth(1).unwrap();
+        let mut away = away.lock().unwrap();
+        let bytes = match name.trim_start_matches('/') {
+            "index.m3u8" => away.lists.pop_front().unwrap(),
+            name => away.files[name].clone(),
+        };
+        drop(away);
+        range(request, &bytes, out)
+    });
+    let base = other.url.trim_end_matches("file").to_owned();
+    let place = format!("Location: {base}index.m3u8\r\n");
+    let answer: Answer = Box::new(move |name, before, request, out| {
+        if !request.contains("x-session: one") {
+            return Some(status(out, 401, ""));
+        }
+        let moved = name == "index.m3u8" && matches!(before, 1 | 2);
+        moved.then(|| status(out, 302, &place))
+    });
+    let live = Config {
+        flags: LIVE,
+        ..Config::new()
+    };
+    let online = Online::beside(slide(&[5, 14]), live, answer, |_| {}, Some(base));
+    let calls = Session::new(slide(&[5, 8, 11, 14]), live);
+    assert_eq!(describe(&online), describe(&calls));
+    assert_eq!(online.drain(), calls.drain());
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn an_outage_in_the_middle() {
