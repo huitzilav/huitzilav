@@ -217,7 +217,7 @@ fn an_empty_part_says_nothing() {
     let decode_time = place(FILM, b"tfdt", 0);
     // Its track and time, but no samples.
     let mut empty = FILM[traf..decode_time + 20].to_vec();
-    empty[..4].copy_from_slice(&(decode_time + 20 - traf).to_be_bytes()[4..]);
+    empty[..4].copy_from_slice(&((decode_time + 20 - traf) as u32).to_be_bytes());
     // The pictures begin half a second later than that says.
     add(&mut film[decode_time + 16..], 8000);
     let expected = open(pieces(&film, usize::MAX)).first_times().unwrap();
