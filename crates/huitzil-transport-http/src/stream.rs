@@ -606,7 +606,7 @@ impl StreamReader {
                 cv.notify_all();
                 continue;
             }
-            if let Some(err) = st.error.take() {
+            if let Some(err) = st.error.clone() {
                 return Err(err.into_io_and_record(&self.stats));
             }
             if st.eof {
@@ -633,7 +633,7 @@ impl StreamReader {
                 cv.notify_all();
                 return Ok(n);
             }
-            if let Some(err) = st.error.take() {
+            if let Some(err) = st.error.clone() {
                 return Err(err.into_io_and_record(&self.stats));
             }
             if st.eof {

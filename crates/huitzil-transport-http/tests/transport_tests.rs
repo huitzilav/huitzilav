@@ -2384,6 +2384,22 @@ fn paused_progressive_delivers_buffered_bytes_then_stream_lost() {
         mon.last_error(),
         Some(HttpErrorKind::StreamLost { at: 20 * 1024 })
     );
+
+    // It stays lost. This read has nothing left to wait for.
+    let interrupt = src.interrupter();
+    let stop = Arc::new(AtomicBool::new(false));
+    let seen = stop.clone();
+    let watch = thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !seen.load(Ordering::Acquire) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        interrupt.interrupt();
+    });
+    let again = src.read_at(out.len() as u64, &mut chunk);
+    stop.store(true, Ordering::Release);
+    watch.join().unwrap();
+    assert_eq!(again, Err(err));
 }
 
 #[test]
