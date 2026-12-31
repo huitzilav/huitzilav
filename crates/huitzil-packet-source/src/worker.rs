@@ -193,6 +193,7 @@ impl Playback<'_> {
         if g.cancelled {
             return Err(CANCELLED);
         }
+        let (was_empty, was_opening) = (g.queue.is_empty(), g.open.is_none());
         match result {
             Ok(payload) => {
                 self.damage = 0;
@@ -231,7 +232,10 @@ impl Playback<'_> {
             }
         }
         self.publish(&mut g, i);
-        self.s.changed.notify_all();
+        // PKS-D35. A read waits while the queue is empty, wait_open until the tracks are known.
+        if was_empty || (was_opening && g.open.is_some()) || g.status != OK {
+            self.s.changed.notify_all();
+        }
         Ok(())
     }
     // PKS-D28. A refresh preserves the queue, even on failure. The engine

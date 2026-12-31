@@ -105,6 +105,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D32 | A TS source that can't seek is a live stream: its times go on behind a break of the clock (TS-D50). All other files keep their own times. | a_new_clock_in_a_live_stream |
 | PKS-D33 | A packet that was cut or rewritten lies in the host's memory like every other one. | repaired_packets_are_delivered |
 | PKS-D34 | Jump over the attachments of an MKV (MKV-D57). The interface has no call for them. | no_request_for_fonts |
+| PKS-D35 | Wake waiting threads for a packet only if the queue was empty: a read waits for nothing else, and each wake-up is a system call. The first tracks, the end, errors, seeks and cancellation always wake. | packets_and_resume, refresh_race_200, race_200 |
 
 ## HLS queue details
 

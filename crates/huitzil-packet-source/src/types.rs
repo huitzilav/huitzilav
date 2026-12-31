@@ -157,3 +157,5 @@ const _: () = assert!(size_of::<Api>() == 120);
 // SAFETY: track pointer fields are null in storage. Only returned copies
 // borrow immutable byte arrays owned by the source.
 unsafe impl Send for Track {}
+// SAFETY: as above, and nothing changes through a shared reference.
+unsafe impl Sync for Track {}

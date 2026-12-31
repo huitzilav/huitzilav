@@ -24,6 +24,9 @@ pub struct Queue {
     spans: [u64; 2],
 }
 impl Queue {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
     pub fn duration(&self) -> u64 {
         self.spans[0].max(self.spans[1])
     }

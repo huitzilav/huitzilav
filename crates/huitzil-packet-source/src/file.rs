@@ -9,7 +9,7 @@ use crate::{
     types::*,
 };
 use huitzil_container::{
-    SeekOutcome,
+    RepairStats, SeekOutcome,
     any::{AnyDemuxer, Error, OpenOptions},
 };
 use huitzil_core::{ByteSource, IoError, Limits, Packet as Sample, SideDataKind, TrackKind};
@@ -54,7 +54,7 @@ pub fn file_source<S: ByteSource + Send + 'static>(
         opened: OnceLock::new(),
         input: Mutex::new(Some(source)),
         play: Mutex::new(None),
-        tracks: Mutex::default(),
+        tracks: OnceLock::new(),
     });
     Ok(Arc::into_raw(Arc::new(Source(file))).cast_mut().cast())
 }
@@ -67,7 +67,7 @@ struct File<S> {
     opened: OnceLock<Result<Info, i32>>,
     input: Mutex<Option<S>>,
     play: Mutex<Option<Playback<S>>>,
-    tracks: Mutex<Vec<Media>>,
+    tracks: OnceLock<Vec<Media>>,
 }
 #[derive(Default)]
 struct Control {
@@ -137,7 +137,7 @@ impl<S: ByteSource + Send + 'static> Backend for File<S> {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open()))
                 .unwrap_or(Err(INTERNAL));
             match r {
-                Err(code) => self.status(code)?,
+                Err(code) => self.status(code, None)?,
                 Ok(info) if info.landed_us == i64::MIN => self.look_up_landing(),
                 Ok(_) => {}
             }
@@ -150,9 +150,8 @@ impl<S: ByteSource + Send + 'static> Backend for File<S> {
         self.ready()?;
         Ok(self
             .tracks
-            .lock()
-            .unwrap()
-            .get(i as usize)
+            .get()
+            .and_then(|t| t.get(i as usize))
             .ok_or(ARG)?
             .descriptor())
     }
@@ -163,31 +162,27 @@ impl<S: ByteSource + Send + 'static> Backend for File<S> {
         p.start = None;
         let result = self.begin().and_then(|_| p.seek(t));
         p.failed = result.err();
-        self.status(p.failed.unwrap_or(OK))?;
+        self.status(p.failed.unwrap_or(OK), None)?;
         result
     }
     fn read(&self) -> Result<Packet, i32> {
-        self.ready()?;
+        let tracks = self.tracks_ready()?;
         let mut guard = self.play.lock().unwrap();
         let p = guard.as_mut().ok_or(ARG)?;
         if let Some(e) = p.failed {
+            self.live()?;
             return Err(e);
         }
         self.begin()?;
-        let result = p.begin().and_then(|_| p.next(&self.tracks));
+        let result = p.begin().and_then(|_| p.next(tracks));
         let repairs = p.demux.repair_stats();
-        {
-            let mut c = self.control.lock().unwrap();
-            c.packets_sanitized = repairs.packets_sanitized;
-            c.pts_repaired = repairs.pts_repaired;
-        }
         match &result {
             Ok(_) => p.damage = 0,
             Err(INTERRUPTED) => {}
             Err(DATA) if p.damage < 99 => p.damage += 1,
             Err(e) => p.failed = Some(*e),
         }
-        self.status(p.failed.unwrap_or(OK))?;
+        self.status(p.failed.unwrap_or(OK), Some(repairs))?;
         let (index, sample) = result?;
         p.deliver(index, sample)
     }
@@ -211,7 +206,7 @@ impl<S: ByteSource + Send + 'static> File<S> {
             // The next read tries again unless that is hopeless.
             let failed = p.begin().err();
             p.failed = failed.filter(|e| !matches!(*e, INTERRUPTED | DATA));
-            let _ = file.status(p.failed.unwrap_or(OK));
+            let _ = file.status(p.failed.unwrap_or(OK), None);
         };
         // Without a thread the first read waits.
         let _ = thread::Builder::new()
@@ -235,6 +230,13 @@ impl<S: ByteSource> File<S> {
             .map(|_| ())
             .ok_or(ARG)
     }
+    fn tracks_ready(&self) -> Result<&[Media], i32> {
+        if self.opened.get().is_none_or(Result::is_err) {
+            self.live()?;
+            return Err(ARG);
+        }
+        self.tracks.get().map(Vec::as_slice).ok_or(ARG)
+    }
     fn begin(&self) -> Result<(), i32> {
         let mut c = self.control.lock().unwrap();
         if c.status == CANCELLED {
@@ -246,8 +248,11 @@ impl<S: ByteSource> File<S> {
         c.active = true;
         Ok(())
     }
-    fn status(&self, status: i32) -> Result<(), i32> {
+    fn status(&self, status: i32, repairs: Option<RepairStats>) -> Result<(), i32> {
         let mut c = self.control.lock().unwrap();
+        if let Some(r) = repairs {
+            (c.packets_sanitized, c.pts_repaired) = (r.packets_sanitized, r.pts_repaired);
+        }
         if c.status == CANCELLED {
             return Err(CANCELLED);
         }
@@ -390,7 +395,7 @@ impl<S: ByteSource> File<S> {
             open_first_packet_ms: u32::MAX,
             ..Info::new()
         };
-        *self.tracks.lock().unwrap() = tracks;
+        let _ = self.tracks.set(tracks);
         *self.play.lock().unwrap() = Some(p);
         Ok(info)
     }
@@ -467,7 +472,7 @@ impl<S: ByteSource> Playback<S> {
         }
         Ok(())
     }
-    fn next(&mut self, tracks: &Mutex<Vec<Media>>) -> Result<(usize, Sample), i32> {
+    fn next(&mut self, tracks: &[Media]) -> Result<(usize, Sample), i32> {
         loop {
             let s = match self.prefix.pop_front() {
                 Some(s) => s,
@@ -478,7 +483,6 @@ impl<S: ByteSource> Playback<S> {
                     .ok_or(if self.delivered { END } else { EMPTY })?,
             };
             let i = self.index(&s)?;
-            let tracks = tracks.lock().unwrap();
             let m = &tracks[i];
             if m.fields.flags != 0 {
                 continue;
