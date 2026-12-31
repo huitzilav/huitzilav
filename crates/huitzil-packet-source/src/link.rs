@@ -3,9 +3,13 @@
 //! treats both alike.
 use crate::net::{Bridge, Host};
 use huitzil::ffi::{self, Allocator, Handle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 #[cfg(feature = "http")]
 use std::{cell::Cell, sync::Arc};
+
+/// How late the request for a list may be while the film is paused.
+#[cfg(feature = "http")]
+const LOOK: Duration = Duration::from_secs(1);
 
 pub enum Network {
     Calls(Host),
@@ -114,15 +118,21 @@ impl Link<'_> {
             Self::Own { .. } => {}
         }
     }
-    /// When a list was last asked for, or when that was last due.
-    pub fn last_list(&self) -> Instant {
+    /// Whether a list was asked for since then, or was at least due.
+    pub fn asked_since(&self, start: Instant) -> bool {
         match self {
-            Self::Calls(b) => b.last_list.get(),
+            Self::Calls(b) => b.last_list.get() >= start,
             #[cfg(feature = "http")]
-            Self::Own { lists, refreshed } => {
-                let due = refreshed.get();
-                lists.last_list().map_or(due, |asked| asked.max(due))
-            }
+            Self::Own { lists, .. } => lists.last_list().is_some_and(|asked| asked >= start),
+        }
+    }
+    /// When a paused live film looks for a newer list. Our own network knows itself when the next
+    /// request is due (CAPI-D47), and until then a look costs nothing.
+    pub fn next_refresh(&self, interval: Duration) -> Instant {
+        match self {
+            Self::Calls(b) => b.last_list.get() + interval,
+            #[cfg(feature = "http")]
+            Self::Own { refreshed, .. } => refreshed.get() + interval.min(LOOK),
         }
     }
     pub fn refreshing(&self, now: Instant) {
@@ -132,4 +142,22 @@ impl Link<'_> {
             Self::Own { refreshed, .. } => refreshed.set(now),
         }
     }
+}
+
+#[cfg(all(test, feature = "http"))]
+#[test]
+fn a_paused_film_looks_soon_enough() {
+    use huitzil_transport_http::{HttpClient, HttpConfig, SharedReader};
+    let client = HttpClient::new(&Default::default()).unwrap();
+    let reader = SharedReader::new(&client, HttpConfig::new("http://localhost/list"));
+    let lists = huitzil::ListDownload::new(Arc::new(reader), |_| true);
+    let network = Network::Own(Arc::new(lists));
+    let link = network.link();
+    let now = Instant::now();
+    link.refreshing(now);
+    for (interval, wait) in [(5000, 1000), (250, 250)] {
+        let next = link.next_refresh(Duration::from_millis(interval));
+        assert_eq!(next, now + Duration::from_millis(wait));
+    }
+    assert!(!link.asked_since(now));
 }

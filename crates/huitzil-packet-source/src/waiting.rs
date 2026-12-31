@@ -30,7 +30,7 @@ impl Budget {
         }
         self.interval =
             Duration::from_micros(info.target_duration_us).clamp(TIMING.minimum, TIMING.maximum);
-        let slow = b.last_list() >= start && start.elapsed() > TIMING.slow;
+        let slow = b.asked_since(start) && start.elapsed() > TIMING.slow;
         if slow || info.segment_count > self.count {
             self.spent = Duration::ZERO
         }

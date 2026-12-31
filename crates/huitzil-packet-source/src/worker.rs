@@ -234,7 +234,6 @@ impl Playback<'_> {
     // reports a restart only once, so publish that result before reading again.
     fn refresh(&mut self) -> Result<(), i32> {
         let start = Instant::now();
-        // The next one is due an interval later, even if this one sends no request.
         self.b.refreshing(start);
         let result = self.engine.refresh();
         self.b.clear_error();
@@ -288,10 +287,8 @@ impl Playback<'_> {
                     g = self.s.wait(g);
                     continue;
                 }
-                let delay = self
-                    .budget
-                    .interval
-                    .saturating_sub(self.b.last_list().elapsed());
+                let next = self.b.next_refresh(self.budget.interval);
+                let delay = next.saturating_duration_since(Instant::now());
                 if delay.is_zero() {
                     drop(g);
                     self.refresh()?;

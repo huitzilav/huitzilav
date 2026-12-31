@@ -105,6 +105,16 @@ impl Online {
         answer: Answer,
         prepare: impl FnOnce(&Arc<SharedReader>),
     ) -> Self {
+        Self::beside(script, config, answer, prepare, None)
+    }
+    /// Files may also come from `other`.
+    fn beside(
+        script: Script,
+        config: Config,
+        answer: Answer,
+        prepare: impl FnOnce(&Arc<SharedReader>),
+        other: Option<String>,
+    ) -> Self {
         let site = Arc::new(Site {
             script: Mutex::new(script),
             log: Mutex::default(),
@@ -126,7 +136,9 @@ impl Online {
             },
         ));
         prepare(&reader);
-        let allowed = move |url: &str| url.starts_with(&base);
+        let allowed = move |url: &str| {
+            url.starts_with(&base) || other.as_ref().is_some_and(|other| url.starts_with(other))
+        };
         let (p, monitor) = list_source(reader.clone(), config, allowed).unwrap();
         Self {
             film: Film { p },
@@ -384,6 +396,50 @@ fn busy_server_and_cut_segment() {
     let half = Script::vod("fmp4").files["seg2.m4s"].len() / 2;
     assert_eq!(cut.len(), 2);
     assert!(cut[1].text.contains(&format!("range: bytes={half}-\r\n")));
+}
+
+/// The files are at another host, where the first answer for each is cut. Whoever asks again begins at
+/// the server, which wants its login every time.
+#[test]
+fn a_cut_after_a_redirect() {
+    let films: [(fn() -> Script, &str); 4] = [
+        (|| Script::vod("fmp4"), "seg"),
+        (|| Script::vod("fmp4"), "m3u8"),
+        (|| Script::film("fmp4"), "m4s"),
+        (|| Script::film("fmp4"), "m3u8"),
+    ];
+    for (script, moved) in films {
+        let files = script().files;
+        let asked = Mutex::new(Vec::<String>::new());
+        let other = Server::new(None, move |request, out| {
+            if request.contains("x-session") {
+                return status(out, 500, "");
+            }
+            let name = request.split_whitespace().nth(1).unwrap();
+            let name = name.trim_start_matches('/').to_owned();
+            let mut answer = Vec::new();
+            range(request, &files[&name], &mut answer)?;
+            let mut asked = asked.lock().unwrap();
+            if !asked.contains(&name) {
+                answer.truncate(answer.len() - 100);
+                asked.push(name);
+            }
+            out.write_all(&answer)
+        });
+        let base = other.url.trim_end_matches("file").to_owned();
+        let to = base.clone();
+        let answer: Answer = Box::new(move |name, _, request, out| {
+            if !request.contains("x-session: one") {
+                return Some(status(out, 401, ""));
+            }
+            let place = format!("Location: {to}{name}\r\n");
+            name.contains(moved).then(|| status(out, 302, &place))
+        });
+        let online = Online::beside(script(), Config::new(), answer, |_| {}, Some(base));
+        let calls = Session::new(script(), Config::new());
+        assert_eq!(describe(&online), describe(&calls), "{moved}");
+        assert_eq!(online.drain(), calls.drain(), "{moved}");
+    }
 }
 
 #[cfg(debug_assertions)]

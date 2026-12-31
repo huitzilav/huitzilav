@@ -104,7 +104,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D25 | Append window to version 2. Publish under the queue lock. Check flags and descriptor sizes. | window_lifetime, file_window, c_host |
 | PKS-D26 | With LIVE count dropped segments and use the moving end for seeks. | sliding_film, join_and_seek, listed_and_observed_end, tagged_join_and_wait |
 | PKS-D27 | With LIVE report a restart or changed tracks after the queue. Otherwise report unsupported. | restart_and_track_change |
-| PKS-D28 | With LIVE refresh only while full or behind. Ignore failures except restarts. | paused_refresh, paused_restart, refresh_race_200 |
+| PKS-D28 | With LIVE refresh only while full or behind. Ignore failures except restarts. Over our own network (PKS-D36) the list is asked for when RFC 8216 §6.3.4 says so, at most a second late: one target duration after the last request, or half of one if nothing new came. | paused_refresh, paused_restart, refresh_race_200, a_paused_film_looks_soon_enough |
 | PKS-D29 | Deliver queued packets before reporting a lost segment. Keep the window current for recovery by seek. | behind_and_recover |
 | PKS-D30 | Match ranges per list. Overlap sound and picture on open and seek. | sound_parity, overlapping_sound, sound_preparation_lifetime |
 | PKS-D31 | `info` tells how long the steps of opening a list took, all counted from the start of the open (HLS-D46). `state` counts the packets that were cut or rewritten and the times that were made up (MP4-D56), so that a log can show it when a film looks wrong. | basic, repairs_are_counted, made_up_times_are_counted |
@@ -112,7 +112,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D33 | A packet that was cut or rewritten lies in the host's memory like every other one. | repaired_packets_are_delivered |
 | PKS-D34 | Jump over the attachments of an MKV (MKV-D57). The interface has no call for them. | no_request_for_fonts |
 | PKS-D35 | Wake waiting threads for a packet only if the queue was empty: a read waits for nothing else, and each wake-up is a system call. The first tracks, the end, errors, seeks and cancellation always wake. | packets_and_resume, refresh_race_200, race_200 |
-| PKS-D36 | A list source has a network of one of two kinds, and the worker treats both alike: the host's calls, or a `SharedReader` (CAPI-D55). With the second one the film ends its own requests when it is cancelled, moved or released, and leaves the reader as it is. The engine prepares the sound by itself there, so SEPARATE_AUDIO changes nothing. | same_film_as_over_calls, growing_and_sliding_lists, waits_end_at_once, cancelled_and_moved_at_any_time |
+| PKS-D36 | A list source has a network of one of two kinds, and the worker treats both alike: the host's calls, or a `SharedReader` (CAPI-D55). With the second one the film ends its own requests when it is cancelled, moved or released, and leaves the reader as it is. The engine prepares the sound by itself there, so SEPARATE_AUDIO changes nothing. | same_film_as_over_calls, a_cut_after_a_redirect, growing_and_sliding_lists, waits_end_at_once, cancelled_and_moved_at_any_time |
 | PKS-D37 | Ask the app about every address of a list source before a request, the first one included, and refuse the film as unsupported if it says no. Report an HTTP status in `net_error` as it is and any other reason as a negative number, so that the two can't be mixed up. | refused_addresses, errors_and_what_comes_after |
 
 ## HLS queue details
