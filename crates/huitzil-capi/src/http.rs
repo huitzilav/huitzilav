@@ -6,7 +6,7 @@ use huitzil_core::{HintPriority, TransportHint};
 use huitzil_transport_http::{HttpClient, HttpErrorKind, Interrupter, SharedReader};
 use std::{
     sync::{Condvar, Mutex, RwLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 mod config;
 #[cfg(feature = "hls")]
@@ -263,10 +263,11 @@ pub(super) extern "C" fn huitzil_open_http(
         file.opening.wait(None)?;
         #[cfg(feature = "hls")]
         if file.opening.playlist.active() {
+            let asked = std::time::Instant::now();
             return file
                 .opening
                 .playlist
-                .open(file.reader.clone(), context, Instant::now(), out);
+                .open(file.reader.clone(), context, asked, out);
         }
         let interrupt = Interrupter::new();
         let view = file.reader.view(0).with_interrupter(interrupt.clone());

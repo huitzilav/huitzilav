@@ -3,6 +3,7 @@
 use super::playlist::{Download, Stop};
 use super::*;
 use huitzil_transport_http::TransportStats;
+use std::time::Instant;
 
 /// The lists and segments of one film. The reader's headers, login, retries and buffer count for all
 /// of them, and its outage switch cuts them. The reader itself isn't opened.

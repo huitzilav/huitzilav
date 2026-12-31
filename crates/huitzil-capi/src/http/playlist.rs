@@ -415,7 +415,8 @@ impl Session {
         let pending = self.start(uri, Wanted::List)?;
         self.receive(uri, pending, probe)
     }
-    /// A list that is cut may be another one by the time the rest comes, so it begins anew.
+    /// A list that is cut may be another one by the time the rest comes, so it begins anew, and at the
+    /// first address. Only the answer that counts says whether its files may see the login.
     fn receive(
         &self,
         uri: &str,
@@ -434,8 +435,11 @@ impl Session {
                 pending = self.start(uri, Wanted::List)?;
                 continue;
             }
+            let bytes = bytes?;
+            // Trust follows the entire chain from master to media to reloads.
+            self.trusted.set(source.part_trusted());
             return Ok(FetchedPlaylist {
-                bytes: bytes?,
+                bytes,
                 effective_uri: Some(source.final_url().to_owned()),
             });
         }
@@ -454,8 +458,6 @@ impl Session {
             self.request_error.set(segment);
         }
         let mut source = result?;
-        // Trust follows the entire chain from master to media to reloads.
-        self.trusted.set(source.part_trusted());
         let bytes = self.list_bytes(&mut source, probe);
         Ok((source, bytes))
     }
