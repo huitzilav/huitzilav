@@ -402,13 +402,17 @@ fn busy_server_and_cut_segment() {
 /// the server, which wants its login every time.
 #[test]
 fn a_cut_after_a_redirect() {
-    let films: [(fn() -> Script, &str); 4] = [
-        (|| Script::vod("fmp4"), "seg"),
-        (|| Script::vod("fmp4"), "m3u8"),
-        (|| Script::film("fmp4"), "m4s"),
-        (|| Script::film("fmp4"), "m3u8"),
-    ];
-    for (script, moved) in films {
+    // Whole files, and then the byte ranges of one.
+    for (ranges, moved) in [
+        (false, "seg"),
+        (false, "m3u8"),
+        (true, "m4s"),
+        (true, "m3u8"),
+    ] {
+        let script = || match ranges {
+            false => Script::vod("fmp4"),
+            true => Script::film("fmp4"),
+        };
         let files = script().files;
         let asked = Mutex::new(Vec::<String>::new());
         let other = Server::new(None, move |request, out| {

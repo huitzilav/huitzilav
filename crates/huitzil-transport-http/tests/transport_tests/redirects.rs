@@ -379,7 +379,7 @@ fn a_part_that_asks_again_shows_its_login_again() {
 /// Only a part whose own address came from another host never shows it.
 #[test]
 fn a_restricted_part_never_shows_its_login() {
-    let (mut b, script) = server();
+    let (b, script) = server();
     b.fail_503_times.store(1, Ordering::Release);
     let source = TestServer::start(b);
     let mut cfg = config(&source);
