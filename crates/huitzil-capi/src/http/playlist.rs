@@ -10,11 +10,13 @@ use std::{sync::OnceLock, time::Instant};
 mod parts;
 mod reload;
 mod segments;
-use parts::{Parts, Pending};
+use parts::{Parts, Pending, Wanted};
 use reload::Reload;
 pub(crate) use segments::{Fetcher, Stream};
 
 const MAGIC: &[u8; 7] = b"#EXTM3U";
+/// How often a list is asked for if its answers are cut (HTTP-D116).
+const LIST_TRIES: usize = 3;
 
 #[derive(Default)]
 pub(super) struct Download {
@@ -257,13 +259,13 @@ impl huitzil_hls::PlaylistFetcher for Loader<'_> {
         self.main.parts.sound.store(true, Ordering::Release);
         let audio = self.main.clone();
         let start = Instant::now();
-        let pending = audio.start(uri, false, false, None);
+        let pending = audio.start(uri, Wanted::List);
         self.sound = Some((audio, start, Some(pending)));
     }
     fn fetch(&mut self, uri: &str, sound: bool) -> Result<FetchedPlaylist, IoError> {
         if sound {
             let (session, _, pending) = self.sound.as_mut().ok_or(IoError::UnexpectedEof)?;
-            session.receive(pending.take().ok_or(IoError::UnexpectedEof)??, false)
+            session.receive(uri, pending.take().ok_or(IoError::UnexpectedEof)??, false)
         } else {
             self.start = Instant::now();
             self.main.fetch(uri, std::mem::take(&mut self.probe))
@@ -385,10 +387,41 @@ impl Session {
         Ok(list)
     }
     fn fetch(&self, uri: &str, probe: bool) -> Result<FetchedPlaylist, IoError> {
-        let pending = self.start(uri, false, false, None)?;
-        self.receive(pending, probe)
+        let pending = self.start(uri, Wanted::List)?;
+        self.receive(uri, pending, probe)
     }
-    fn receive(&self, pending: Pending, probe: bool) -> Result<FetchedPlaylist, IoError> {
+    /// A list that is cut may be another one by the time the rest comes, so it begins anew.
+    fn receive(
+        &self,
+        uri: &str,
+        mut pending: Pending,
+        probe: bool,
+    ) -> Result<FetchedPlaylist, IoError> {
+        let mut tries = 1;
+        loop {
+            let earlier = self.request_error.get();
+            let (source, bytes) = self.list(pending, probe)?;
+            let error = source.monitor().last_error();
+            let cut = bytes.is_err() && matches!(error, Some(HttpErrorKind::StreamLost { .. }));
+            if cut && tries < LIST_TRIES {
+                tries += 1;
+                self.request_error.set(earlier);
+                pending = self.start(uri, Wanted::List)?;
+                continue;
+            }
+            return Ok(FetchedPlaylist {
+                bytes: bytes?,
+                effective_uri: Some(source.final_url().to_owned()),
+            });
+        }
+    }
+
+    /// One answer, as far as it came.
+    fn list(
+        &self,
+        pending: Pending,
+        probe: bool,
+    ) -> Result<(HttpSource, Result<Vec<u8>, IoError>), IoError> {
         let segment = self.request_error.take();
         let result = self.wait(pending, false);
         // If the list is gone too, that explains the missing segment.
@@ -398,6 +431,11 @@ impl Session {
         let mut source = result?;
         // Trust follows the entire chain from master to media to reloads.
         self.trusted.set(source.part_trusted());
+        let bytes = self.list_bytes(&mut source, probe);
+        Ok((source, bytes))
+    }
+
+    fn list_bytes(&self, source: &mut HttpSource, probe: bool) -> Result<Vec<u8>, IoError> {
         let max = Limits::default().max_hls_playlist_bytes;
         let mut buf = [0; 8192];
         let mut bytes = Vec::new();
@@ -408,7 +446,7 @@ impl Session {
             } else {
                 (left + 1).min(buf.len() as u64) as usize
             };
-            let n = self.read(&mut source, bytes.len() as u64, &mut buf[..n])?;
+            let n = self.read(source, bytes.len() as u64, &mut buf[..n])?;
             if n as u64 > left {
                 return Err(self.fail(Status::Limit));
             }
@@ -426,12 +464,8 @@ impl Session {
                 return Err(self.fail(Status::Data));
             }
             if n == 0 {
-                break;
+                return Ok(bytes);
             }
         }
-        Ok(FetchedPlaylist {
-            bytes,
-            effective_uri: Some(source.final_url().to_owned()),
-        })
     }
 }

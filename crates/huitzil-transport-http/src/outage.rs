@@ -7,7 +7,8 @@ use std::sync::{
 };
 
 impl crate::SharedReader {
-    /// Simulate a connection loss for this file until disabled (only with debug assertions or the feature `outage`).
+    /// Simulate a connection loss for this file and its parts until disabled (only with debug assertions or the
+    /// feature `outage`).
     pub fn set_outage(&self, enabled: bool) {
         // Odd generations are offline. A toggle invalidates earlier connections.
         let _ = self
@@ -34,15 +35,15 @@ impl Drop for Guard {
 }
 
 impl Request {
-    pub fn begin(cancel: &crate::http::CancelInner) -> Result<Guard, ureq::Error> {
+    /// `None` during an outage.
+    pub fn new(cancel: &crate::http::CancelInner) -> Option<Self> {
         let generation = cancel.outage.load(Ordering::Acquire);
-        if generation & 1 != 0 {
-            return Err(ureq::Error::ConnectionFailed);
-        }
-        let request = cancel
-            .shared
-            .then(|| Self(cancel.outage.clone(), generation));
-        Ok(Guard(CURRENT.replace(request)))
+        (generation & 1 == 0).then(|| Self(cancel.outage.clone(), generation))
+    }
+
+    pub fn begin(cancel: &crate::http::CancelInner) -> Result<Guard, ureq::Error> {
+        let request = Self::new(cancel).ok_or(ureq::Error::ConnectionFailed)?;
+        Ok(Guard(CURRENT.replace(cancel.shared.then_some(request))))
     }
 
     pub fn current() -> Option<Self> {

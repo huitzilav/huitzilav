@@ -4,6 +4,8 @@
 use super::*;
 #[cfg(feature = "http2")]
 pub(crate) mod mux;
+mod resume;
+pub(crate) use resume::Resume;
 use std::sync::atomic::{AtomicBool, Ordering};
 use ureq::http::Uri;
 
@@ -11,6 +13,8 @@ pub(crate) struct Origin {
     pub parent: Arc<CancelInner>,
     pub uri: Uri,
     pub trusted: AtomicBool,
+    /// HTTP-D116.
+    pub resumes: AtomicBool,
 }
 
 impl HttpSource {
@@ -75,10 +79,13 @@ impl SharedReader {
             mode,
             cancel: Arc::new(CancelInner {
                 shared: true,
+                #[cfg(any(debug_assertions, feature = "outage"))]
+                outage: self.cancel.outage.clone(),
                 part: Some(Origin {
                     parent: self.cancel.clone(),
                     uri: origin,
                     trusted: AtomicBool::new(true),
+                    resumes: AtomicBool::new(false),
                 }),
                 ..CancelInner::new()
             }),
@@ -98,6 +105,15 @@ impl HttpPart {
     /// Which of two parts gets the open connection (HTTP-D105).
     pub fn set_turn(&mut self, turn: ConnectionTurn) {
         self.cfg.turn = Some(turn);
+    }
+
+    /// If the answer is cut, ask for the rest within `HttpConfig::retry` instead of reporting
+    /// `StreamLost` (HTTP-D116). For files that never change, like segments. A playlist may have
+    /// changed by then, and without a length or a tag nobody would notice.
+    pub fn resume_after_cut(&mut self) {
+        if let Some(part) = &self.cancel.part {
+            part.resumes.store(true, Ordering::Release);
+        }
     }
 
     /// Observe this part, including a failed open.

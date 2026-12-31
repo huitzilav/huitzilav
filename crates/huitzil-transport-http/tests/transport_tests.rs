@@ -6083,6 +6083,8 @@ mod direct;
 mod own;
 #[path = "transport_tests/parking.rs"]
 mod parking;
+#[path = "transport_tests/parts.rs"]
+mod parts;
 #[path = "transport_tests/shared.rs"]
 mod shared;
 

@@ -12,6 +12,7 @@ use crate::http::{
     AuthCoordinator, CancelInner, HttpFailure, InterruptInner, StatsInner, Validator,
     get_with_retry, parse_content_range,
 };
+use crate::part::Resume;
 use crate::{HttpConfig, HttpErrorKind};
 
 // HTTP-D53. Keep allocations small even when a large target is selected.
@@ -209,9 +210,12 @@ pub(crate) enum Start<'a> {
 
 impl StreamReader {
     /// Starts a forward-only (progressive) reader from an already-opened HTTP response (HTTP-D02, HTTP-D03).
+    /// `resume` lets it go on after a cut (HTTP-D116).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_progressive_response(
         resp: ureq::http::Response<ureq::Body>,
         expected_size: Option<u64>,
+        resume: Option<Box<Resume>>,
         cfg: &HttpConfig,
         stats: Arc<StatsInner>,
         cancel: Arc<CancelInner>,
@@ -220,6 +224,25 @@ impl StreamReader {
         let version = cancel
             .shared
             .then(|| Box::new(Validator::from_headers(resp.headers())));
+        let from = Forward {
+            reader: Some(Box::new(resp.into_body().into_reader())),
+            at: 0,
+            size: expected_size,
+            resume,
+        };
+        let mut stream = Self::start_forward(from, cfg, stats, cancel, interrupter)?;
+        stream.version = version;
+        Ok(stream)
+    }
+
+    /// Starts a forward-only reader at any point of an answer.
+    pub(crate) fn start_forward(
+        from: Forward,
+        cfg: &HttpConfig,
+        stats: Arc<StatsInner>,
+        cancel: Arc<CancelInner>,
+        interrupter: Arc<InterruptInner>,
+    ) -> Result<Self, IoError> {
         let cap = cfg.stream_buffer.max(1) as usize;
         let idle = (cancel.shared && cfg.idle_close_ms > 0)
             .then(|| Duration::from_millis(cfg.idle_close_ms.into()));
@@ -227,7 +250,7 @@ impl StreamReader {
             Mutex::new(StreamState {
                 stats: stats.clone(),
                 signal: None,
-                pos: 0,
+                pos: from.at,
                 buf: Pieces::default(),
                 history: 0,
                 limited: false,
@@ -246,17 +269,18 @@ impl StreamReader {
         let w_state = Arc::clone(&state);
         let w_stats = Arc::clone(&stats);
         let w_cancel = Arc::clone(&cancel);
+        let w_stop = Arc::clone(&stop_flag);
         let handle = thread::Builder::new()
             .name("hz-http-prog".into())
             .spawn(move || {
-                progressive_loop(resp, expected_size, cap, idle, w_state, w_stats, w_cancel);
+                progressive_loop(from, cap, idle, w_state, w_stats, w_cancel, &w_stop);
             })
             .map_err(|e| {
                 IoError::Other(format!("failed to spawn progressive reader thread: {e}"))
             })?;
         Ok(Self {
             capacity: cap,
-            version,
+            version: None,
             state,
             stats,
             cancel,
@@ -812,20 +836,49 @@ fn is_stopped(state: &(Mutex<StreamState>, Condvar), cancel: &CancelInner) -> bo
     lock.lock().unwrap_or_else(|e| e.into_inner()).stop
 }
 
+/// What comes on a forward-only stream.
+pub(crate) struct Forward {
+    /// `None` if the answer was cut and nobody has asked for the rest yet.
+    pub reader: Option<crate::cache::BodyReader>,
+    /// Where the next byte is in the file.
+    pub at: u64,
+    pub size: Option<u64>,
+    /// Without it, a cut ends the stream.
+    pub resume: Option<Box<Resume>>,
+}
+
+impl Forward {
+    /// Asks for the rest after a cut. False if there is none.
+    fn go_on(&mut self, stop: &AtomicBool) -> Result<bool, HttpFailure> {
+        let Some(resume) = &mut self.resume else {
+            // HTTP-D11, HTTP-D20, HTTP-D26, HTTP-D27: the host has to reopen.
+            let kind = HttpErrorKind::StreamLost { at: self.at };
+            return Err(HttpFailure::from_kind(kind));
+        };
+        self.reader = resume.go_on(self.at, stop)?;
+        self.size = resume.size();
+        Ok(self.reader.is_some())
+    }
+}
+
 fn progressive_loop(
-    resp: ureq::http::Response<ureq::Body>,
-    expected_size: Option<u64>,
+    mut from: Forward,
     capacity: usize,
     idle: Option<Duration>,
     state: Arc<(Mutex<StreamState>, Condvar)>,
     stats: Arc<StatsInner>,
     cancel: Arc<CancelInner>,
+    stop_flag: &AtomicBool,
 ) {
-    let mut reader = resp.into_body().into_reader();
     let mut chunk = vec![0u8; 64 * 1024];
-    let mut total_read = 0u64;
 
     loop {
+        let Some(reader) = &mut from.reader else {
+            match from.go_on(stop_flag) {
+                Ok(true) => continue,
+                end => return finish_stream(&state, end.map(|_| ())),
+            }
+        };
         let avail = match wait_for_buffer_space(capacity, idle, &state, &cancel) {
             SpaceWait::Ready(n) => n,
             SpaceWait::Stopped => return,
@@ -839,39 +892,20 @@ fn progressive_loop(
         };
         let max_read = avail.min(chunk.len());
         match stats.download(|| reader.read(&mut chunk[..max_read])) {
-            Ok(0) => {
-                // HTTP-D20, HTTP-D26: short body is never EOF; report StreamLost.
-                if let Some(exp) = expected_size
-                    && total_read < exp
-                {
-                    finish_stream(
-                        &state,
-                        Err(HttpFailure::from_kind(HttpErrorKind::StreamLost {
-                            at: total_read,
-                        })),
-                    );
-                } else {
-                    finish_stream(&state, Ok(()));
-                }
-                return;
+            // HTTP-D20, HTTP-D26: a short body is never EOF.
+            Ok(0) if from.size.is_none_or(|size| from.at >= size) => {
+                return finish_stream(&state, Ok(()));
             }
+            Ok(0) | Err(_) => from.reader = None,
             Ok(n) => {
-                total_read += n as u64;
+                from.at += n as u64;
                 stats.bytes_received.fetch_add(n as u64, Ordering::Relaxed);
+                if let Some(resume) = &mut from.resume {
+                    resume.progress(n as u64);
+                }
                 if !push_bytes(&chunk[..n], capacity, &state, &cancel) {
                     return;
                 }
-            }
-            Err(_) => {
-                // HTTP-D11, HTTP-D20, HTTP-D26, HTTP-D27: progressive stream dropped,
-                // truncated (missing final chunk), or stalled; report StreamLost for host reopen.
-                finish_stream(
-                    &state,
-                    Err(HttpFailure::from_kind(HttpErrorKind::StreamLost {
-                        at: total_read,
-                    })),
-                );
-                return;
             }
         }
     }

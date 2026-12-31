@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Multiplexed HTTP/2 and HTTP/3 transport for `HttpPart` (HLS playlists and segments), HTTP-D107.
-use super::HttpPart;
+use super::{HttpPart, Resume};
 use crate::h2::StreamError;
-use crate::http::InterruptInner;
+use crate::http::{InterruptInner, content_length};
 use crate::redirect::{self, MAX_REDIRECTS};
 use crate::{Backend, HttpErrorKind, HttpSource, Mode};
 use bytes::Bytes;
@@ -33,6 +33,10 @@ const CHECK: Duration = Duration::from_millis(25);
 /// starts at the first address again.
 pub(super) fn try_open(part: &HttpPart) -> Result<Option<HttpSource>, IoError> {
     if part.mode != Mode::Progressive || !part.cfg.http2 || part.cfg.proxy.is_some() {
+        return Ok(None);
+    }
+    #[cfg(any(debug_assertions, feature = "outage"))]
+    if crate::outage::Request::new(&part.cancel).is_none() {
         return Ok(None);
     }
     let Ok(url) = part.cfg.url.parse::<Uri>() else {
@@ -112,16 +116,15 @@ impl<'a> Opening<'a> {
     }
 
     fn source(self, uri: &Uri, stream: Stream, headers: &HeaderMap) -> HttpSource {
-        let size = headers
-            .get("content-length")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok());
-        let config = &self.part.client.config;
+        let size = content_length(headers);
+        let client = &self.part.client;
+        let config = &client.config;
         let patience = match config.stall_timeout_ms {
             0 => config.read_timeout_ms,
             ms => ms,
         };
-        let cancel = &self.part.cancel;
+        let (cancel, stats) = (&self.part.cancel, &self.part.stats);
+        let resume = Resume::new(&client.agent, &self.part.cfg, headers, stats, cancel);
         HttpSource {
             final_url: uri.to_string(),
             size,
@@ -134,8 +137,10 @@ impl<'a> Opening<'a> {
                 cancel: cancel.clone(),
                 interrupter: self.interrupter.clone(),
                 patience: Duration::from_millis(patience.into()),
+                resume,
+                cut: false,
             }),
-            stats: self.part.stats.clone(),
+            stats: stats.clone(),
             cancel: cancel.clone(),
             interrupter: self.interrupter,
         }

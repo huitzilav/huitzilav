@@ -35,6 +35,87 @@ fn failed_announcement_and_missing_segment() {
     }
 }
 
+/// HTTP-D116. The connection ends after half of the answer.
+fn half(bytes: &[u8], out: &mut dyn Write) -> io::Result<()> {
+    let n = bytes.len();
+    write!(out, "HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n")?;
+    out.write_all(&bytes[..n / 2])
+}
+
+/// A segment goes on where it was cut. The list may be another one by then, so it begins anew.
+#[test]
+fn cut_answers() {
+    let data = files("ts_vod");
+    let remote = data.clone();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let s = Server::new(None, move |r, w| {
+        let from = r.lines().find_map(|l| l.strip_prefix("range: "));
+        let mut log = log.lock().unwrap();
+        let request = (path(r).to_owned(), from.map(str::to_owned));
+        let again = log.iter().any(|(name, _)| *name == request.0);
+        log.push(request);
+        drop(log);
+        if again {
+            return serve(&remote, r, w);
+        }
+        let bytes = &remote[path(r)];
+        if path(r) == "index.m3u8" {
+            // As long as the other one, without any address in it.
+            return half(
+                &[&b"#EXTM3U\n"[..], &vec![b'#'; bytes.len() - 8]].concat(),
+                w,
+            );
+        }
+        half(bytes, w)
+    });
+    let h = download(&url(&s), Default::default());
+    let f = film(h);
+    let local = reference(&data, &config());
+    playback::compare(&[local, f]);
+    let mut asked = asked.lock().unwrap().clone();
+    asked.sort();
+    let mut expected = Vec::new();
+    for (name, bytes) in &data {
+        if name == "index.m3u8" {
+            expected.extend([(name.clone(), None), (name.clone(), None)]);
+        } else if name.starts_with("seg") {
+            let rest = format!("bytes={}-", bytes.len() / 2);
+            expected.extend([(name.clone(), None), (name.clone(), Some(rest))]);
+        }
+    }
+    expected.sort();
+    assert_eq!(asked, expected);
+    let i = info(h);
+    assert_eq!((i.error, i.reconnects), (0, 3));
+    // SAFETY: Both films have reached the end.
+    unsafe {
+        huitzil_destroy(local);
+        huitzil_destroy(f);
+        huitzil_http_destroy(h);
+    }
+}
+
+#[test]
+fn a_list_that_is_always_cut() {
+    let data = files("ts_vod");
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let s = Server::new(None, move |r, w| {
+        count.fetch_add(1, Ordering::SeqCst);
+        half(&data[path(r)], w)
+    });
+    let h = download(&url(&s), Default::default());
+    // SAFETY: The download lives until the end.
+    unsafe {
+        let status = huitzil_open_http(h, null(), null(), &mut null_mut());
+        assert_eq!(status, HUITZIL_E_IO);
+        assert_eq!(info(h).error, HUITZIL_HTTP_UNREACHABLE);
+        huitzil_http_destroy(h);
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 3);
+}
+
 #[test]
 fn growing_and_reload_status() {
     let data = files("ts_vod");

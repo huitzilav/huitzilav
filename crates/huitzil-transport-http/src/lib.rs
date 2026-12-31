@@ -887,14 +887,13 @@ impl HttpSource {
                 )
                 .map_err(|e| e.into_io_and_record(&stats))?;
                 let final_url = ureq::ResponseExt::get_uri(&resp).to_string();
-                let size = resp
-                    .headers()
-                    .get("content-length")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.trim().parse().ok());
+                let size = http::content_length(resp.headers());
+                cfg.retry = playback;
+                let resume = part::Resume::new(&agent, &cfg, resp.headers(), &stats, &cancel);
                 let stream = StreamReader::from_progressive_response(
                     resp,
                     size,
+                    resume,
                     &cfg,
                     Arc::clone(&stats),
                     Arc::clone(&cancel),
@@ -1060,14 +1059,13 @@ impl HttpSource {
                     })
                 } else {
                     // HTTP-D02: server returned 200 (ignores Range); reuse response as progressive.
-                    let size = resp
-                        .headers()
-                        .get("content-length")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.trim().parse().ok());
+                    let size = http::content_length(resp.headers());
+                    cfg.retry = playback;
+                    let resume = part::Resume::new(&agent, &cfg, resp.headers(), &stats, &cancel);
                     let stream = StreamReader::from_progressive_response(
                         resp,
                         size,
+                        resume,
                         &cfg,
                         Arc::clone(&stats),
                         Arc::clone(&cancel),
@@ -1223,7 +1221,16 @@ impl ByteSource for HttpSource {
         match &mut self.backend {
             Backend::Progressive { stream } => stream.read_at(offset, buf),
             #[cfg(feature = "http2")]
-            Backend::Multiplexed(mux) => mux.read_at(offset, buf),
+            Backend::Multiplexed(mux) => match mux.read_at(offset, buf) {
+                Err(error) => {
+                    let Some(stream) = mux.go_on() else {
+                        return Err(error);
+                    };
+                    self.backend = Backend::Progressive { stream };
+                    self.read_at(offset, buf)
+                }
+                read => read,
+            },
             Backend::Ranged {
                 cache,
                 sequential,

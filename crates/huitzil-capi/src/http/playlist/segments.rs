@@ -54,9 +54,12 @@ impl Fetcher {
         turn: Option<ConnectionTurn>,
     ) -> Option<Announcement> {
         let previous = self.session.failure.take();
-        let pending = self
-            .session
-            .start(req.uri, req.byte_range.is_some(), true, turn);
+        let wanted = Wanted::Segment {
+            range: req.byte_range.is_some(),
+            ahead: true,
+            turn,
+        };
+        let pending = self.session.start(req.uri, wanted);
         self.session.failure.set(previous);
         pending.ok().map(|pending| Announcement {
             uri: req.uri.to_owned(),
@@ -95,9 +98,12 @@ impl Fetcher {
         req: &SegmentRequest<'_>,
         turn: Option<ConnectionTurn>,
     ) -> Result<Stream, IoError> {
-        let pending = self
-            .session
-            .start(req.uri, req.byte_range.is_some(), false, turn)?;
+        let wanted = Wanted::Segment {
+            range: req.byte_range.is_some(),
+            ahead: false,
+            turn,
+        };
+        let pending = self.session.start(req.uri, wanted)?;
         let source = self.session.wait(pending, false)?;
         Ok(Stream {
             session: self.session.clone(),

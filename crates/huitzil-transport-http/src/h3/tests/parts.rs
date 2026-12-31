@@ -3,8 +3,8 @@
 use super::*;
 use crate::h2::tests::reader::parts::{check_lost, check_part};
 use crate::{
-    HttpClient, HttpClientConfig, HttpConfig, HttpSource, Interrupter, Mode, SharedReader,
-    TlsRoots, TransportMonitor,
+    HttpClient, HttpClientConfig, HttpConfig, HttpErrorKind, HttpSource, Interrupter, Mode,
+    SharedReader, TlsRoots, TransportMonitor,
 };
 
 const SMALL: u64 = 16 << 10;
@@ -100,5 +100,6 @@ fn an_answer_that_nobody_reads_stays_within_its_buffer() {
 fn an_answer_that_ends_early_is_an_error() {
     let (server, client) = server();
     let (mut source, monitor) = part(&server, &client, "/short");
-    check_lost(&mut source, &monitor);
+    let why = HttpErrorKind::StreamLost { at: 600 };
+    check_lost(&mut source, &monitor, why);
 }

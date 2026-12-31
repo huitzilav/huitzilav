@@ -236,7 +236,8 @@ bytes share bandwidth with the probe even when the index is elsewhere.
 - **Stalls and idle:** `stall_timeout_ms` (default 20 s) is a per-socket-read timeout, never a whole-body limit
   (`HTTP-D27`). In `Sequential` mode, a paused full buffer closes after `idle_close_ms` (20 s) and reopens
   transparently (`HTTP-D25`). In `Progressive` mode, a dropped connection drains buffered bytes then reports
-  `HttpErrorKind::StreamLost` (`HTTP-D26`).
+  `HttpErrorKind::StreamLost` (`HTTP-D26`). After `HttpPart::resume_after_cut`, a part of `SharedReader` asks for the rest
+  by itself instead, within `HttpConfig::retry` (`HTTP-D116`).
 
 ---
 

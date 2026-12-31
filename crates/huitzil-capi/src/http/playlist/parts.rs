@@ -100,15 +100,27 @@ impl Drop for Pending {
     }
 }
 
-impl Session {
-    pub(super) fn start(
-        &self,
-        uri: &str,
+pub(super) enum Wanted {
+    /// May be different the next time.
+    List,
+    /// Always the same, so it can go on after a cut (HTTP-D116).
+    Segment {
+        /// Only a part of a file.
         range: bool,
+        /// Nobody waits for it yet.
         ahead: bool,
         turn: Option<ConnectionTurn>,
-    ) -> Result<Pending, IoError> {
+    },
+}
+
+impl Session {
+    pub(super) fn start(&self, uri: &str, wanted: Wanted) -> Result<Pending, IoError> {
         self.poll()?;
+        let same = matches!(wanted, Wanted::Segment { .. });
+        let (range, ahead, turn) = match wanted {
+            Wanted::Segment { range, ahead, turn } => (range, ahead, turn),
+            Wanted::List => (false, false, None),
+        };
         let mode = if range { Mode::Auto } else { Mode::Progressive };
         let mut state = self.parts.state.lock().unwrap();
         state.collect();
@@ -125,6 +137,9 @@ impl Session {
             .map_err(|_| self.fail(Status::Unsupported))?;
         if !self.trusted.get() {
             part.restrict_origin();
+        }
+        if same {
+            part.resume_after_cut();
         }
         if let Some(turn) = turn {
             part.set_turn(turn);

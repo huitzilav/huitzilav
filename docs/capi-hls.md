@@ -156,7 +156,7 @@ HTTP retries a 503 within the configured retry time. After a long gap, missing d
 | `huitzil_open` | `HUITZIL_E_UNSUPPORTED` for a playlist: it has no way to fetch segments |
 | `huitzil_open_hls` config | `format` must be 0 or `HUITZIL_FORMAT_HLS`. See [Start hint](#start-hint) for `start_time_us` |
 | `huitzil_format_info` | `seekable` 1. Duration is the listed sum once the list is complete, otherwise unknown |
-| `huitzil_read_packet` | As for files. After `HUITZIL_E_IO`, calling again resumes at the failed byte (HLS-D17). `pos` is `UINT64_MAX`, since no single file exists |
+| `huitzil_read_packet` | As for files. After `HUITZIL_E_IO`, calling again resumes at the failed byte (HLS-D17). With the library's own network, a segment that was cut first goes on by itself for up to `retry_ms` (HTTP-D116). `pos` is `UINT64_MAX`, since no single file exists |
 | `huitzil_seek` | `HUITZIL_OK` with the landing time, never `HUITZIL_NEEDS_REOPEN` |
 | `huitzil_resume` | `HUITZIL_E_UNSUPPORTED` |
 | Chapters and attachments | None |

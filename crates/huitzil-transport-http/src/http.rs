@@ -396,6 +396,11 @@ impl CancelInner {
     }
 }
 
+pub(crate) fn content_length(headers: &ureq::http::HeaderMap) -> Option<u64> {
+    let value = headers.get("content-length")?;
+    value.to_str().ok()?.trim().parse().ok()
+}
+
 /// Captured entity validators for `If-Range` and per-206 change detection (HTTP-D21).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Validator {
@@ -487,9 +492,11 @@ impl Validator {
     ) -> bool {
         // A Range request returning 200 OK instead of 206 means the validator failed or the
         // server sent a full replacement body.
-        if status == 200 {
-            return false;
-        }
+        status != 200 && self.matches(headers)
+    }
+
+    /// Whether these headers may belong to the same file.
+    pub(crate) fn matches(&self, headers: &ureq::http::HeaderMap) -> bool {
         if let Some(&expected_total) = self.total_size.get()
             && let Some(actual_total) = headers
                 .get("content-range")

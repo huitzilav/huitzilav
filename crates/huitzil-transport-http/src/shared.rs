@@ -149,6 +149,7 @@ impl SharedReader {
                     let stream = StreamReader::from_progressive_response(
                         *resp,
                         Some(size),
+                        None,
                         &cfg,
                         stats.clone(),
                         cancel.clone(),
@@ -408,6 +409,7 @@ impl SharedReader {
         *stream = StreamReader::from_progressive_response(
             resp,
             size,
+            None,
             &self.cfg,
             self.stats.clone(),
             self.cancel.clone(),

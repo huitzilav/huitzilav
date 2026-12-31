@@ -20,22 +20,25 @@ pub(super) struct History {
     window: AtomicU64,
     /// Where `/away` leads to.
     location: Mutex<String>,
+    /// Where the answers with the rest of something began.
+    places: Mutex<Vec<u64>>,
 }
 
 /// The status and how much is promised, sent before the first pause and sent in all.
 fn plan(path: &str, login: bool) -> (u16, u64, u64) {
     match path {
         "/endless" => (200, ENDLESS, ENDLESS),
-        "/short" | "/cut" | "/stall" => (200, PROMISED, CUT),
+        "/short" | "/cut" | "/stall" | "/gone" => (200, PROMISED, CUT),
         "/away" if login => (302, 0, 0),
         "/away" => (401, 0, 0),
         _ => (200, SMALL, SMALL),
     }
 }
 
+/// Here every answer is whole, and `/gone` isn't there.
 pub(super) fn classic(mut r: BufReader<Peer>, log: &Log) -> std::io::Result<()> {
     loop {
-        let (mut path, mut login) = (String::new(), false);
+        let (mut path, mut login, mut from) = (String::new(), false, None);
         loop {
             let mut line = String::new();
             if r.read_line(&mut line)? == 0 {
@@ -47,15 +50,34 @@ pub(super) fn classic(mut r: BufReader<Peer>, log: &Log) -> std::io::Result<()> 
             if path.is_empty() {
                 path = line.split(' ').nth(1).unwrap().to_owned();
             }
-            login |= line.to_lowercase().starts_with("x-login:");
+            let line = line.to_lowercase();
+            login |= line.starts_with("x-login:");
+            if let Some(v) = line.strip_prefix("range:") {
+                from = Some(range(v).0);
+            }
         }
-        let (status, promised, sent) = plan(&path, login);
+        let (status, size, _) = plan(&path, login);
+        if path == "/gone" {
+            r.get_mut()
+                .write_all(b"HTTP/1.1 404 No\r\nContent-Length: 0\r\n\r\n")?;
+            continue;
+        }
+        let at = from.unwrap_or(0);
+        if from.is_some() {
+            let last = size - 1;
+            let place = format!("Content-Range: bytes {at}-{last}/{size}\r\n");
+            log.parts.places.lock().unwrap().push(at);
+            write!(r.get_mut(), "HTTP/1.1 206 Rest\r\n{place}")?;
+        } else {
+            write!(r.get_mut(), "HTTP/1.1 {status} Answer\r\n")?;
+        }
         write!(
             r.get_mut(),
-            "HTTP/1.1 {status} Answer\r\nContent-Length: {promised}\r\nLocation: {}\r\n\r\n",
+            "Content-Length: {}\r\nLocation: {}\r\n\r\n",
+            size - at,
             log.parts.location.lock().unwrap()
         )?;
-        r.get_mut().write_all(&bytes(0, sent))?;
+        r.get_mut().write_all(&bytes(at, size))?;
         r.get_mut().flush()?;
     }
 }
@@ -100,6 +122,7 @@ impl Answer {
                 self.sent.get_or_insert_with(Instant::now);
                 return true;
             }
+            "/gone" => drop(self.stream.send_data(Bytes::new(), true)),
             _ => return self.path == "/stall",
         }
         false
@@ -184,7 +207,8 @@ impl Server {
         });
         let url = format!("https://{}{path}", self.addr);
         let mode = crate::Mode::Progressive;
-        let part = reader.part(&url, mode, false, Interrupter::new()).unwrap();
+        let mut part = reader.part(&url, mode, false, Interrupter::new()).unwrap();
+        part.resume_after_cut();
         let monitor = part.monitor();
         (part.open().unwrap(), monitor)
     }
@@ -206,8 +230,8 @@ pub(crate) fn check_part(source: &mut HttpSource, at: u64, n: u64, whole: bool) 
         assert_eq!(source.read_at(at + n, &mut [0]).unwrap(), 0);
     }
 }
-/// An answer that stops after `CUT` of `PROMISED` bytes. The error stays.
-pub(crate) fn check_lost(source: &mut HttpSource, monitor: &TransportMonitor) {
+/// An answer that stops after `CUT` of `PROMISED` bytes, and nobody has the rest. The error stays.
+pub(crate) fn check_lost(source: &mut HttpSource, monitor: &TransportMonitor, why: HttpErrorKind) {
     // A reset can overtake the last bytes.
     let (mut at, mut errors) = (0, 0);
     while errors < 2 {
@@ -221,8 +245,7 @@ pub(crate) fn check_lost(source: &mut HttpSource, monitor: &TransportMonitor) {
         }
     }
     assert!(at <= CUT);
-    let error = monitor.last_error();
-    assert_eq!(error, Some(HttpErrorKind::StreamLost { at }));
+    assert_eq!(monitor.last_error(), Some(why));
 }
 
 /// HTTP-D109: it takes neither the 30 s after which a request counts as lost nor another protocol.
@@ -266,13 +289,13 @@ fn a_connection_that_ran_into_a_timeout_is_closed() {
         }
     };
     closed(1);
-    let (mut source, monitor) = s.part("/stall", 1 << 20);
-    check_lost(&mut source, &monitor);
+    let (mut source, _) = s.part("/stall", 1 << 20);
+    check_part(&mut source, 0, PROMISED, true);
     drop(source);
     closed(2);
     s.fetch("/two");
-    // One of them for the first request over HTTP/1.1.
-    assert_eq!(s.log.accepted.load(Relaxed), 4);
+    // Two of them over HTTP/1.1: for the first answer, and for the rest of the second one.
+    assert_eq!(s.log.accepted.load(Relaxed), 5);
 }
 
 /// HTTP-D107: what a foreign host does over HTTP/1.1 says nothing about the first request.
@@ -352,16 +375,53 @@ fn a_server_without_http2_is_asked_once() {
     assert_eq!(s.log.accepted.load(Relaxed), 1);
 }
 
-/// HTTP-D111.
+/// HTTP-D111, HTTP-D116: the rest comes over HTTP/1.1, and the shared connection stays for the next ones.
 #[test]
-fn an_answer_that_ends_early_is_an_error() {
+fn an_answer_that_ends_early_goes_on() {
     let s = server(true, 3000);
     for path in ["/short", "/cut"] {
         let (mut source, monitor) = s.part(path, 1 << 20);
-        check_lost(&mut source, &monitor);
+        check_part(&mut source, 0, PROMISED, true);
+        let stats = monitor.stats();
+        // A reset can overtake the last bytes.
+        assert!(stats.bytes_received >= PROMISED && stats.reconnects == 1);
+        assert_eq!(monitor.last_error(), None);
     }
+    assert_eq!(s.log.parts.places.lock().unwrap()[0], CUT);
+    let (mut source, monitor) = s.part("/gone", 1 << 20);
+    check_lost(&mut source, &monitor, HttpErrorKind::NotFound);
     s.fetch("/one");
-    assert_eq!(s.log.accepted.load(Relaxed), 1);
+    assert_eq!(s.log.accepted.load(Relaxed), 2);
+}
+
+/// HTTP-D57: the network is gone at once, not only when the server was silent for too long.
+#[test]
+#[cfg(any(debug_assertions, feature = "outage"))]
+fn an_outage_cuts_a_part() {
+    let s = server(true, 30_000);
+    let reader = s.reader();
+    let interrupter = Interrupter::new();
+    let url = format!("https://{}/stall", s.addr);
+    let mode = crate::Mode::Progressive;
+    let mut part = reader.part(&url, mode, false, interrupter.clone()).unwrap();
+    part.resume_after_cut();
+    let mut source = part.open().unwrap();
+    check_part(&mut source, 0, CUT, false);
+    reader.set_outage(true);
+    let stop = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        interrupter.interrupt();
+        interrupter
+    });
+    let read = source.read_at(CUT, &mut [0]);
+    assert!(matches!(read, Err(IoError::Interrupted)), "{read:?}");
+    assert_eq!(s.log.classic.load(Relaxed), 0);
+    stop.join().unwrap().rearm();
+    reader.set_outage(false);
+    let start = Instant::now();
+    check_part(&mut source, CUT, PROMISED - CUT, true);
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(*s.log.parts.places.lock().unwrap(), [CUT]);
 }
 
 /// HTTP-D114: whoever waits for a silent server hears at once that nobody wants the answer any more,

@@ -4,6 +4,8 @@ use super::pool::PartSession;
 use crate::HttpErrorKind;
 use crate::h2::{Sink, StreamError};
 use crate::http::{CancelInner, HttpFailure, InterruptInner, StatsInner, Wait};
+use crate::part::Resume;
+use crate::stream::{Forward, StreamReader};
 use bytes::Bytes;
 use http::{HeaderMap, Request, StatusCode};
 use huitzil_core::IoError;
@@ -50,11 +52,20 @@ struct Limit {
     initial: usize,
     /// What the connection holds itself while there is no room here.
     held: usize,
+    #[cfg(any(debug_assertions, feature = "outage"))]
+    outage: Option<crate::outage::Request>,
 }
 impl Limit {
     fn room(&self, queued: usize) -> bool {
         let most = self.cancel.capacity(self.initial);
         queued < most.saturating_sub(self.held).max(1)
+    }
+    /// HTTP-D57. A simulated outage since the request.
+    fn cut(&self) -> bool {
+        #[cfg(any(debug_assertions, feature = "outage"))]
+        return self.outage.as_ref().is_none_or(|r| r.check().is_err());
+        #[cfg(not(any(debug_assertions, feature = "outage")))]
+        false
     }
 }
 
@@ -79,7 +90,10 @@ impl Sink for MuxSink {
     }
     fn data(&mut self, data: Bytes) -> bool {
         let mut r = self.shared.lock();
-        if r.left || data.is_empty() {
+        if self.limit.cut() {
+            r.done.get_or_insert(Err(StreamError::Lost));
+        }
+        if r.left || data.is_empty() || r.done.is_some() {
             return !r.left;
         }
         let n = data.len() as u64;
@@ -96,7 +110,7 @@ impl Sink for MuxSink {
         true
     }
     fn end(&mut self, result: Result<(), StreamError>) {
-        self.shared.lock().done = Some(result);
+        self.shared.lock().done.get_or_insert(result);
         self.shared.changed.notify_all();
     }
 }
@@ -129,6 +143,8 @@ impl Stream {
             cancel: cancel.clone(),
             initial: stream_buffer,
             held: session.stream_window as usize,
+            #[cfg(any(debug_assertions, feature = "outage"))]
+            outage: crate::outage::Request::new(cancel),
         };
         let sink = MuxSink {
             shared: shared.clone(),
@@ -160,7 +176,12 @@ impl Stream {
         limit: Duration,
         nothing: impl Fn(&Received) -> bool,
     ) -> MutexGuard<'_, Received> {
-        let stopped = || self.limit.cancel.is_cancelled() || self.interrupter.is_interrupted();
+        let cancel = &self.limit.cancel;
+        let stopped =
+            || cancel.is_cancelled() || self.interrupter.is_interrupted() || self.limit.cut();
+        // Nothing wakes a wait when an outage begins.
+        #[cfg(any(debug_assertions, feature = "outage"))]
+        let limit = limit.min(Duration::from_millis(25));
         let r = self.shared.lock();
         let changed = &self.shared.changed;
         let result = changed.wait_timeout_while(r, limit, |r| nothing(r) && !stopped());
@@ -170,6 +191,9 @@ impl Stream {
     /// Waits for the head of the answer. The error means that there won't be one.
     pub fn head(&self, limit: Duration) -> Option<Result<(StatusCode, HeaderMap), StreamError>> {
         let mut r = self.wait(limit, |r| r.head.is_none() && r.done.is_none());
+        if self.limit.cut() {
+            return Some(Err(StreamError::Lost));
+        }
         if let Some(head) = r.head.take() {
             return Some(Ok(head));
         }
@@ -181,7 +205,8 @@ impl Stream {
     fn next(&self, limit: Duration) -> Option<Result<Bytes, Result<(), StreamError>>> {
         let mut r = self.wait(limit, |r| r.chunks.is_empty() && r.done.is_none());
         let Some(chunk) = r.chunks.pop_front() else {
-            return r.done.map(Err);
+            let cut = self.limit.cut().then_some(Err(StreamError::Lost));
+            return r.done.or(cut).map(Err);
         };
         r.queued -= chunk.len();
         self.stats
@@ -225,6 +250,9 @@ pub(crate) struct MuxReader {
     pub(super) interrupter: Arc<InterruptInner>,
     /// How long nothing may come.
     pub(super) patience: Duration,
+    /// How it goes on after a cut (HTTP-D116).
+    pub(super) resume: Option<Box<Resume>>,
+    pub(super) cut: bool,
 }
 
 impl MuxReader {
@@ -280,8 +308,27 @@ impl MuxReader {
         }
     }
 
-    fn lost(&self) -> IoError {
-        let kind = HttpErrorKind::StreamLost { at: self.pos };
-        HttpFailure::from_kind(kind).into_io_and_record(&self.stream.stats)
+    fn lost(&mut self) -> IoError {
+        self.cut = true;
+        let failure = HttpFailure::from_kind(HttpErrorKind::StreamLost { at: self.pos });
+        match self.resume {
+            Some(_) => failure.io,
+            None => failure.into_io_and_record(&self.stream.stats),
+        }
+    }
+
+    /// Asks for the rest of an answer that was cut.
+    pub fn go_on(&mut self) -> Option<StreamReader> {
+        let mut resume = self.resume.take_if(|_| self.cut)?;
+        resume.progress(self.pos);
+        let cfg = resume.cfg.clone();
+        let from = Forward {
+            reader: None,
+            at: self.pos,
+            size: self.size,
+            resume: Some(resume),
+        };
+        let (stats, cancel) = (self.stream.stats.clone(), self.cancel.clone());
+        StreamReader::start_forward(from, &cfg, stats, cancel, self.interrupter.clone()).ok()
     }
 }
