@@ -294,12 +294,26 @@ fn play(
         huitzil_clear_interrupt(h);
     }
     for target in std::iter::once(None).chain(targets.into_iter().map(Some)) {
+        // After some of the skips one track is off.
+        let off = target
+            .filter(|t| t & 1 != 0 && format.track_count > 0)
+            .map(|t| (t >> 2).unsigned_abs() as u32 % format.track_count);
+        let choose = || {
+            for i in 0..format.track_count {
+                let on = i32::from(Some(i) != off);
+                assert_eq!(huitzil_set_track_enabled(h, i, on), 0);
+            }
+        };
         if let Some(t) = target {
+            if t & 2 != 0 {
+                choose();
+            }
             before_seek();
             let mut landed = 0;
             if huitzil_seek(h, t, 0, &mut landed) == 2 {
                 reopen(h, landed);
             }
+            choose();
             for &(decoder, converter) in sounds.iter().filter(|(d, _)| !d.is_null()) {
                 assert_eq!(audio::huitzil_audio_reset(decoder), 0);
                 assert_eq!(convert::huitzil_converter_reset(converter), 0);
@@ -315,6 +329,7 @@ fn play(
             if huitzil_read_packet(h, &mut p) != 0 {
                 break;
             }
+            assert_ne!(Some(p.track), off);
             touch(p.side_data, p.side_data_count);
             decode(sounds[p.track as usize], &p);
             let (sub, track) = subtitles[p.track as usize];

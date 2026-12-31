@@ -3,7 +3,7 @@
 
 use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, Packet, TrackKind};
 use huitzil_hls::{
-    Error, HlsDemuxer, MediaPlaylist, OpenOptions, Playlist, SeekOutcome, SegmentFetcher,
+    Error, HlsDemuxer, MediaPlaylist, OpenOptions, Playlist, Reloaded, SeekOutcome, SegmentFetcher,
     SegmentRequest, SoundPlaylist, parse,
 };
 use libfuzzer_sys::fuzz_target;
@@ -72,6 +72,14 @@ impl SegmentFetcher for Fetch {
             return Err(IoError::Interrupted);
         }
         Ok(self.next.take())
+    }
+    /// Some of the lists come parsed (HLS-D50).
+    fn reload(&mut self) -> Result<Option<Reloaded>, IoError> {
+        let bytes = self.reload_playlist()?;
+        Ok(bytes.map(|bytes| match parse(&bytes, "list") {
+            Ok(Playlist::Media(p)) if bytes.len() % 2 == 0 => Reloaded::List(Box::new(p)),
+            _ => Reloaded::Bytes(bytes),
+        }))
     }
 }
 
