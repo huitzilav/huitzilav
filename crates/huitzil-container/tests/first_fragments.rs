@@ -104,6 +104,25 @@ fn the_rate_does_not_depend_on_how_the_file_arrives() {
     }
 }
 
+#[test]
+fn a_header_may_arrive_in_pieces() {
+    let expected = packets(&mut open(pieces(FILM, usize::MAX)));
+    for seekable in [false, true] {
+        for piece in 1..17 {
+            let mut source = pieces(FILM, piece);
+            source.seekable = seekable;
+            let mut d = open(source);
+            assert_eq!(video(&d).frame_rate, RATE, "{piece} {seekable}");
+            assert_eq!(packets(&mut d), expected);
+            // Also in front of `moov`, and that of a `uuid` box is longer.
+            let (kind, rest) = FILM.split_at(place(FILM, b"moov", 0));
+            let mut source = pieces(&[kind, &uuid(), rest].concat(), piece);
+            source.seekable = seekable;
+            assert_eq!(video(&open(source)).frame_rate, RATE, "{piece} {seekable}");
+        }
+    }
+}
+
 /// Only the first fragment is waited for, and nothing of its pictures.
 #[test]
 fn no_more_than_the_first_fragment_is_read() {

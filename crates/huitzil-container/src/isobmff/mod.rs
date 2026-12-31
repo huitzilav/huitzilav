@@ -819,6 +819,14 @@ fn parse_open_stream<S: ByteSource>(
                 }
                 buf_offset = box_offset;
                 rel = 0;
+                // Even a header can arrive in pieces. That of a `uuid` has up to 32 bytes.
+                let have = buf.len();
+                if have < 32 {
+                    buf.resize(32, 0);
+                    let more = box_offset.saturating_add(have as u64);
+                    let more = read_available_at(&mut source, more, &mut buf[have..])?;
+                    buf.truncate(have + more);
+                }
                 match parse_box_header_slice(&buf, 0) {
                     Some(h) => h,
                     None => return Err(Error::MissingMoov),
