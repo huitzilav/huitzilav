@@ -47,6 +47,15 @@ pub struct HttpPart {
 }
 
 impl SharedReader {
+    /// Whether a part for this address would show the login and the app's headers, unless it is
+    /// restricted (HTTP-D50).
+    pub fn shows_login_to(&self, url: &str) -> bool {
+        match (self.cfg.url.parse(), url.parse()) {
+            (Ok(origin), Ok(target)) => crate::redirect::trusted(&origin, &target),
+            _ => false,
+        }
+    }
+
     /// Prepare an HTTP(S) part. Origin headers follow HTTP-D50.
     /// The caller manages cancellation of each part separately from the file.
     pub fn part(

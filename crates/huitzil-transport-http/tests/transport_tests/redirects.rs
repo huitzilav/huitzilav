@@ -386,6 +386,9 @@ fn a_restricted_part_never_shows_its_login() {
     cfg.headers.extend(Provider::default().headers());
     let client = HttpClient::new(&Default::default()).unwrap();
     let reader = huitzil_transport_http::SharedReader::new(&client, cfg);
+    assert!(reader.shows_login_to(&source.url().replace("/media", "/other?a")));
+    assert!(!reader.shows_login_to("http://other.test/media"));
+    assert!(!reader.shows_login_to("media"));
     let interrupter = huitzil_transport_http::Interrupter::new();
     let part = reader.part(&source.url(), Mode::Progressive, true, interrupter);
     let part = part.unwrap();

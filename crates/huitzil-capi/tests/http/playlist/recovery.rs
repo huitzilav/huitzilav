@@ -203,8 +203,9 @@ fn growing_and_reload_status() {
         .filter(|(name, _)| name == "index.m3u8")
         .map(|(_, sent)| *sent)
         .collect();
-    assert_eq!(lists, [true, true, false, false, false]);
-    assert!(headers.contains(&("seg2.ts".into(), false)));
+    // One answer from another host changes nothing for the list and what its own server names.
+    assert_eq!(lists, [true; 5]);
+    assert!(headers.contains(&("seg2.ts".into(), true)));
     assert!(times[1].duration_since(times[0]) >= Duration::from_millis(950));
     assert!(times[2].duration_since(times[1]) >= Duration::from_millis(450));
     // SAFETY: Both films have reached the end.

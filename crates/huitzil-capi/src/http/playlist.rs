@@ -43,7 +43,10 @@ struct Snapshot {
     loaded: LoadedPlaylist,
     reload: Reload,
     stats: Counters,
+    /// Whether the addresses in the list may see the login.
     trusted: bool,
+    /// Whether `uri` may. That stays as it was when the list was loaded.
+    own: bool,
     uri: String,
     live: bool,
     /// The latest answer, if it ends before the list in `loaded`.
@@ -57,10 +60,9 @@ impl Snapshot {
             return Ok(());
         }
         session.trusted.set(session.trusted.get() && self.trusted);
-        let response = session.fetch(&self.uri, false);
+        let list = session.reload(&self.uri, self.own, self.loaded.imports.as_ref());
         self.trusted = session.trusted.get();
-        let response = response?;
-        let list = session.parse_reload(&response, &self.uri, self.loaded.imports.as_ref())?;
+        let list = list?;
         self.reload.loaded(list.target_duration, reload::end(&list));
         self.publish(list);
         Ok(())
@@ -322,6 +324,7 @@ impl Snapshot {
             reload,
             stats: session.stats.get(),
             trusted: session.trusted.get(),
+            own: session.trusted.get(),
             live,
             stale: None,
             generation: 0,
@@ -339,6 +342,7 @@ pub(crate) struct Session {
     failure: Rc<Cell<Option<Status>>>,
     request_error: Rc<Cell<Option<HttpErrorKind>>>,
     opening: Rc<Cell<bool>>,
+    /// Whether what is asked for next may see the login (HTTP-D50).
     trusted: Cell<bool>,
 }
 
@@ -392,6 +396,29 @@ impl Session {
             None
         });
         result
+    }
+    /// CAPI-D43. Every request for a newer list begins at the list's own address, so another host that
+    /// gave an answer has no say in the next one. Only if it names addresses at the first server do
+    /// they go without the login, and so does everything else that the lists name from then on.
+    fn reload(
+        &self,
+        uri: &str,
+        own: bool,
+        imports: Option<&std::collections::BTreeMap<String, String>>,
+    ) -> Result<MediaPlaylist, IoError> {
+        let before = self.trusted.replace(own);
+        let list = self.fetch(uri, false);
+        let list = list.and_then(|response| self.parse_reload(&response, uri, imports));
+        let answer = self.trusted.replace(before);
+        let list = list?;
+        let named = |uri: &str| self.reader.shows_login_to(uri);
+        let mut segments = list.segments.iter();
+        if !answer
+            && segments.any(|s| named(&s.uri) || s.map.as_ref().is_some_and(|m| named(&m.uri)))
+        {
+            self.trusted.set(false);
+        }
+        Ok(list)
     }
     fn parse_reload(
         &self,

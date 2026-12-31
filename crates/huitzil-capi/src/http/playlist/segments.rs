@@ -21,6 +21,8 @@ pub(crate) struct Fetcher {
     ahead: Option<Announcement>,
     init: Option<Announcement>,
     uri: String,
+    /// Whether that address may see the login.
+    own: bool,
     imports: Option<BTreeMap<String, String>>,
     reload: Reload,
     cache: Arc<Mutex<Snapshot>>,
@@ -39,6 +41,7 @@ impl Fetcher {
             ahead: None,
             init: None,
             uri: snapshot.uri.clone(),
+            own: snapshot.own,
             imports: snapshot.loaded.imports.clone(),
             reload: snapshot.reload,
             cache,
@@ -181,10 +184,8 @@ impl SegmentFetcher for Fetcher {
             if !self.reload.begin(Instant::now()) {
                 return Ok(None);
             }
-            let response = self.session.fetch(&self.uri, false)?;
-            let list = self
-                .session
-                .parse_reload(&response, &self.uri, self.imports.as_ref())?;
+            let session = &self.session;
+            let list = session.reload(&self.uri, self.own, self.imports.as_ref())?;
             self.reload.loaded(list.target_duration, reload::end(&list));
             if list.media_sequence > self.origin {
                 // This film just observed the first slide on a previously growing list.

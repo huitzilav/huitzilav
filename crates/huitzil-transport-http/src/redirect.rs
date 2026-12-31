@@ -14,7 +14,7 @@ fn default_port(uri: &Uri) -> Option<u16> {
     }
 }
 
-fn trusted(original: &Uri, target: &Uri) -> bool {
+pub(crate) fn trusted(original: &Uri, target: &Uri) -> bool {
     let (Some(from), Some(to)) = (default_port(original), default_port(target)) else {
         return false;
     };

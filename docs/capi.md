@@ -265,7 +265,8 @@ Playlist and segment requests to an https address share one HTTP/2 or HTTP/3 con
 it ([HTTP-D107](rules/transport-http.md)), and otherwise reuse the client's HTTP/1.1 connections. Relative addresses use the final location after redirects. User-Agent follows every request.
 Other app headers and login stay with the original origin, including a same-host HTTPS upgrade under
 [HTTP-D50](rules/transport-http.md). Once a foreign server chooses an address, its redirects and playlist
-references cannot restore these headers or login, even on a return to the original server or a later reload.
+references cannot restore these headers or login, even on a return to the original server. A live or growing list is asked for
+at the address of its first answer, and that address gets the same headers every time, also after a reload that led to another server.
 One login covers simultaneous refusals. The next request uses any replacement headers.
 Each film can load two segments at once, so budget up to twice the configured read-ahead per film.
 Download counters include the playlists and all films. Size stays `UINT64_MAX`. There is no single file

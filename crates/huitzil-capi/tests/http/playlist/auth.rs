@@ -230,3 +230,70 @@ fn foreign_master_cannot_restore_headers_at_origin() {
         seen.clear();
     }
 }
+
+/// A newer list from another host names addresses at the first server. It must not choose what gets
+/// the login, but the list's own address still does.
+#[test]
+fn a_foreign_reload_cannot_pick_what_gets_the_login() {
+    let data = files("ts_vod");
+    let list = String::from_utf8(data["index.m3u8"].clone()).unwrap();
+    let list = list.replace("TARGETDURATION:2", "TARGETDURATION:1");
+    let growing = list.replace("TYPE:VOD", "TYPE:EVENT");
+    let first = growing.rsplit_once("#EXTINF:").unwrap().0.to_owned();
+    let base = Arc::new(std::sync::OnceLock::<String>::new());
+    let place = base.clone();
+    let foreign = Server::new(None, move |r, w| {
+        if r.contains("x-session:") {
+            return status(w, 403);
+        }
+        let named = format!("{}/seg", place.get().unwrap());
+        range(
+            r,
+            growing.replace("\nseg", &format!("\n{named}")).as_bytes(),
+            w,
+        )
+    });
+    let to = foreign.url.clone();
+    let record = Arc::new(Mutex::new(Vec::new()));
+    let log = record.clone();
+    let remote = data.clone();
+    let original = Server::new(None, move |r, w| {
+        let mut log = log.lock().unwrap();
+        let again = log.iter().any(|(name, _)| name == path(r));
+        log.push((path(r).to_owned(), r.contains("x-session: renewed")));
+        drop(log);
+        match path(r) {
+            "index.m3u8" if again => redirect(w, &to),
+            "index.m3u8" => range(r, first.as_bytes(), w),
+            _ => serve(&remote, r, w),
+        }
+    });
+    base.set(original.url.replace("/file", "")).unwrap();
+    let h = download(
+        &url(&original),
+        HttpRequest {
+            headers: &header(),
+            header_count: 1,
+            ..Default::default()
+        },
+    );
+    let f = film(h);
+    let local = reference(&data, &config());
+    let started = Instant::now();
+    playback::compare_retry(&[local, f], |n| {
+        assert!(started.elapsed() < TIMEOUT);
+        assert_eq!(n, HUITZIL_E_NOT_READY);
+        thread::park_timeout(Duration::from_millis(25));
+    });
+    // SAFETY: Both films have reached the end.
+    unsafe {
+        huitzil_destroy(local);
+        huitzil_destroy(f);
+        huitzil_http_destroy(h);
+    }
+    let seen = record.lock().unwrap();
+    let of = |name| seen.iter().filter(move |s| s.0 == name).map(|s| s.1);
+    assert!(of("index.m3u8").count() > 1 && of("index.m3u8").all(|sent| sent));
+    assert!(of("seg0.ts").all(|sent| sent));
+    assert!(of("seg2.ts").count() == 1 && of("seg2.ts").all(|sent| !sent));
+}
