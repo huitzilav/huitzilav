@@ -24,6 +24,8 @@ pub(super) struct Opening<S> {
     seen_info: bool,
     seen_chapters: bool,
     seen_attachments: bool,
+    /// The host doesn't want them (MKV-D57).
+    skip_attachments: bool,
     /// Attachments to read when all else is on its way, since each file in them can take a round
     /// trip (MKV-D50).
     postponed: Vec<u64>,
@@ -73,6 +75,7 @@ impl<S: ByteSource> Opening<S> {
             seen_info: false,
             seen_chapters: false,
             seen_attachments: false,
+            skip_attachments: options.skip_attachments,
             postponed: Vec::new(),
             start_time,
             late_index: options.late_index,
@@ -107,6 +110,7 @@ impl<S: ByteSource> Opening<S> {
                 ));
             };
             match hdr.id {
+                ID_ATTACHMENTS if self.skip_attachments => self.reader.skip(size)?,
                 ID_ATTACHMENTS
                     if self.start_time.is_some()
                         && size >= LONG_ATTACHMENTS
@@ -378,7 +382,7 @@ impl<S: ByteSource> Opening<S> {
             ID_INFO => !self.seen_info,
             ID_TRACKS => self.tracks_raw.is_none(),
             ID_CHAPTERS => !self.seen_chapters,
-            ID_ATTACHMENTS => !self.seen_attachments,
+            ID_ATTACHMENTS => !(self.seen_attachments || self.skip_attachments),
             ID_SEEK_HEAD => true,
             _ => false,
         }

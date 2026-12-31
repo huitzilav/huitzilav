@@ -223,6 +223,39 @@ fn a_subtitle_that_began_before_the_landing() {
     assert_eq!((code, landed), (OK, 1_001_000));
     assert_eq!(packets(&s), [(0, 1001), (1, 1000)]);
 }
+/// PKS-D34. The film opens and plays although nothing of its 2 MiB of fonts can be read.
+#[test]
+fn no_request_for_fonts() {
+    const FONTS: u64 = 2 << 20;
+    let place = |id: [u8; 4], last: bool| {
+        let mut places = SUB.windows(4).enumerate().filter(|(_, w)| *w == id);
+        let found = if last {
+            places.next_back()
+        } else {
+            places.next()
+        };
+        found.unwrap().0
+    };
+    let segment = place([0x18, 0x53, 0x80, 0x67], false) + 4;
+    let (fonts, tags) = (
+        place([0x19, 0x41, 0xa4, 0x69], true),
+        place([0x12, 0x54, 0xc3, 0x67], true),
+    );
+    let size = |n: u64| ((1 << 56) | n).to_be_bytes();
+    let mut film = [&SUB[..fonts + 4], &size(FONTS)].concat();
+    film.resize(film.len() + FONTS as usize, 0);
+    film.extend(&SUB[tags..]);
+    let length = (film.len() - segment - 8) as u64;
+    film[segment..segment + 8].copy_from_slice(&size(length));
+    let s = Session::new(&film, 0, 0, 0);
+    *s.1.missing.lock().unwrap() = fonts + 12..fonts + 12 + FONTS as usize;
+    s.open().unwrap();
+    assert_eq!(s.drain(), {
+        let s = Session::new(SUB, 0, 0, 0);
+        s.open().unwrap();
+        s.drain()
+    });
+}
 #[test]
 fn cancel_each_read() {
     for data in [MKV, MP4, FRAGMENTS] {

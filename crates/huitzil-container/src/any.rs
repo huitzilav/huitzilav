@@ -69,6 +69,10 @@ pub struct OpenOptions {
     /// Let the times of a TS go on if the clock of its program starts again, instead of handing
     /// over those of the file (TS-D50). For live streams that nobody seeks in.
     pub fold_clock_restarts: bool,
+    /// Jump over the attachments of an MKV, which are fonts most of the time (MKV-D57).
+    /// `attachments()` stays empty then. Each large file takes a round trip, so an app that never
+    /// asks for them starts sooner.
+    pub skip_attachments: bool,
 }
 
 macro_rules! open_format {

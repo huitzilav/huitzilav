@@ -270,6 +270,8 @@ impl<S: ByteSource> File<S> {
         options.start_time_us = Some(cfg.start_us);
         options.preserve_file_packets = true;
         options.late_index = true;
+        // PKS-D34
+        options.skip_attachments = true;
         let source = self.input.lock().unwrap().take().ok_or(INTERNAL)?;
         let seekable = source.seekable();
         // PKS-D32

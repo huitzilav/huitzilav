@@ -420,6 +420,31 @@ fn large_fonts_stay_on_the_server() {
     assert!(fonts < 5 * MIB, "{fonts}");
 }
 
+/// MKV-D57. Without them a film with fonts starts as fast as one without.
+#[test]
+fn skipped_fonts() {
+    for fonts in [(20, 300 * KIB), (10, 2 * MIB)] {
+        let film = Arc::new(Film::new(&Layout { fonts, ..long(300) }));
+        for start in [None, Some(600_000_000)] {
+            let source = Distant::new(film.clone(), SPEED, (128 * KIB, 0));
+            let mut options = OpenOptions::default();
+            options.start_time_us = start;
+            options.skip_attachments = true;
+            let mut d = try_open(&source, &options).unwrap();
+            assert!(d.attachments().is_empty());
+            if let Some(time) = start {
+                let landed_us = time;
+                assert_eq!(d.seek(time).unwrap(), SeekOutcome::Done { landed_us });
+            }
+            while d.read_packet().unwrap().unwrap().track_id != 1 {}
+            let (asked, trips) = (source.asked(0..film.cluster_at(0)), source.now());
+            eprintln!("{fonts:?} {start:?} {trips:.1} trips, {asked} bytes");
+            assert!(asked < 512 * KIB, "{asked}");
+            assert!(trips < if start.is_some() { 3.3 } else { 1.8 }, "{trips}");
+        }
+    }
+}
+
 /// Whichever read fails, the host hears about its own interrupts, and the next seek lands right
 /// (MKV-D39).
 #[test]
