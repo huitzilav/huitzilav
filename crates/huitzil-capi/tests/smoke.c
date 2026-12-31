@@ -282,7 +282,7 @@ int main(int argc, char **argv) {
     }
     assert(huitzil_has_capability("resident"));
     assert(HUITZIL_LANDING == 6 && huitzil_has_capability("landing"));
-    assert(huitzil_abi_version() == 65556 && huitzil_has_capability("start_hint") && huitzil_has_capability("mkv"));
+    assert(huitzil_abi_version() == 65557 && huitzil_has_capability("start_hint") && huitzil_has_capability("mkv"));
     assert(huitzil_destroy(NULL) == HUITZIL_OK);
     FILE *f = fopen(argv[1],"rb");
     assert(f && !fseek(f,0,SEEK_END));

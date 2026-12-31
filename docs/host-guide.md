@@ -186,7 +186,7 @@ Direct connections share the client’s address history and HTTP/1.1 TLS tickets
 
 For direct ranged files, set `cfg.own_connections = true` before constructing a `SharedReader`
 for the fast reader (HTTP-D62). The default is off. Each enabled file dials three
-connections, up to eight while one is too slow for the film (HTTP-D69), and budgets the stream target plus 16 MiB for cells. Reusing the client lets later
+connections, up to eight while one is too slow for the film (HTTP-D69), and budgets the stream target plus 16 MiB for cells. `history_bytes` lowers the 16 MiB on a device with little memory (HTTP-D115). Reusing the client lets later
 files use remembered opening sizes and avoid pipelining on incompatible servers. A configured
 proxy uses the normal reader. A server that ignores ranges uses progressive buffering. With
 `warm_open_connection` off, only one request goes out until the server has answered it.

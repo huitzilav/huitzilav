@@ -128,6 +128,9 @@ impl Client {
             cfg.plays_from = PlaysFrom::Middle;
         }
         cfg.stream_buffer = buffer(r.buffer_bytes);
+        if r.history_bytes != 0 {
+            cfg.history_bytes = r.history_bytes.min(cfg.history_bytes.into()) as u32;
+        }
         cfg.open_retry = Some(RetryPolicy {
             total_window_ms: default_ms(r.open_retry_ms, 15_000),
             ..Default::default()

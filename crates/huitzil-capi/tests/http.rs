@@ -419,6 +419,56 @@ fn interrupt_read() {
     }
 }
 
+/// CAPI-D54: a skip back by 8 MiB loads the film again only if less than that was to be kept.
+#[test]
+fn what_was_read_stays_as_long_as_the_host_wants() {
+    for (history_bytes, again) in [(0, false), (u64::MAX, false), (2 << 20, true)] {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (data, log) = (wave(), asked.clone());
+        let server = Server::new(None, move |r, out| {
+            let from = r.lines().find_map(|l| {
+                let (from, _) = l.strip_prefix("range: bytes=")?.split_once('-')?;
+                from.parse::<usize>().ok()
+            });
+            log.lock().unwrap().extend(from);
+            range(r, &data, out)
+        });
+        let h = download(
+            &server.url,
+            HttpRequest {
+                buffer_bytes: 1 << 20,
+                history_bytes,
+                ..Default::default()
+            },
+        );
+        let f = film(h);
+        // SAFETY: One thread owns the film and the download, and frees each packet.
+        unsafe {
+            let mut t = Track {
+                struct_size: size_of::<Track>() as _,
+                ..Default::default()
+            };
+            assert_eq!(huitzil_track_info(f, 0, &mut t), 0);
+            let (mut p, mut read) = (packet(), 0);
+            while read < 14 << 20 {
+                assert_eq!(huitzil_read_packet(f, &mut p), 0);
+                read += p.size;
+                assert_eq!(huitzil_packet_free(f, &mut p), 0);
+            }
+            asked.lock().unwrap().clear();
+            let us = (6_i64 << 20) * 1_000_000 / (i64::from(t.tb_den) * i64::from(t.channels) * 2);
+            assert_eq!(huitzil_seek(f, us, 0, &mut 0), 0);
+            assert_eq!(huitzil_read_packet(f, &mut p), 0);
+            assert_eq!(huitzil_packet_free(f, &mut p), 0);
+            let near = |at: &usize| (5 << 20..8 << 20).contains(at);
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.iter().any(near), again, "{history_bytes}: {asked:?}");
+            assert_eq!(huitzil_destroy(f), 0);
+            assert_eq!(huitzil_http_destroy(h), 0);
+        }
+    }
+}
+
 struct Trust {
     called: AtomicBool,
     der: Vec<u8>,

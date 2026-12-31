@@ -98,6 +98,7 @@ impl State {
         let mut state = Self {
             size,
             ahead,
+            history: memory::HISTORY,
             shortage: Default::default(),
             cells: Default::default(),
             spare: Vec::new(),
@@ -421,6 +422,7 @@ fn opening(
     let ahead = file.cancel.capacity(file.cfg.stream_buffer as usize) as u64;
     let connect = reader.get_ref().conn.rtt;
     let mut state = State::new(size, ahead, profile, connect, ask.sent);
+    state.keep(file.cfg.history_bytes);
     state.queue(0, ask);
     // The thread that reads the rest may start late, and this connection is not silent.
     state.answered(0, &ask, head.first_byte);

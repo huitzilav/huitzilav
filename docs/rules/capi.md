@@ -109,3 +109,9 @@ three of them off that saves about 30 % of the instructions, and it needs no mem
 and the other formats, HLS and forward-only MP4 read everything. What is read anyway is dropped at delivery and counted.
 Enabling a track again takes effect at the current place. A resumed film keeps the selection.
 See disabled_tracks.rs (the_others_stay_the_same, skips_land_at_the_same_place).
+
+## CAPI-D54 — How much stays for a skip back
+
+ABI 1.21 takes the first reserved number of `huitzil_http_request` for `history_bytes` (HTTP-D115). Zero, which older hosts pass, means 16 MiB as
+before, and more than that counts as 16 MiB. The size of the struct stays the same.
+See http.rs (what_was_read_stays_as_long_as_the_host_wants).

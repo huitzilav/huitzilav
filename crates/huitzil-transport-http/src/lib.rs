@@ -462,6 +462,10 @@ pub struct HttpConfig {
     pub urgent_fetch_threads: u32,
     /// Read-ahead buffer bound in `Sequential` and `Progressive` modes. Default: 16 MiB.
     pub stream_buffer: u32,
+    /// With `own_connections`: how much of what was read already stays in memory for a skip back,
+    /// beside the `stream_buffer`. From 1 to 16 MiB. Default: 16 MiB. Less saves memory on a small
+    /// device, but a skip back beyond it loads the film again (HTTP-D115).
+    pub history_bytes: u32,
     /// TCP/TLS connect timeout in milliseconds. Default: 10,000 ms.
     /// Ignored by [`HttpSource::open_with_client`] (taken from [`HttpClientConfig`]).
     pub connect_timeout_ms: u32,
@@ -521,6 +525,7 @@ impl fmt::Debug for HttpConfig {
             .field("fetch_threads", &self.fetch_threads)
             .field("urgent_fetch_threads", &self.urgent_fetch_threads)
             .field("stream_buffer", &self.stream_buffer)
+            .field("history_bytes", &self.history_bytes)
             .field("connect_timeout_ms", &self.connect_timeout_ms)
             .field("read_timeout_ms", &self.read_timeout_ms)
             .field("idle_close_ms", &self.idle_close_ms)
@@ -561,6 +566,7 @@ impl HttpConfig {
             fetch_threads: 2,
             urgent_fetch_threads: 6,
             stream_buffer: 16 * 1024 * 1024,
+            history_bytes: 16 * 1024 * 1024,
             connect_timeout_ms: 10_000,
             read_timeout_ms: 30_000,
             idle_close_ms: 20_000,

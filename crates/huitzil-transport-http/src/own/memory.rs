@@ -4,8 +4,8 @@ use super::*;
 
 /// So long nothing may be refused before more is loaded ahead again.
 const QUIET: Duration = Duration::from_secs(10);
-/// What was read already and stays for a jump back.
-const HISTORY: u64 = 16 << 20;
+/// What was read already and stays for a jump back, unless the host wants less (HTTP-D115).
+pub(super) const HISTORY: u64 = 16 << 20;
 const LEAST: u64 = 1 << 20;
 
 #[derive(Default)]
@@ -20,6 +20,10 @@ pub(super) struct Shortage {
 }
 
 impl State {
+    /// How much stays of what was read already.
+    pub(super) fn keep(&mut self, bytes: u32) {
+        self.history = u64::from(bytes).clamp(LEAST, HISTORY);
+    }
     /// What each reader may load ahead from now on.
     pub(super) fn resize(&mut self, ahead: u64) {
         (self.ahead, self.shortage.last) = (ahead, None);
@@ -29,9 +33,9 @@ impl State {
     /// How many cells there may be.
     pub(super) fn most(&self) -> usize {
         let history = match self.shortage.last {
-            None => HISTORY,
+            None => self.history,
             // It would grow until the next refusal.
-            Some(_) => (self.ahead / 4).clamp(LEAST, HISTORY),
+            Some(_) => (self.ahead / 4).clamp(LEAST, self.history),
         };
         ((self.ahead + history) / CELL) as usize
     }

@@ -147,6 +147,7 @@ pub(super) struct Coming {
 pub(super) struct State {
     pub(super) size: u64,
     pub(super) ahead: u64,
+    pub(super) history: u64,
     pub(super) shortage: memory::Shortage,
     pub(super) cells: Cells,
     /// Recycled `CELL`-sized buffers from normal eviction, cleared on shortage or resize.

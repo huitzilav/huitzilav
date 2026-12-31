@@ -121,3 +121,41 @@ fn excess_connections_unavailable() {
 fn excess_connections_forbidden() {
     limited(Limit::Status(403));
 }
+
+/// Reads 12 MiB. Returns how much of it stays in memory, and how many requests a skip back by 6 MiB takes.
+fn history(change: impl FnOnce(&mut HttpConfig)) -> (u64, u64) {
+    let mut b = server();
+    b.data = Arc::new(
+        (0..12 << 20)
+            .map(|i: usize| (i ^ (i >> 11)) as u8)
+            .collect(),
+    );
+    let srv = TestServer::start(b.clone());
+    let mut cfg = HttpConfig::new(srv.url());
+    cfg.own_connections = true;
+    cfg.stream_buffer = 1 << 20;
+    change(&mut cfg);
+    let reader = SharedReader::new(&HttpClient::new(&Default::default()).unwrap(), cfg);
+    reader.open().unwrap();
+    let read = |from: usize, to: usize| {
+        let (mut pos, mut out) = (from, vec![0; 64 << 10]);
+        while pos < to {
+            let n = reader.read_at(pos as u64, &mut out).unwrap();
+            assert_eq!(out[..n], b.data[pos..pos + n]);
+            pos += n;
+        }
+        reader.stats()
+    };
+    let before = read(0, b.data.len());
+    let after = read(6 << 20, 7 << 20);
+    (before.cached_bytes, after.requests - before.requests)
+}
+
+#[test]
+fn a_host_may_keep_less_of_what_was_read() {
+    let (kept, asked) = history(|_| ());
+    assert_eq!((kept, asked), (12 << 20, 0));
+    let (kept, asked) = history(|cfg| cfg.history_bytes = 2 << 20);
+    // At the end of the film nothing is left to load ahead, so its share holds what was read as well.
+    assert!(kept <= 3 << 20 && asked > 0, "{kept} {asked}");
+}

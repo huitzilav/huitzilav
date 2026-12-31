@@ -92,6 +92,36 @@ fn the_buffer_grows_back() {
     assert_eq!(s.ahead, 32 << 20);
 }
 
+#[test]
+fn a_host_may_keep_less_of_what_was_read() {
+    // Outside of the bounds the nearest one counts.
+    for (wanted, history) in [(0, 1 << 20), (4 << 20, 4 << 20), (u32::MAX, 16 << 20)] {
+        let mut s = ready(Instant::now());
+        s.keep(wanted);
+        for at in (0..64 << 20).step_by(CELL as usize) {
+            s.cursor(at);
+            s.reserve(at, at + CELL);
+            s.store(at, &vec![1; CELL as usize]);
+            s.trim();
+            assert!(s.cells.len() as u64 * CELL <= s.ahead + history);
+        }
+        // Without anything ahead its share is free for what was read.
+        let (end, kept) = (64 << 20, s.ahead + history - PINNED * CELL);
+        assert!(s.resident(end - kept, kept));
+        assert!(!s.has_cell(end - kept - CELL));
+        // With everything ahead only the history stays.
+        s.reserve(end, end + s.ahead);
+        for at in (end..end + s.ahead).step_by(CELL as usize) {
+            s.store(at, &vec![2; CELL as usize]);
+        }
+        s.cursor(end);
+        s.trim();
+        assert!(s.resident(end, s.ahead));
+        assert!(s.cells.len() as u64 * CELL <= s.ahead + history);
+        assert!(s.has_cell(end - CELL));
+    }
+}
+
 /// The system has 20 MiB for a film that could have 64 MiB, for its whole length.
 #[test]
 fn a_shortage_that_stays() {

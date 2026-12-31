@@ -1,6 +1,6 @@
 # C interface (`huitzil-capi`)
 
-The engine's C interface (ABI 1.20) includes a shared library, a static library and one hand-written header,
+The engine's C interface (ABI 1.21) includes a shared library, a static library and one hand-written header,
 [huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files on disk and [on the network](#files-from-the-network), [HLS](capi-hls.md), [sound decoders](#sound-decoders) and [subtitle drawing](#subtitle-drawing).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
 
@@ -289,7 +289,9 @@ Check the app's policy before allowing plain HTTP.
 
 The request allows 15 seconds of retries while opening and 120 seconds afterwards (`open_retry_ms`, `retry_ms`).
 Budget the read-ahead size plus up to 16 MiB per download for the fast reader. Set `buffer_bytes` at start or call
-`huitzil_http_set_buffer(file, bytes)` later. Zero selects 16 MiB and the maximum is 256 MiB.
+`huitzil_http_set_buffer(file, bytes)` later. Zero selects 16 MiB and the maximum is 256 MiB. The other 16 MiB hold what was read already, so that a
+short skip back needs no network. A device with little memory can lower them to as little as 1 MiB with `history_bytes`. 4 MiB is a good value there: ten seconds
+back then costs about one or two round trips.
 
 **Threads and login.** Client and download calls can run concurrently. Serialize each destroy with the app's other calls on that
 object. Both callbacks run on library threads, possibly before start returns. A Java host must attach the thread first.

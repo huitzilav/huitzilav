@@ -31,6 +31,9 @@ impl Model {
     fn open(size: u64, ahead: u64, profile: Profile) -> Self {
         let now = Instant::now();
         let mut s = State::new(size, ahead, profile, Duration::from_millis(10), now);
+        if ahead / CELL % 4 == 3 {
+            s.keep(2 << 20);
+        }
         if profile.waits() {
             s.opened(now);
         }
@@ -170,7 +173,7 @@ impl Model {
         };
         let before = known(&self.s);
         let next = self.s.next(self.now);
-        // At most 1 MiB of completed cells can be held, well below the history allowance.
+        // At most 1 MiB of completed cells can be held, below the smallest history here.
         if known(&self.s) != before {
             self.preserved(&complete);
         }

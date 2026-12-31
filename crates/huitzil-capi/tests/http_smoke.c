@@ -10,7 +10,8 @@
 _Static_assert(sizeof(huitzil_header)==16 && offsetof(huitzil_header,value)==8,"header");
 _Static_assert(sizeof(huitzil_bytes)==16 && offsetof(huitzil_bytes,size)==8,"bytes");
 LAYOUT(huitzil_client_config,80,accept_certificate,32,48);
-LAYOUT(huitzil_http_request,112,login,72,80);
+_Static_assert(offsetof(huitzil_http_request,login)==72,"login");
+LAYOUT(huitzil_http_request,112,history_bytes,80,88);
 LAYOUT(huitzil_http_info,144,download_us,88,96);
 #endif
 

@@ -503,6 +503,7 @@ impl Driver {
         self.losses = 0;
         self.planner = Planner::new(first.a.sent);
         let mut state = State::new(size, ahead, profile, link.rtt, first.a.sent);
+        state.keep(file.cfg.history_bytes);
         let took = h.first_byte.duration_since(first.a.sent);
         state.speed.answer(h.first_byte, took, Duration::MAX, 0);
         state.speed.suspect();

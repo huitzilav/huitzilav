@@ -561,7 +561,8 @@ pub struct HttpRequest {
     pub buffer_bytes: u64,
     pub opaque: Ptr,
     pub login: Option<extern "C" fn(Ptr, *mut http::Http)>,
-    pub reserved: [u64; 4],
+    pub history_bytes: u64,
+    pub reserved: [u64; 3],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

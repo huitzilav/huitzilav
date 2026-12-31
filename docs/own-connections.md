@@ -90,7 +90,7 @@ The first film after a pause gets no gain from this: 0.23 to 0.61 s until the fi
 
 **Storage**
 
-- 64 KiB cells, requested in runs. A cell is readable as soon as its first bytes are there. Limit: read-ahead target plus 16 MiB.
+- 64 KiB cells, requested in runs. A cell is readable as soon as its first bytes are there. Limit: read-ahead target plus 16 MiB, or less if the host wants that (HTTP-D115).
 - A request for a new place starts at the wanted byte (HTTP-D71, [line-speed.md](line-speed.md)), so its first cell can have a gap at the beginning. For a read in the gap that cell is
   missing. It is asked for again as a whole, also while the first request still brings it. Both may fill it then: bytes it already has are skipped, and if the older request is lost, the
   cell stays with the newer one.

@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* ABI 1.20. Zero initialize descriptors and set struct_size = sizeof(object)
+/* ABI 1.21. Zero initialize descriptors and set struct_size = sizeof(object)
  * including on outputs. Future trailing bytes are ignored. All pointers must
  * be aligned, live, and non-overlapping. Serialize calls except for huitzil_interrupt and the network calls below. Callbacks
  * must not throw, reenter (except huitzil_interrupt and login as below), or retain borrowed buffers. Keep opaque contexts
@@ -508,7 +508,9 @@ typedef struct huitzil_http_request {
     /* Optional. The server refused the login (401). Runs on a thread of the library: note it, return at
      * once and call huitzil_http_set_headers later, or call it here if the headers are ready. */
     void (*login)(void *opaque, huitzil_http *);
-    uint64_t reserved[4];
+    uint64_t history_bytes;                        /* ABI 1.21. How much of what was read already stays for a skip back,
+                                                    * beside buffer_bytes: 1 to 16 MiB, 0: 16 MiB */
+    uint64_t reserved[3];
 } huitzil_http_request;
 
 enum { HUITZIL_HTTP_CONNECTING, HUITZIL_HTTP_READY, HUITZIL_HTTP_FAILED, HUITZIL_HTTP_CLOSED };
