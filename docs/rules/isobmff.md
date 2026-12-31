@@ -68,6 +68,7 @@ Some sources name files that are not in this repository: `10_fragments.mp4`, `21
 | `MP4-D59` | Own choice (budget) | `read_bounded` also keeps to its budget with a picture that has waited for its time. | `waiting_pictures_keep_to_the_budget` |
 | `MP4-D60` | Own choice (last slice) | If cutting at a broken length (MP4-D56) would leave no slice, the packet stays as it is and isn't counted. | `a_picture_never_loses_its_only_slice` |
 | `MP4-D61` | Own choice (late Dolby Vision) | A Dolby Vision record of profile 7 or 8 is taken away if the first 8 packets have no RPU (Matroska too). The first RPU after that brings it back, because a film can begin with an HDR10 part. | `a_late_rpu_brings_the_record_back` |
+| `MP4-D62` | Own choice (tracks that are off) | Once a sample of an ignored track is jumped over, the pictures of that track that still wait for their time (MP4-D59) are dropped. Otherwise they would come first when the track is wanted again, maybe minutes later, and mix up the times of the new ones. | `a_picture_track_that_was_off_comes_back_without_old_pictures` |
 
 ### MP4-D40 — Decoder configuration at open
 

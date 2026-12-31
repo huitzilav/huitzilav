@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 #![cfg(feature = "isobmff")]
 use huitzil_container::{RepairStats, SeekOutcome, Timeline, any::AnyDemuxer, isobmff::Mp4Demuxer};
-use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, Packet};
+use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, Packet, TrackKind};
 
 /// 15 pictures with B-frames; the second film is the same one without its table of composition offsets.
 const REORDERED: &[u8] = include_bytes!("fixtures/reordered.mp4");
@@ -52,6 +52,45 @@ fn missing_composition_offsets_are_made_up_and_counted() {
     assert_eq!(times(&repaired), times(&expected));
     let bytes = |p: &[Packet]| -> Vec<Vec<u8>> { p.iter().map(|p| p.data.to_vec()).collect() };
     assert_eq!(bytes(&repaired), bytes(&expected));
+}
+
+/// MP4-D62. The pictures that wait for others are gone once the reader jumps over the next ones.
+#[test]
+fn a_picture_track_that_was_off_comes_back_without_old_pictures() {
+    let mut film = include_bytes!("fixtures/reordered_with_sound.mp4").to_vec();
+    let ctts = film.windows(4).position(|w| w == b"ctts").unwrap();
+    film[ctts..ctts + 4].copy_from_slice(b"free");
+    let expected = read(&film).0;
+    let (picture, sound) = (1, 2);
+    let film = Film(film, true);
+    let mut d = AnyDemuxer::open("mp4", film, HeapAllocator, Limits::default()).unwrap();
+    assert_eq!(d.tracks()[0].kind, TrackKind::Video);
+    let mut next = || d.read_packet().unwrap();
+    while next().unwrap().track_id != picture {}
+    d.ignore_payloads(vec![picture]);
+    let mut at = 0;
+    while at < 64_000 {
+        let p = d.read_packet().unwrap().unwrap();
+        // Those that were ready before still come.
+        if p.track_id == sound {
+            at = p.pts.unwrap();
+        }
+    }
+    d.ignore_payloads(vec![]);
+    let place = expected
+        .iter()
+        .find(|p| p.track_id == sound && p.pts == Some(at));
+    let place = place.unwrap().pos;
+    let mut pictures = 0;
+    while let Some(p) = d.read_packet().unwrap() {
+        assert!(p.pos > place, "{} at {place}", p.pos);
+        pictures += usize::from(p.track_id == picture);
+        // From the next keyframe on everything has its own time again.
+        if p.track_id == picture && pictures > 15 {
+            assert!(expected.contains(&p));
+        }
+    }
+    assert!(pictures > 15);
 }
 
 #[test]

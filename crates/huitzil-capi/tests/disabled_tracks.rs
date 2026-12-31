@@ -3,9 +3,10 @@
 use huitzil::ffi::*;
 use std::{ffi::c_void, ptr};
 
-const FILMS: [&[u8]; 4] = [
+const FILMS: [&[u8]; 5] = [
     include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_h264_aac.mkv"),
     include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_hevc_ac3_flac_vorbis.mkv"),
+    include_bytes!("../../huitzil-container/tests/fixtures/mkv/mkv_av1_opus.mkv"),
     include_bytes!("../../huitzil-container/tests/fixtures/tiny_h264_aac.mp4"),
     include_bytes!("../../huitzil-container/tests/fixtures/separate_moofs.mp4"),
 ];
@@ -21,7 +22,8 @@ extern "C" fn read(film: *mut c_void, at: u64, out: *mut u8, len: u64) -> i64 {
     }
 }
 
-type Sample = (u32, i64, Vec<u8>);
+/// The track and the time come first.
+type Sample = (u32, i64, [i64; 3], Vec<u8>);
 struct Film(*mut Handle, u32);
 impl Drop for Film {
     fn drop(&mut self) {
@@ -75,7 +77,8 @@ impl Film {
                     assert_eq!(code, HUITZIL_OK);
                     let data =
                         std::slice::from_raw_parts(p.data.cast::<u8>(), p.size as _).to_vec();
-                    let sample = (p.track, p.pts, data);
+                    let lengths = [p.duration, p.trim_start.into(), p.trim_end.into()];
+                    let sample = (p.track, p.pts, lengths, data);
                     assert_eq!(huitzil_packet_free(self.0, &mut p), HUITZIL_OK);
                     Some(sample)
                 }
@@ -127,6 +130,23 @@ fn the_others_stay_the_same() {
                 f.enable(on);
                 assert!(got == expected, "{tracks} {on:b} {off} {back}");
             }
+        }
+    }
+}
+
+/// A track that comes on right after a skip to the start is there from its first packet.
+#[test]
+fn a_track_can_come_on_after_a_skip_to_the_start() {
+    for film in &FILMS {
+        let full = Film::open(film);
+        full.seek(0);
+        let all = full.rest();
+        for on in 0..1 << full.1 {
+            let f = Film::open(film);
+            f.enable(on);
+            f.seek(0);
+            f.enable(u32::MAX);
+            assert!(f.rest() == all, "{on:b}");
         }
     }
 }

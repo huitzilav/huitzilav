@@ -2207,6 +2207,11 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
 
             if let Some(sample) = next_sample {
                 if self.reader.seekable() && self.ignored.contains(&sample.track_id) {
+                    // MP4-D62. What waits for the next pictures would come much later otherwise.
+                    let mut repairers = self.pts_repairers.iter_mut();
+                    if let Some((_, r)) = repairers.find(|(id, _)| *id == sample.track_id) {
+                        r.reset();
+                    }
                     self.advance_stbl(sample.track_id);
                     self.reader.check_aborted()?;
                     continue;

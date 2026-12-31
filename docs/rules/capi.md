@@ -105,10 +105,11 @@ Without the feature return −4. See convert_smoke.c.
 ## CAPI-D53 — Tracks that are off
 
 In MKV and seekable MP4 files jump over the packets of disabled tracks instead of reading and dropping them. With four sound tracks and
-three of them off that saves about 30 % of the instructions, and it needs no memory from the host. An MKV still reads its video track (MKV-D58),
+three of them off that saves about 30 % of the instructions, and it needs no memory from the host. An MKV still reads its first video track, or its first track if it has no video (MKV-D58),
 and the other formats, HLS and forward-only MP4 read everything. What is read anyway is dropped at delivery and counted.
-Enabling a track again takes effect at the current place. A resumed film keeps the selection.
-See disabled_tracks.rs (the_others_stay_the_same, skips_land_at_the_same_place).
+Enabling a track again takes effect at the current place, and right after a skip to the start from its first packet. A track that comes on in the middle has no
+lead-in to cut off, and brings no pictures from before the gap (MP4-D62). A resumed film keeps the selection.
+See disabled_tracks.rs (the_others_stay_the_same, skips_land_at_the_same_place, a_track_can_come_on_after_a_skip_to_the_start).
 
 ## CAPI-D54 — How much stays for a skip back
 

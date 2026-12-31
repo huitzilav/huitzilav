@@ -137,6 +137,13 @@ struct Approach {
     keyframe: Option<i64>,
 }
 
+/// A track whose blocks nobody wants (MKV-D58).
+struct Ignored {
+    track: u32,
+    /// Whether some were passed over since the last skip.
+    passed: bool,
+}
+
 struct Block {
     track: u32,
     rel_ts: i16,
@@ -182,7 +189,7 @@ pub struct MkvDemuxer<S, A> {
     segment_end: Option<u64>,
     first_cluster_offset: u64,
     first_times: Option<crate::FirstTimes>,
-    ignored: Vec<u32>,
+    ignored: Vec<Ignored>,
     tracks: Vec<Track>,
     pub(crate) pending_keyframes: crate::video_stream::PendingKeyframes,
     track_states: HashMap<u32, TrackState>,
@@ -375,10 +382,24 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
     }
 
     /// MKV-D58. A seek needs the keyframes of the primary track, so that one is always read.
-    pub(crate) fn ignore(&mut self, mut ids: Vec<u32>) {
+    pub(crate) fn ignore(&mut self, ids: Vec<u32>) {
         let primary = primary_track(self.tracks.iter());
-        ids.retain(|&id| Some(id) != primary);
-        self.ignored = ids;
+        let others = ids.into_iter().filter(|&id| Some(id) != primary);
+        let ignored = others.map(|track| Ignored {
+            track,
+            passed: false,
+        });
+        self.ignored = ignored.collect();
+    }
+
+    /// Another place comes next. `at_start`: the first packet of the file.
+    fn forget_place(&mut self, at_start: bool) {
+        for st in self.track_states.values_mut() {
+            st.reset_after_seek(at_start);
+        }
+        for i in &mut self.ignored {
+            i.passed = false;
+        }
     }
 
     pub fn chapters(&self) -> &[Chapter] {
@@ -627,6 +648,17 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
 
     /// Reads up to the landing keyframe and returns its time. An interrupted call can be repeated.
     fn land(&mut self, approach: Approach) -> Result<i64, Error> {
+        if approach.cluster_offset != self.first_cluster_offset {
+            return self.scan_to_keyframe(approach);
+        }
+        // MKV-D58. A track may come on right after this.
+        let ignored = std::mem::take(&mut self.ignored);
+        let landed = self.scan_to_keyframe(approach);
+        self.ignore(ignored.iter().map(|i| i.track).collect());
+        landed
+    }
+
+    fn scan_to_keyframe(&mut self, approach: Approach) -> Result<i64, Error> {
         let Approach {
             primary_id,
             cluster_offset,
@@ -642,9 +674,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         self.eof = false;
         self.needs_resync = false;
         self.post_seek_min_pts = None;
-        for st in self.track_states.values_mut() {
-            st.reset_after_seek(at_start);
-        }
+        self.forget_place(at_start);
 
         // 4. Advance to the primary track's landing keyframe (Decision 5).
         let mut landed_pts: Option<i64> = None;
@@ -703,7 +733,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                 offset: cluster_offset,
                 track: Some(primary_id),
             });
-            return self.land(Approach {
+            return self.scan_to_keyframe(Approach {
                 keyframe: None,
                 ..approach
             });
@@ -720,9 +750,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             self.pending_packets.clear();
             self.eof = false;
             self.needs_resync = false;
-            for st in self.track_states.values_mut() {
-                st.reset_after_seek(at_start);
-            }
+            self.forget_place(at_start);
             first_cluster_ts.or(first_pkt_pts).unwrap_or(0)
         };
         self.post_seek_min_pts = (!at_start).then_some(landed_ticks);
@@ -767,9 +795,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         self.post_seek_min_pts = None;
         self.unread = None;
         self.earlier.forget();
-        for st in self.track_states.values_mut() {
-            st.reset_after_seek(true);
-        }
+        self.forget_place(true);
 
         self.timeline_offset_ticks = match timeline {
             Timeline::Continues => 0,
@@ -845,7 +871,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                             .saturating_mul(2)
                             .saturating_add(BLOCK_GROUP_OVERHEAD),
                         |id| {
-                            !self.ignored.contains(&id)
+                            !self.ignored.iter().any(|i| i.track == id)
                                 && self
                                     .track_states
                                     .get(&id)
@@ -944,9 +970,8 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
                             self.trigger_resync(hdr.header_offset);
                             return Ok(true);
                         }
-                        if !self.pending_packets.is_empty() {
-                            return Ok(true);
-                        }
+                        // Also if nobody wants it, so that a seek can count what it reads.
+                        return Ok(true);
                     }
                     _ => {
                         let Some(size) = hdr.size else {
@@ -1075,7 +1100,13 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         block.flags = head[n + 2];
         self.reader.consume(n + 3);
         let len = size - n - 3;
-        if self.ignored.contains(&track) {
+        if let Some(i) = self.ignored.iter_mut().find(|i| i.track == track) {
+            // Should it be wanted again, it goes on in the middle of the film, as after a seek.
+            if !std::mem::replace(&mut i.passed, true)
+                && let Some(st) = self.track_states.get_mut(&track)
+            {
+                st.reset_after_seek(false);
+            }
             block.payload = BlockPayload::Skip;
             self.reader.skip(len as u64)?;
             return Ok(Some(block));
