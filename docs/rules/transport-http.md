@@ -208,3 +208,11 @@ nothing about its speed.
 After a skip the connection that is warm is asked for at least the first 512 KiB, so that the first picture doesn't wait for connections that have rested.
 
 Tests: `own::multiplex::tests::{one_request_tops_up_a_full_buffer,a_skip_with_several_connections_asks_at_least_first}`
+
+## HTTP-D114 — Interrupts of a shared part
+
+A thread that waits for an answer over HTTP/2 or HTTP/3 (HTTP-D107) sleeps until something comes, its time is up, or its download is cancelled or
+interrupted. It no longer looks every 25 ms, so a skip in the middle of a wait begins at once, and a wait costs no wake-ups. Cancelling sets the flag first and
+then takes the lock under which the wait looks at it, so that it can't come between the look and the sleep and be lost.
+
+Test: `parts::an_interrupt_ends_a_wait_at_once`

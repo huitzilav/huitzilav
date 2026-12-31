@@ -363,3 +363,63 @@ fn an_answer_that_ends_early_is_an_error() {
     s.fetch("/one");
     assert_eq!(s.log.accepted.load(Relaxed), 1);
 }
+
+/// HTTP-D114: whoever waits for a silent server hears at once that nobody wants the answer any more,
+/// also if that comes just when the wait begins.
+#[test]
+fn an_interrupt_ends_a_wait_at_once() {
+    const ROUNDS: u32 = 200;
+    let s = server(true, 30_000);
+    s.fetch("/one");
+    let interrupter = Interrupter::new();
+    let start = |path: &str| {
+        let url = format!("https://{}{path}", s.addr);
+        let reader = s.reader_with(|_| ());
+        let mode = crate::Mode::Progressive;
+        reader.part(&url, mode, false, interrupter.clone()).unwrap()
+    };
+    let part = start("/stall");
+    let cancel = part.cancel_handle();
+    let mut source = part.open().unwrap();
+    check_part(&mut source, 0, CUT, false);
+    // How long `wait` goes on after `stop`, which comes a little later each time.
+    let late = |i: u32, stop: &(dyn Fn() + Sync), wait: &mut dyn FnMut()| {
+        thread::scope(|scope| {
+            let stopped = scope.spawn(move || {
+                let begin = Instant::now();
+                while begin.elapsed() < Duration::from_micros((i % 50).into()) {}
+                let now = Instant::now();
+                stop();
+                now
+            });
+            wait();
+            let end = Instant::now();
+            end.saturating_duration_since(stopped.join().unwrap())
+        })
+    };
+    quick(Duration::from_secs(1), || {
+        let mut all = Duration::ZERO;
+        for i in 0..ROUNDS {
+            all += late(i, &|| interrupter.interrupt(), &mut || {
+                let read = source.read_at(CUT, &mut [0]);
+                assert!(matches!(read, Err(IoError::Interrupted)), "{read:?}");
+            });
+            interrupter.rearm();
+        }
+        (all, ())
+    });
+    let took = late(0, &|| cancel.cancel(), &mut || {
+        let read = source.read_at(CUT, &mut [0]);
+        assert!(matches!(read, Err(IoError::Aborted)), "{read:?}");
+    });
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    for i in 0..20 {
+        let part = start("/never");
+        let cancel = part.cancel_handle();
+        let mut part = Some(part);
+        let took = late(i, &|| cancel.cancel(), &mut || {
+            assert!(part.take().unwrap().open().is_err());
+        });
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+}

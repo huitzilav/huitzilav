@@ -25,6 +25,8 @@ use stream::Stream;
 
 /// How often a request goes to another connection after one that others used before.
 const TRIES: usize = 3;
+/// How often a request looks after another connection that is being made beside its own.
+const CHECK: Duration = Duration::from_millis(25);
 
 /// Try opening an `HttpPart` over a shared multiplexed HTTP/2 or HTTP/3 session.
 /// Returns `Ok(None)` when the request should fall back to the HTTP/1.1 `ureq` path, which then
@@ -181,7 +183,8 @@ impl<'a> Opening<'a> {
             let before = session.received();
             let buffer = self.part.cfg.stream_buffer as usize;
             let (cancel, stats) = (&self.part.cancel, &self.part.stats);
-            let sent = Stream::send(session.clone(), request, cancel, buffer, stats);
+            let interrupter = &self.interrupter;
+            let sent = Stream::send(session.clone(), request, cancel, interrupter, buffer, stats);
             let outcome = match &sent {
                 Some(stream) if reused => self.wait(stream, Some((&target, before)))?,
                 Some(stream) => self.wait(stream, None)?,
@@ -221,8 +224,16 @@ impl<'a> Opening<'a> {
         if kept.is_some() {
             session.ping();
         }
+        // Anything that comes, also just the answer to the ping, shows that it is the server that takes
+        // its time.
+        let doubtful = || kept.filter(|(_, before)| session.received() == *before);
         loop {
-            match stream.head() {
+            let silent = start.elapsed();
+            let mut limit = patience.saturating_sub(silent);
+            if doubtful().is_some() {
+                limit = limit.min(soon.checked_sub(silent).unwrap_or(CHECK));
+            }
+            match stream.head(limit) {
                 Some(Ok((status, headers))) => return Ok(Outcome::Answer(status, headers)),
                 Some(Err(StreamError::GoAway | StreamError::Lost)) => return Ok(Outcome::Gone),
                 Some(Err(_)) => return Ok(Outcome::Failed),
@@ -234,9 +245,7 @@ impl<'a> Opening<'a> {
                 session.retire();
                 return Ok(Outcome::Failed);
             }
-            // Anything that comes, also just the answer to the ping, shows that it is the server that
-            // takes its time.
-            let Some((target, _)) = kept.filter(|(_, before)| session.received() == *before) else {
+            let Some((target, _)) = doubtful() else {
                 continue;
             };
             if silent < soon {

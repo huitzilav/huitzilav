@@ -3,7 +3,7 @@
 use super::pool::PartSession;
 use crate::HttpErrorKind;
 use crate::h2::{Sink, StreamError};
-use crate::http::{CancelInner, HttpFailure, InterruptInner, StatsInner};
+use crate::http::{CancelInner, HttpFailure, InterruptInner, StatsInner, Wait};
 use bytes::Bytes;
 use http::{HeaderMap, Request, StatusCode};
 use huitzil_core::IoError;
@@ -11,9 +11,6 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-
-/// How often a wait looks whether anyone still wants it.
-const CHECK: Duration = Duration::from_millis(25);
 
 #[derive(Default)]
 struct Received {
@@ -36,6 +33,12 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Received> {
         self.received.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+impl Wait for Shared {
+    fn wake(&self) {
+        drop(self.lock());
+        self.changed.notify_all();
     }
 }
 
@@ -104,6 +107,7 @@ pub(super) struct Stream {
     id: usize,
     shared: Arc<Shared>,
     limit: Limit,
+    interrupter: Arc<InterruptInner>,
     stats: Arc<StatsInner>,
 }
 
@@ -113,10 +117,14 @@ impl Stream {
         session: Arc<PartSession>,
         request: Request<()>,
         cancel: &Arc<CancelInner>,
+        interrupter: &Arc<InterruptInner>,
         stream_buffer: usize,
         stats: &Arc<StatsInner>,
     ) -> Option<Self> {
         let shared = Arc::<Shared>::default();
+        let weak = Arc::downgrade(&shared);
+        cancel.waits.add(weak.clone());
+        interrupter.waits.add(weak);
         let limit = Limit {
             cancel: cancel.clone(),
             initial: stream_buffer,
@@ -141,18 +149,27 @@ impl Stream {
             id,
             shared,
             limit,
+            interrupter: interrupter.clone(),
             stats: stats.clone(),
         })
     }
 
-    /// Waits a moment for the head of the answer. The error means that there won't be one.
-    pub fn head(&self) -> Option<Result<(StatusCode, HeaderMap), StreamError>> {
+    /// Waits until something has come, or until nobody wants it any more (HTTP-D114).
+    fn wait(
+        &self,
+        limit: Duration,
+        nothing: impl Fn(&Received) -> bool,
+    ) -> MutexGuard<'_, Received> {
+        let stopped = || self.limit.cancel.is_cancelled() || self.interrupter.is_interrupted();
         let r = self.shared.lock();
-        let (mut r, _) = self
-            .shared
-            .changed
-            .wait_timeout_while(r, CHECK, |r| r.head.is_none() && r.done.is_none())
-            .unwrap_or_else(|e| e.into_inner());
+        let changed = &self.shared.changed;
+        let result = changed.wait_timeout_while(r, limit, |r| nothing(r) && !stopped());
+        result.unwrap_or_else(|e| e.into_inner()).0
+    }
+
+    /// Waits for the head of the answer. The error means that there won't be one.
+    pub fn head(&self, limit: Duration) -> Option<Result<(StatusCode, HeaderMap), StreamError>> {
+        let mut r = self.wait(limit, |r| r.head.is_none() && r.done.is_none());
         if let Some(head) = r.head.take() {
             return Some(Ok(head));
         }
@@ -160,14 +177,9 @@ impl Stream {
             .map(|end| Err(end.err().unwrap_or(StreamError::Lost)))
     }
 
-    /// The next bytes, or how the answer ended. `None` if nothing came for a moment.
-    fn next(&self) -> Option<Result<Bytes, Result<(), StreamError>>> {
-        let r = self.shared.lock();
-        let (mut r, _) = self
-            .shared
-            .changed
-            .wait_timeout_while(r, CHECK, |r| r.chunks.is_empty() && r.done.is_none())
-            .unwrap_or_else(|e| e.into_inner());
+    /// The next bytes, or how the answer ended. `None` if nothing came.
+    fn next(&self, limit: Duration) -> Option<Result<Bytes, Result<(), StreamError>>> {
+        let mut r = self.wait(limit, |r| r.chunks.is_empty() && r.done.is_none());
         let Some(chunk) = r.chunks.pop_front() else {
             return r.done.map(Err);
         };
@@ -250,7 +262,8 @@ impl MuxReader {
     fn receive(&mut self) -> Result<bool, IoError> {
         let until = Instant::now() + self.patience;
         loop {
-            match self.stream.next() {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.stream.next(left) {
                 Some(Ok(chunk)) => {
                     self.current = chunk;
                     return Ok(true);

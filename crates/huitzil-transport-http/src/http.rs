@@ -207,12 +207,43 @@ pub(crate) fn warm_connection(
         });
 }
 
+/// A wait that ends as soon as its download is cancelled or interrupted (HTTP-D114).
+#[cfg(feature = "http2")]
+pub(crate) trait Wait: Send + Sync {
+    /// Runs after the flag is set. It has to take the lock under which the wait looks at the flag,
+    /// or it could come between the look and the wait and be lost.
+    fn wake(&self);
+}
+
+#[cfg(feature = "http2")]
+#[derive(Default)]
+pub(crate) struct Waits(Mutex<Vec<std::sync::Weak<dyn Wait>>>);
+
+#[cfg(feature = "http2")]
+impl Waits {
+    pub fn add(&self, wait: std::sync::Weak<dyn Wait>) {
+        let mut waits = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        waits.retain(|w| w.strong_count() > 0);
+        waits.push(wait);
+    }
+    fn wake(&self) {
+        let waits = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let live: Vec<_> = waits.iter().filter_map(std::sync::Weak::upgrade).collect();
+        drop(waits);
+        for wait in live {
+            wait.wake();
+        }
+    }
+}
+
 /// Shared non-permanent sticky interrupt state (HTTP-D30).
 pub(crate) struct InterruptInner {
     generation: AtomicU64,
     armed: AtomicU64,
     lock: Mutex<()>,
     cv: Condvar,
+    #[cfg(feature = "http2")]
+    pub waits: Waits,
 }
 
 impl InterruptInner {
@@ -222,6 +253,8 @@ impl InterruptInner {
             armed: AtomicU64::new(0),
             lock: Mutex::new(()),
             cv: Condvar::new(),
+            #[cfg(feature = "http2")]
+            waits: Waits::default(),
         }
     }
 
@@ -231,6 +264,8 @@ impl InterruptInner {
 
     pub(crate) fn interrupt(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+        #[cfg(feature = "http2")]
+        self.waits.wake();
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         self.cv.notify_all();
     }
@@ -260,6 +295,8 @@ pub(crate) struct CancelInner {
     pub cancelled: AtomicBool,
     pub lock: Mutex<()>,
     pub cv: Condvar,
+    #[cfg(feature = "http2")]
+    pub waits: Waits,
 }
 
 impl CancelInner {
@@ -304,6 +341,8 @@ impl CancelInner {
             cancelled: AtomicBool::new(false),
             lock: Mutex::new(()),
             cv: Condvar::new(),
+            #[cfg(feature = "http2")]
+            waits: Waits::default(),
         }
     }
 
@@ -313,6 +352,8 @@ impl CancelInner {
 
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+        #[cfg(feature = "http2")]
+        self.waits.wake();
         if self.shared {
             self.login.close();
             let release = self
