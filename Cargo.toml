@@ -22,3 +22,11 @@ edition = "2024"
 license = "MPL-2.0"
 repository = "https://github.com/huitzilav/huitzilav"
 publish = false
+
+# A smaller C library to ship: docs/capi.md, "A small library". Panics still unwind, because
+# every C call catches them.
+[profile.release-dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

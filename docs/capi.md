@@ -3,6 +3,7 @@
 The engine's C interface (ABI 1.21) includes a shared library, a static library and one hand-written header,
 [huitzil.h](../crates/huitzil-capi/include/huitzil.h). It covers files on disk and [on the network](#files-from-the-network), [HLS](capi-hls.md), [sound decoders](#sound-decoders) and [subtitle drawing](#subtitle-drawing).
 Link with `-lhuitzil` on Unix (`libhuitzil.so` or `libhuitzil.a` on Linux). The Windows DLL is `huitzil.dll`.
+To ship it, [build the small library](#a-small-library).
 
 The header is the reference for layouts and numbers. This page explains the contracts and the reasons for them. The
 [rules](rules/capi.md) list each behaviour with its test, and the [architecture](architecture.md) describes the parts behind the interface.
@@ -39,7 +40,7 @@ Most calls return an `int32_t` status code, where 0 and above mean success.
 | `huitzil_open(io, alloc, config, out_handle)` | Opens with an automatic format or a forced one (`config.format`). Reads text sidecars in full and headers for other formats. Releases allocations on failure |
 | `huitzil_format_info(h, out)` | Format id, duration in µs, track/chapter/attachment counts, seekable |
 | `huitzil_track_info(h, index, out)` | One track (see "Track description") |
-| `huitzil_set_track_enabled(h, index, on)` | Whether packets of this track are delivered, from the current place on. MKV and seekable MP4 files jump over those of a disabled track. In other formats, and for the video of an MKV, they are read, dropped and counted |
+| `huitzil_set_track_enabled(h, index, on)` | Whether packets of this track are delivered, from the current place on. MKV and seekable MP4 files jump over those of a disabled track. In other formats, and for the first video track of an MKV (or its first track, without video), they are read, dropped and counted |
 | `huitzil_read_packet(h, out)` | Next packet, or `HUITZIL_END` |
 | `huitzil_packet_free(h, packet)` | Frees a packet or attachment from the engine's own heap |
 | `huitzil_deliver_earlier_subtitles(h, tracks, count)` | Before a Matroska seek, select track indices to get subtitles that began before the landing. They follow the first video packet with their original times. Pass NULL and zero to switch it off. An invalid index leaves the selection unchanged. Other formats and HLS ignore a valid selection. Capability `earlier_subtitles` is always present since ABI 1.14 (65550) |
@@ -487,6 +488,14 @@ even for a track that never used the renderer. A failed open leaves it with the 
 Check the capability `start_hint` and set `HUITZIL_START_HINT` to announce in `start_time_us` where playback will start. The library can then request
 the right bytes during open. The host still calls `huitzil_seek`. MP4 and Matroska take a time on the packet clock.
 HLS has its own capability and [counts differently](capi-hls.md#start-hint).
+
+## A small library
+
+`cargo build --profile release-dist -p huitzil-capi` builds the library for shipping, in `target/release-dist`. It is optimised as a whole and
+has no symbol table. For 64-bit ARM on Android it is 7.0 MB instead of 11.6 MB, or 8.1 MB for a normal release build without its symbols. In our measurements it was
+also 1 to 6 % faster. It takes longer to build, so use `--release` during development. Call stacks in crash reports then have no function names from the library.
+
+To save more, leave out what you don't need with `--no-default-features` and a list of `--features`.
 
 ## Rust hosts
 
