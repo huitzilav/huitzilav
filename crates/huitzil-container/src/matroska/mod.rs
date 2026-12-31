@@ -226,6 +226,21 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
         limits: Limits,
         options: &crate::any::OpenOptions,
     ) -> Result<Self, Error> {
+        let mut film = Self::open_header(source, allocator, limits, options)?;
+        if !film.reader.seekable() {
+            // Behind the header of the first cluster.
+            film.look_at_first_packets(film.reader.pos())?;
+        }
+        Ok(film)
+    }
+
+    /// Up to the first cluster.
+    fn open_header(
+        source: S,
+        allocator: A,
+        limits: Limits,
+        options: &crate::any::OpenOptions,
+    ) -> Result<Self, Error> {
         let mut opening = opening::Opening::new(source, limits, options)?;
         opening.walk()?;
         opening.follow_seek_heads()?;
@@ -368,9 +383,7 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
             });
         }
 
-        if !demuxer.reader.seekable() {
-            demuxer.first_times()?;
-        } else if !options.late_index {
+        if demuxer.reader.seekable() && !options.late_index {
             demuxer.adjust_cut_clip_duration()?;
         }
         Ok(demuxer)
@@ -773,7 +786,8 @@ impl<S: ByteSource, A: Allocator> MkvDemuxer<S, A> {
     /// Resumes demuxing from a new `source` with the given `Timeline` (Decision 5).
     pub fn resume(&mut self, source: S, timeline: Timeline) -> Result<(), Error> {
         // Open a temporary demuxer on `source` to validate tracks without mutating `self`.
-        let temp = MkvDemuxer::open(source, DummyAllocator, self.limits)?;
+        let options = Default::default();
+        let temp = MkvDemuxer::open_header(source, DummyAllocator, self.limits, &options)?;
         if !tracks_compatible(&self.tracks, &temp.tracks) {
             return Err(Error::NotContinuation);
         }

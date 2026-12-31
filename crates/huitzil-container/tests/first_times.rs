@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MP4-D30 and MP4-D63: the frame rate and the first times of a fragmented MP4 come from its first
-//! fragments, no matter in what pieces the file arrives.
+//! MP4-D30, MP4-D63 and MKV-D59: what an open learns from the first packets of a film, such as when
+//! its tracks begin, doesn't depend on the pieces in which the file arrives.
 #![forbid(unsafe_code)]
-#![cfg(feature = "isobmff")]
+#![cfg(all(feature = "isobmff", feature = "matroska"))]
 use huitzil_container::{
+    Timeline,
     any::OpenOptions,
     isobmff::{Error, Mp4Demuxer},
+    matroska::{self, MkvDemuxer},
 };
 use huitzil_core::{
     ByteSource, HeapAllocator, IoError, Limits, Packet, Rational, TrackKind, VideoParams,
@@ -30,6 +32,7 @@ struct Pieces {
     cut: usize,
     /// The first read that starts here or behind fails, once.
     fails_at: usize,
+    stopped: Rc<Cell<bool>>,
 }
 impl ByteSource for Pieces {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
@@ -54,6 +57,9 @@ impl ByteSource for Pieces {
     fn seekable(&self) -> bool {
         self.seekable
     }
+    fn aborted(&self) -> bool {
+        self.stopped.get()
+    }
 }
 
 fn pieces(data: &[u8], piece: usize) -> Pieces {
@@ -64,6 +70,7 @@ fn pieces(data: &[u8], piece: usize) -> Pieces {
         read: Rc::default(),
         cut: 0,
         fails_at: usize::MAX,
+        stopped: Rc::default(),
     }
 }
 type Film = Mp4Demuxer<Pieces, HeapAllocator>;
@@ -262,5 +269,133 @@ fn a_track_that_never_begins() {
         assert_eq!(times[0].starts[0].is_some(), found);
         assert!(times[0].starts[1].is_some());
         assert!(times.windows(2).all(|t| t[0] == t[1]));
+    }
+}
+
+type Mkv = MkvDemuxer<Pieces, HeapAllocator>;
+fn open_mkv(source: Pieces) -> Mkv {
+    MkvDemuxer::open(source, HeapAllocator, Limits::default()).unwrap()
+}
+fn mkv_packets(d: &mut Mkv) -> Vec<Packet> {
+    std::iter::from_fn(|| d.read_packet().unwrap()).collect()
+}
+const MKV: &[u8] = include_bytes!("fixtures/mkv/mkv_h264_aac.mkv");
+/// Where the first cluster starts.
+fn cluster(film: &[u8]) -> usize {
+    let id = [0x1f, 0x43, 0xb6, 0x75];
+    film.windows(4).position(|w| w == id).unwrap()
+}
+
+/// MKV-D59.
+#[test]
+fn an_mkv_says_the_same_however_it_arrives() {
+    let films: [&[u8]; 7] = [
+        MKV,
+        include_bytes!("fixtures/mkv/mkv_hevc_ac3_flac_vorbis.mkv"),
+        // Its first picture says how bright the film is.
+        include_bytes!("fixtures/mkv/hdr_in_picture.mkv"),
+        include_bytes!("fixtures/mkv/mkv_live_no_cues.mkv"),
+        include_bytes!("fixtures/mkv/mkv_laced_audio.mkv"),
+        include_bytes!("fixtures/mkv/mkv_zlib_comp.mkv"),
+        include_bytes!("fixtures/mkv/webm_vp9_opus.webm"),
+    ];
+    for (i, film) in films.into_iter().enumerate() {
+        let mut seekable = pieces(film, usize::MAX);
+        seekable.seekable = true;
+        let mut d = open_mkv(seekable);
+        let times = d.first_times().unwrap();
+        assert!(times.zero_us.is_some());
+        let tracks = d.tracks().to_vec();
+        let expected = mkv_packets(&mut open_mkv(pieces(film, usize::MAX)));
+        let first = cluster(film);
+        let near = (first - 4..film.len().min(first + 100)).step_by(3);
+        for cut in near.chain((first + 100..film.len()).step_by(film.len() / 40)) {
+            let mut source = pieces(film, usize::MAX);
+            source.cut = cut;
+            let mut d = open_mkv(source);
+            assert_eq!(d.first_times().unwrap(), times, "film {i} cut at {cut}");
+            assert_eq!(d.tracks(), tracks, "film {i} cut at {cut}");
+            assert_eq!(mkv_packets(&mut d), expected, "film {i} cut at {cut}");
+        }
+        let mut d = open_mkv(pieces(film, 100));
+        assert_eq!(d.first_times().unwrap(), times, "film {i}");
+        assert_eq!(mkv_packets(&mut d), expected, "film {i}");
+    }
+}
+
+#[test]
+fn an_mkv_with_a_track_that_never_begins() {
+    let first = cluster(MKV);
+    let cues = [0x1c, 0x53, 0xbb, 0x6b];
+    let cues = MKV.windows(4).rposition(|w| w == cues).unwrap();
+    let (mut header, clusters) = (MKV[..first].to_vec(), &MKV[first..cues]);
+    let mut replace = |old: &[u8], new: &[u8]| {
+        let at = header.windows(old.len()).position(|w| w == old).unwrap();
+        header[at + old.len()..][..new.len()].copy_from_slice(new);
+    };
+    // The number of the sound track, which no block has any more.
+    replace(&[0x5d, 0xd7, 0x81], &[9]);
+    // The segment goes on for as long as there is something.
+    replace(
+        &[0x18, 0x53, 0x80, 0x67],
+        &[1, 255, 255, 255, 255, 255, 255, 255],
+    );
+    let film = [header, clusters.repeat((3 << 20) / clusters.len())].concat();
+    let mut times = Vec::new();
+    for piece in [1000, 50_000, usize::MAX] {
+        let source = pieces(&film, piece);
+        let read = source.read.clone();
+        let mut d = open_mkv(source);
+        assert!(read.get() < first + (1 << 20) + 70_000, "{}", read.get());
+        times.push(d.first_times().unwrap());
+        assert_eq!(times[0].starts, [Some(0), None]);
+        assert!(mkv_packets(&mut d).iter().all(|p| p.track_id == 1));
+    }
+    assert!(times.windows(2).all(|t| t[0] == t[1]));
+}
+
+#[test]
+fn an_mkv_that_fails_while_it_is_read_on() {
+    let first = cluster(MKV);
+    for at in [first + 12, first + 40] {
+        let failing = || {
+            let mut source = pieces(MKV, usize::MAX);
+            (source.cut, source.fails_at) = (at, at);
+            source
+        };
+        let result = MkvDemuxer::open(failing(), HeapAllocator, Limits::default());
+        let error = result.err().unwrap();
+        assert!(matches!(error, matroska::Error::Io(IoError::Interrupted)));
+        // The film ends there.
+        let d = &mut open_mkv(pieces(&MKV[..at], usize::MAX));
+        while let Ok(Some(_)) = d.read_packet() {}
+        // Nobody asks for the times of a film that goes on, so nothing is read for them.
+        d.resume(failing(), Timeline::Continues).unwrap();
+    }
+}
+
+#[test]
+fn a_stop_ends_the_look_at_the_first_packets() {
+    let mut source = pieces(MKV, 100);
+    source.seekable = true;
+    let stopped = source.stopped.clone();
+    let mut d = open_mkv(source);
+    stopped.set(true);
+    let result = d.first_times();
+    assert!(matches!(result, Err(matroska::Error::Io(IoError::Aborted))));
+}
+
+/// On a connection that was opened to go on with the film, the first packets may be gone already.
+#[test]
+fn nobody_knows_the_first_times_once_they_have_passed() {
+    let mut source = pieces(MKV, usize::MAX);
+    source.seekable = true;
+    let mut d = open_mkv(source);
+    d.resume(pieces(MKV, usize::MAX), Timeline::Continues)
+        .unwrap();
+    for _ in 0..3 {
+        d.read_packet().unwrap().unwrap();
+        let times = d.first_times().unwrap();
+        assert_eq!((times.starts, times.zero_us), (vec![None; 2], None));
     }
 }

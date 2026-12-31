@@ -885,9 +885,10 @@ fn a_new_clock_in_a_live_stream() {
     assert!(highest_step(true) < 90_000);
 }
 
-/// MP4-D63. The times of a film that can't be skipped in must not depend on how its bytes arrive.
+/// MP4-D63, MKV-D59. The times of a film that can't be skipped in must not depend on how its bytes
+/// arrive.
 #[test]
-fn a_read_that_ends_at_a_fragment_changes_nothing() {
+fn a_read_that_ends_at_the_first_packets_changes_nothing() {
     let open = |film: &[u8], forward: bool, cut: usize| {
         let s = Session::input(film, 0, 0, 0, forward);
         s.1.cut.store(cut, SeqCst);
@@ -914,21 +915,35 @@ fn a_read_that_ends_at_a_fragment_changes_nothing() {
     let expected = open(&later, false, 0);
     assert!(expected.0.0 > 100_000 && expected.0.0 == expected.0.1);
     assert_eq!(expected.1[0].2, 24000);
-    for film in [&later, REORDERED_FRAGMENTS, FRAGMENTS] {
+    // The first cluster begins at 0.1 s.
+    let place = |film: &[u8], what: &[u8]| film.windows(what.len()).position(|w| w == what);
+    let mut later_mkv = MKV.to_vec();
+    let cluster = place(MKV, &[0x1f, 0x43, 0xb6, 0x75]).unwrap();
+    let time = place(&MKV[cluster..], &[0xe7, 0x81, 0]).unwrap();
+    later_mkv[cluster + time + 2] = 100;
+    assert_eq!(open(&later_mkv, false, 0).0, (100_000, 100_000));
+    for film in [
+        &later[..],
+        REORDERED_FRAGMENTS,
+        FRAGMENTS,
+        &later_mkv,
+        MULTI,
+        HDR_IN_PICTURE,
+    ] {
         let expected = open(film, false, 0);
         assert!(expected.1.iter().all(|t| t.1 != i64::MIN));
-        let moof = film.windows(4).position(|w| w == b"moof").unwrap() - 4;
-        let mdat = film.windows(4).position(|w| w == b"mdat").unwrap() - 4;
-        for cut in [
-            moof - 1,
-            moof,
-            moof + 7,
-            moof + 8,
-            moof + 60,
-            mdat,
-            mdat + 8,
-            mdat + 99,
-        ] {
+        let (first, data) = match place(film, b"moof") {
+            Some(moof) => (moof - 4, place(film, b"mdat").unwrap() - 4),
+            None => {
+                let first = place(film, &[0x1f, 0x43, 0xb6, 0x75]).unwrap();
+                (first, first + 40)
+            }
+        };
+        let near = [first - 1, first, first + 7, first + 8, first + 14];
+        for cut in near
+            .into_iter()
+            .chain([data - 8, data, data + 8, data + 99])
+        {
             assert_eq!(open(film, true, cut), expected, "{cut}");
         }
     }

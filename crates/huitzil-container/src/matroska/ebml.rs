@@ -534,6 +534,35 @@ impl<S: ByteSource> StreamReader<S> {
         Ok(self.buf_len)
     }
 
+    pub(super) fn aborted(&self) -> bool {
+        self.source.aborted()
+    }
+
+    /// Where the bytes in the buffer end.
+    pub(super) fn buffered_to(&self) -> u64 {
+        self.buf_offset + self.buf_len as u64
+    }
+
+    /// Adds the bytes that come next to the buffer without moving on. `false` at the end of the film.
+    pub(super) fn read_ahead(&mut self) -> Result<bool, IoError> {
+        if self.eof {
+            return Ok(false);
+        }
+        if self.source.aborted() {
+            return Err(IoError::Aborted);
+        }
+        let end = self.buf_len + READ_BUF_SIZE;
+        if self.buf.len() < end {
+            self.buf.resize(end, 0);
+        }
+        let next = self.buffered_to();
+        let n = (self.source).read_at(next, &mut self.buf[self.buf_len..end])?;
+        self.buf_len += n;
+        self.eof = n == 0;
+        self.account_read(n);
+        Ok(n > 0)
+    }
+
     fn account_read(&mut self, n: usize) {
         self.bytes_read_since_reset = self.bytes_read_since_reset.saturating_add(n as u64);
         if !self.sequential_emitted && self.bytes_read_since_reset >= SEQUENTIAL_THRESHOLD_BYTES {
