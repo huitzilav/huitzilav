@@ -185,7 +185,8 @@ impl SegmentFetcher for Fetcher {
                 return Ok(None);
             }
             let session = &self.session;
-            let list = session.reload(&self.uri, self.own, self.imports.as_ref())?;
+            let (list, ok) = session.reload(&self.uri, self.own, self.imports.as_ref())?;
+            session.trusted.set(trusted && ok);
             self.reload.loaded(list.target_duration, reload::end(&list));
             if list.media_sequence > self.origin {
                 // This film just observed the first slide on a previously growing list.
@@ -193,7 +194,7 @@ impl SegmentFetcher for Fetcher {
                 self.live = true;
                 if !snapshot.live {
                     snapshot.reload = self.reload;
-                    snapshot.trusted &= self.session.trusted.get();
+                    snapshot.trusted &= ok;
                     snapshot.publish(list);
                     self.generation = snapshot.generation;
                     if self.session.trusted.get() != trusted {

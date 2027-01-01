@@ -232,13 +232,14 @@ fn foreign_master_cannot_restore_headers_at_origin() {
 }
 
 /// A newer list from another host names addresses at the first server. It must not choose what gets
-/// the login, but the list's own address still does.
+/// the login, but the list's own address still does, as the third request for it shows.
 #[test]
 fn a_foreign_reload_cannot_pick_what_gets_the_login() {
     let data = files("ts_vod");
     let list = String::from_utf8(data["index.m3u8"].clone()).unwrap();
     let list = list.replace("TARGETDURATION:2", "TARGETDURATION:1");
-    let growing = list.replace("TYPE:VOD", "TYPE:EVENT");
+    let list = list.replace("TYPE:VOD", "TYPE:EVENT");
+    let growing = list.replace("#EXT-X-ENDLIST", "");
     let first = growing.rsplit_once("#EXTINF:").unwrap().0.to_owned();
     let base = Arc::new(std::sync::OnceLock::<String>::new());
     let place = base.clone();
@@ -259,12 +260,13 @@ fn a_foreign_reload_cannot_pick_what_gets_the_login() {
     let remote = data.clone();
     let original = Server::new(None, move |r, w| {
         let mut log = log.lock().unwrap();
-        let again = log.iter().any(|(name, _)| name == path(r));
+        let before = log.iter().filter(|(name, _)| name == path(r)).count();
         log.push((path(r).to_owned(), r.contains("x-session: renewed")));
         drop(log);
         match path(r) {
-            "index.m3u8" if again => redirect(w, &to),
-            "index.m3u8" => range(r, first.as_bytes(), w),
+            "index.m3u8" if before == 0 => range(r, first.as_bytes(), w),
+            "index.m3u8" if before == 1 => redirect(w, &to),
+            "index.m3u8" => range(r, list.as_bytes(), w),
             _ => serve(&remote, r, w),
         }
     });
@@ -293,7 +295,7 @@ fn a_foreign_reload_cannot_pick_what_gets_the_login() {
     }
     let seen = record.lock().unwrap();
     let of = |name| seen.iter().filter(move |s| s.0 == name).map(|s| s.1);
-    assert!(of("index.m3u8").count() > 1 && of("index.m3u8").all(|sent| sent));
+    assert!(of("index.m3u8").count() == 3 && of("index.m3u8").all(|sent| sent));
     assert!(of("seg0.ts").all(|sent| sent));
     assert!(of("seg2.ts").count() == 1 && of("seg2.ts").all(|sent| !sent));
 }

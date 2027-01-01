@@ -43,7 +43,7 @@ struct Snapshot {
     loaded: LoadedPlaylist,
     reload: Reload,
     stats: Counters,
-    /// Whether the addresses in the list may see the login.
+    /// Whether the addresses in these lists may see the login.
     trusted: bool,
     /// Whether `uri` may. That stays as it was when the list was loaded.
     own: bool,
@@ -54,15 +54,28 @@ struct Snapshot {
     generation: u64,
 }
 
+/// Every address in a list.
+fn named(list: &MediaPlaylist) -> impl Iterator<Item = &str> {
+    list.segments
+        .iter()
+        .flat_map(|s| {
+            let map = s.map.as_ref();
+            let keys = [s.key.as_ref(), map.and_then(|m| m.key.as_ref())];
+            let keys = keys.into_iter().flatten().filter_map(|k| k.uri.as_ref());
+            keys.chain(map.map(|m| &m.uri)).chain([&s.uri])
+        })
+        .map(String::as_str)
+}
+
 impl Snapshot {
     fn update(&mut self, session: &Session) -> Result<(), IoError> {
         if self.loaded.playlist.end_list || !self.reload.begin(Instant::now()) {
             return Ok(());
         }
+        let (list, trusted) = session.reload(&self.uri, self.own, self.loaded.imports.as_ref())?;
+        // The film may have seen other lists than these, and that is its own affair.
+        self.trusted &= trusted;
         session.trusted.set(session.trusted.get() && self.trusted);
-        let list = session.reload(&self.uri, self.own, self.loaded.imports.as_ref());
-        self.trusted = session.trusted.get();
-        let list = list?;
         self.reload.loaded(list.target_duration, reload::end(&list));
         self.publish(list);
         Ok(())
@@ -397,28 +410,22 @@ impl Session {
         });
         result
     }
-    /// CAPI-D43. Every request for a newer list begins at the list's own address, so another host that
-    /// gave an answer has no say in the next one. Only if it names addresses at the first server do
-    /// they go without the login, and so does everything else that the lists name from then on.
+    /// A newer list, and whether what it names may see the login (CAPI-D43). Every request for one
+    /// begins at the list's own address (`own`: whether that may), so another host that gave an answer
+    /// has no say in the next one. But it must not choose an address at the origin that gets the login.
     fn reload(
         &self,
         uri: &str,
         own: bool,
         imports: Option<&std::collections::BTreeMap<String, String>>,
-    ) -> Result<MediaPlaylist, IoError> {
+    ) -> Result<(MediaPlaylist, bool), IoError> {
         let before = self.trusted.replace(own);
         let list = self.fetch(uri, false);
         let list = list.and_then(|response| self.parse_reload(&response, uri, imports));
         let answer = self.trusted.replace(before);
         let list = list?;
-        let named = |uri: &str| self.reader.shows_login_to(uri);
-        let mut segments = list.segments.iter();
-        if !answer
-            && segments.any(|s| named(&s.uri) || s.map.as_ref().is_some_and(|m| named(&m.uri)))
-        {
-            self.trusted.set(false);
-        }
-        Ok(list)
+        let trusted = answer || !named(&list).any(|uri| self.reader.shows_login_to(uri));
+        Ok((list, trusted))
     }
     fn parse_reload(
         &self,
@@ -463,7 +470,7 @@ impl Session {
                 continue;
             }
             let bytes = bytes?;
-            // Trust follows the entire chain from master to media to reloads.
+            // Trust follows the entire chain from master to media.
             self.trusted.set(source.part_trusted());
             return Ok(FetchedPlaylist {
                 bytes,
