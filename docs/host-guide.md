@@ -72,7 +72,7 @@ every `HttpSource` through `HttpSource::open_with_client(&client, cfg, mode)` (`
 - Sharing cuts HLS start latency by avoiding a new TCP/TLS handshake per segment (measured on Plex at ~150 ms RTT:
   1.45 s → 0.93 s to first packet).
 - With `HttpConfig::http3`, the client learns which servers have HTTP/3 (HTTP-D84). Store what `http3_servers()` returns and hand it to `restore_http3_servers()` at the next start. Without that, the
-  first film after each start opens over HTTP/2, and so do those that follow it closely. The list names the servers that were used, so treat it like the rest of the user's data.
+  first film after each start opens over HTTP/2, and so do those that follow it closely. Playlists begin over HTTP/2 until HTTP/3 has shown that it is fast enough there, which is in that list too. The list names the servers that were used, so treat it like the rest of the user's data.
 - Cancellation (`CancelHandle`), `Interrupter`, `TransportMonitor`, headers, and `AuthProvider` stay strictly per
   source. Note that `open_with_client` uses the client's `tls_roots`, `certificate_check` and socket timeouts, ignoring those fields on
   `HttpConfig`.

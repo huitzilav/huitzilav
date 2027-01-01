@@ -65,7 +65,7 @@ enum Command {
 
 #[derive(Default)]
 struct Meter {
-    received: AtomicU64,
+    received: Arc<AtomicU64>,
     silence: AtomicU64,
     gap: AtomicU64,
 }
@@ -229,6 +229,11 @@ impl Session {
 
     pub fn received(&self) -> u64 {
         self.shared.meter.received.load(Relaxed)
+    }
+
+    /// The same number, for somebody who looks at it again and again.
+    pub fn counter(&self) -> Arc<AtomicU64> {
+        self.shared.meter.received.clone()
     }
 
     pub fn last_activity(&self) -> Instant {

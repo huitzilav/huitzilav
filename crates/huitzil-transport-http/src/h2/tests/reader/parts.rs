@@ -4,13 +4,17 @@
 use super::*;
 use crate::{HttpSource, Interrupter, TransportMonitor};
 use huitzil_core::{ByteSource, IoError};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 const SMALL: u64 = 16 << 10;
 const ENDLESS: u64 = 400 << 20;
+pub(crate) const LONG: u64 = 6 << 20;
 /// So much comes of an answer that ends too early, and so much was promised.
 const CUT: u64 = 600;
 const PROMISED: u64 = 1000;
+
+/// Here the server can send a part of it over HTTP/2.
+const PIECES: [&str; 4] = ["/piece", "/long", "/long/other", "/long/late"];
 
 #[derive(Default)]
 pub(super) struct History {
@@ -21,7 +25,9 @@ pub(super) struct History {
     /// Where `/away` leads to.
     location: Mutex<String>,
     /// Where the answers with the rest of something began.
-    places: Mutex<Vec<u64>>,
+    pub(super) places: Mutex<Vec<u64>>,
+    /// The server has found the rest of `/long/late`.
+    pub(super) found: AtomicBool,
     /// Paths over HTTP/2 in the order in which they were asked for.
     asked: Mutex<Vec<String>>,
 }
@@ -30,6 +36,7 @@ pub(super) struct History {
 fn plan(path: &str, login: bool) -> (u16, u64, u64) {
     match path {
         "/endless" => (200, ENDLESS, ENDLESS),
+        path if path.starts_with("/long") => (200, LONG, LONG),
         "/short" | "/cut" | "/stall" | "/gone" => (200, PROMISED, CUT),
         "/full" => (200, CUT, CUT),
         "/away" if login => (302, 0, 0),
@@ -161,22 +168,32 @@ pub(super) fn serve(
         log.requests.fetch_add(1, Relaxed);
         let path = req.uri().path().to_owned();
         log.parts.asked.lock().unwrap().push(path.clone());
-        if path == "/never" {
+        let asked = req.headers().get("range");
+        if path == "/never" || path == "/long/never" && asked.is_some() {
             held.push(response);
             continue;
+        }
+        while path == "/long/late" && asked.is_some() && !log.parts.found.load(Relaxed) {
+            thread::park_timeout(Duration::from_millis(5));
         }
         let (mut status, mut promised, mut end) =
             plan(&path, req.headers().contains_key("x-login"));
         let (mut at, mut place) = (0, String::new());
-        if let Some(asked) = req.headers().get("range").filter(|_| path == "/piece") {
+        if let Some(asked) = asked.filter(|_| PIECES.contains(&&*path)) {
+            let size = end;
             (at, end) = range(asked.to_str().unwrap());
+            end = end.min(size);
             (status, promised) = (206, end - at);
-            place = format!("bytes {at}-{}/{SMALL}", end - 1);
+            place = format!("bytes {at}-{}/{size}", end - 1);
+            log.parts.places.lock().unwrap().push(at);
         }
+        let tag = ["\"a\"", "\"b\""][usize::from(path == "/long/other")];
         let head = http::Response::builder()
             .status(status)
             .header("content-length", promised)
             .header("content-range", place)
+            .header("etag", tag)
+            .header("alt-svc", log.announced())
             .header("location", &*log.parts.location.lock().unwrap())
             .body(())
             .unwrap();

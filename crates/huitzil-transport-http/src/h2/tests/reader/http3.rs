@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! When a film uses HTTP/3, next to a server that speaks HTTP/2 or HTTP/1.1 over TCP (HTTP-D84
 //! and D85).
+use super::parts::{LONG, check_part};
 use super::*;
 use crate::h3::tests::reader::{Film, Mode as Quic};
+use crate::{HttpSource, TransportMonitor};
+use huitzil_core::ByteSource;
 use std::net::UdpSocket;
 use std::time::SystemTime;
 
@@ -396,7 +399,11 @@ fn parts_use_http2_and_upgrade_to_http3() {
     read_all(&mut s1, &expected);
     drop(s1);
 
-    // Wait for background HTTP/3 probe to confirm the server.
+    // The next one tries HTTP/3 beside it, now that it is known to be fast enough (HTTP-D119).
+    assert_eq!(part(&both), 0);
+    assert!(!confirmed(&both.tcp));
+    fast_enough(&both);
+    assert_eq!(part(&both), 0);
     wait("part http3 probe", || confirmed(&both.tcp));
 
     // Next two parts upgrade to HTTP/3 and multiplex concurrently over one QUIC session.
@@ -426,14 +433,21 @@ fn parts_use_http2_and_upgrade_to_http3() {
     assert_eq!(mon3.stats().http3_bytes, 16 << 10);
     assert_eq!(
         both.tcp.log.requests.load(Relaxed),
-        1,
+        3,
         "subsequent parts stayed off TCP"
     );
 }
 
-/// After a first part, which finds out that HTTP/3 works there.
+/// As if parts had shown that already.
+fn fast_enough(both: &Both) {
+    let (host, port) = address(&both.tcp);
+    both.tcp.client.alternatives.fast_enough(&host, port);
+}
+/// After the first parts, which find out that HTTP/3 works there.
 fn after_a_part_over_quic() -> Both {
     let both = Both::new(Mode::Normal, Quic::Normal);
+    part(&both);
+    fast_enough(&both);
     part(&both);
     wait("the handshake", || confirmed(&both.tcp));
     assert!(part(&both) > 0);
@@ -494,4 +508,129 @@ fn a_part_uses_http3_only_if_it_may() {
     let known = &both.tcp.client.alternatives;
     known.failed(&host, port, None, Instant::now());
     assert_eq!(part(&both), 0);
+}
+
+/// HTTP-D119: a server whose answers are fast over TCP and held back over HTTP/3, when HTTP/3 was just tried.
+struct HeldBack(Both);
+impl HeldBack {
+    fn new() -> Self {
+        let it = Self(Both::new(Mode::Parts, Quic::Normal));
+        it.whole("/one");
+        assert_eq!(it.0.quic.server.log.accepted.load(Relaxed), 0);
+        it.whole("/long");
+        it.whole("/one");
+        wait("the handshake", || confirmed(&it.0.tcp));
+        assert_eq!(it.0.quic.requests(), []);
+        it
+    }
+    fn open(&self, path: &str, resumes: bool, later: bool) -> (HttpSource, TransportMonitor) {
+        let url = format!("https://{}{path}", self.0.tcp.addr);
+        let mut cfg = HttpConfig::new(url.clone());
+        (cfg.http2, cfg.http3) = (true, true);
+        let reader = SharedReader::new(&self.0.tcp.client, cfg);
+        let (mode, interrupter) = (crate::Mode::Progressive, crate::Interrupter::new());
+        let mut part = reader.part(&url, mode, false, interrupter).unwrap();
+        if resumes {
+            part.resume_after_cut();
+        }
+        // Only such a part tries HTTP/3.
+        if later {
+            part.leave_spares(&Default::default());
+        }
+        let monitor = part.monitor();
+        (part.open().unwrap(), monitor)
+    }
+    /// What came over HTTP/3 of a part that is needed now.
+    fn whole(&self, path: &str) -> u64 {
+        let (mut part, monitor) = self.open(path, true, false);
+        let size = part.size().unwrap();
+        check_part(&mut part, 0, size, true);
+        monitor.stats().http3_bytes
+    }
+    /// Where the answers with the rest of something began.
+    fn places(&self) -> Vec<u64> {
+        self.0.tcp.log.parts.places.lock().unwrap().clone()
+    }
+    fn rests(&self) -> bool {
+        offered(&self.0.tcp).is_none()
+    }
+}
+
+#[test]
+fn a_segment_that_is_held_back_goes_on_over_tcp() {
+    let connections = || {
+        let it = HeldBack::new();
+        let (mut segment, monitor) = it.open("/long", true, true);
+        check_part(&mut segment, 0, LONG, true);
+        let s = monitor.stats();
+        assert!(it.rests());
+        let [from] = it.places()[..] else {
+            panic!("{:?}", it.places());
+        };
+        // HTTP/3 went on until the rest was there.
+        assert!((from..LONG - (1 << 20)).contains(&s.http3_bytes));
+        assert_eq!(s.bytes_received, LONG + s.http3_bytes - from);
+        assert_eq!((s.reconnects, monitor.last_error()), (0, None));
+        assert_eq!(it.whole("/one"), 0);
+        let log = &it.0.tcp.log;
+        assert_eq!(log.classic.load(Relaxed), 0);
+        log.accepted.load(Relaxed)
+    };
+    // All of that goes over the connection from before. On a busy machine one can seem dead (HTTP-D109).
+    assert!((0..4).any(|_| connections() == 1));
+}
+
+/// Without `resume_after_cut`, and when the server sends something else.
+#[test]
+fn a_segment_that_cannot_move_stays() {
+    let check = |path: &str| {
+        let it = HeldBack::new();
+        let (mut segment, monitor) = it.open(path, path != "/long", true);
+        wait("the verdict", || it.rests());
+        // The next part doesn't cut it.
+        assert_eq!(it.whole("/one"), 0);
+        check_part(&mut segment, 0, LONG, true);
+        let s = monitor.stats();
+        assert_eq!((s.bytes_received, s.http3_bytes), (LONG, LONG), "{path}");
+        assert_eq!((s.reconnects, monitor.last_error()), (0, None), "{path}");
+        assert_eq!(it.places().len(), usize::from(path == "/long/other"));
+    };
+    thread::scope(|all| {
+        for path in ["/long", "/long/other", "/long/whole", "/long/never"] {
+            all.spawn(move || check(path));
+        }
+    });
+}
+
+#[test]
+fn a_rest_that_comes_late_is_not_needed() {
+    let it = HeldBack::new();
+    let (mut segment, monitor) = it.open("/long/late", true, true);
+    let most = LONG - (512 << 10);
+    wait("most of it", || monitor.stats().http3_bytes > most);
+    it.0.tcp.log.parts.found.store(true, Relaxed);
+    wait("the rest", || it.places().len() == 1);
+    check_part(&mut segment, 0, LONG, true);
+    let s = monitor.stats();
+    assert_eq!((s.bytes_received, s.http3_bytes), (LONG, LONG));
+}
+
+#[test]
+fn the_second_try_takes_a_new_connection() {
+    let it = HeldBack::new();
+    let (mut segment, _) = it.open("/long", true, true);
+    check_part(&mut segment, 0, LONG, true);
+    assert!(it.rests());
+    let accepted = || it.0.quic.server.log.accepted.load(Relaxed);
+    let before = accepted();
+    it.0.tcp.client.alternatives.rested();
+    assert_eq!(it.whole("/long"), 0);
+    // On a busy machine TCP can be there first.
+    wait("HTTP/3", || {
+        let (mut next, monitor) = it.open("/one", true, true);
+        let size = next.size().unwrap();
+        check_part(&mut next, 0, size, true);
+        monitor.stats().http3_bytes == size
+    });
+    assert!(accepted() > before);
 }

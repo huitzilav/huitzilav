@@ -9,6 +9,8 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use huitzil_core::IoError;
 use std::sync::Arc;
+#[cfg(feature = "http3")]
+use std::sync::atomic::Ordering::Acquire;
 use std::sync::atomic::Ordering::Release;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
@@ -21,6 +23,8 @@ use dial::Target;
 pub(crate) use pool::MuxPool;
 use pool::{PartSession, stream_window};
 pub(crate) use stream::MuxReader;
+#[cfg(feature = "http3")]
+use stream::Rest;
 use stream::Stream;
 
 /// How often a request goes to another connection after one that others used before.
@@ -56,8 +60,8 @@ struct Opening<'a> {
 /// What became of a request.
 enum Outcome {
     Answer(StatusCode, HeaderMap),
-    /// Another connection was there first.
-    Overtaken(Arc<PartSession>),
+    /// Another connection was there first. True if it has been there for longer.
+    Overtaken(Arc<PartSession>, bool),
     /// The connection has ended.
     Gone,
     Failed,
@@ -206,7 +210,23 @@ impl<'a> Opening<'a> {
             let buffer = self.part.cfg.stream_buffer as usize;
             let (cancel, stats) = (&self.part.cancel, &self.part.stats);
             let interrupter = &self.interrupter;
-            let sent = Stream::send(session.clone(), request, cancel, interrupter, buffer, stats);
+            #[cfg(feature = "http3")]
+            let second = {
+                let part = self.part.cancel.part.as_ref();
+                let resumes = part.is_some_and(|p| p.resumes.load(Acquire));
+                let rest = (session.quic() && resumes).then(|| Rest::new(&target, &request));
+                (target.witness(&session), rest)
+            };
+            let sent = Stream::send(
+                session.clone(),
+                request,
+                cancel,
+                interrupter,
+                buffer,
+                stats,
+                #[cfg(feature = "http3")]
+                second,
+            );
             if let Some(turn) = turn {
                 turn.sent();
             }
@@ -223,7 +243,7 @@ impl<'a> Opening<'a> {
                     }
                     return Ok(sent.map(|stream| (stream, status, headers)));
                 }
-                Outcome::Overtaken(other) => (other, false),
+                Outcome::Overtaken(other, reused) => (other, reused),
                 // The server may have closed it just when the request went out.
                 Outcome::Gone if reused => {
                     session.retire();
@@ -243,7 +263,7 @@ impl<'a> Opening<'a> {
     fn wait(&self, stream: &Stream, kept: Option<(&Target, u64)>) -> Result<Outcome, IoError> {
         let start = Instant::now();
         let patience = Duration::from_millis(self.part.client.config.read_timeout_ms.into());
-        let session = &stream.session;
+        let session = &stream.session();
         let soon = Duration::from_millis(100).max(4 * session.rtt);
         let mut beside = None;
         if kept.is_some() {
@@ -278,7 +298,7 @@ impl<'a> Opening<'a> {
             }
             if let Some(other) = target.pooled().filter(|s| !Arc::ptr_eq(s, session)) {
                 session.retire();
-                return Ok(Outcome::Overtaken(other));
+                return Ok(Outcome::Overtaken(other, true));
             }
             let dialed = beside.get_or_insert_with(|| target.beside(session));
             let dialed = match dialed.try_recv() {
@@ -289,7 +309,7 @@ impl<'a> Opening<'a> {
             return Ok(match dialed {
                 Some(other) => {
                     target.keep(&other);
-                    Outcome::Overtaken(other)
+                    Outcome::Overtaken(other, false)
                 }
                 None => Outcome::Failed,
             });

@@ -5,9 +5,9 @@ use crate::own::Session;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const MAX_ORIGINS: usize = 8;
+const MOST: usize = 16;
 
 /// How much of one answer may be under way if its reader keeps up to `buffer` bytes: half of them, as
 /// a power of two. The other half is for what has arrived. At 150 ms a round trip, the 8 MiB of the
@@ -19,6 +19,8 @@ pub(super) fn stream_window(buffer: usize) -> u32 {
 
 pub(crate) struct PartSession {
     session: Session,
+    #[cfg_attr(not(feature = "http3"), allow(dead_code))]
+    pub made: Instant,
     pub rtt: Duration,
     pub stream_window: u32,
     answers: Mutex<u32>,
@@ -29,6 +31,7 @@ impl PartSession {
     pub fn new(session: Session, rtt: Duration, stream_window: u32) -> Arc<Self> {
         Arc::new(Self {
             session,
+            made: Instant::now(),
             rtt,
             stream_window,
             answers: Mutex::new(0),
@@ -36,11 +39,27 @@ impl PartSession {
         })
     }
 
+    pub fn over_quic(&self) -> bool {
+        #[cfg(feature = "http3")]
+        return self.session.quic();
+        #[cfg(not(feature = "http3"))]
+        false
+    }
+
     /// It let a request down, so the next ones don't get it. Other answers on it may still go on, and
     /// the last one closes it.
     pub fn retire(&self) {
         self.retired.store(true, Relaxed);
         if *self.count() <= 1 {
+            self.session.close();
+        }
+    }
+
+    /// The next requests go elsewhere. The answers on it go on, and the last one closes it.
+    #[cfg(feature = "http3")]
+    pub fn leave(&self) {
+        self.retired.store(true, Relaxed);
+        if *self.count() == 0 {
             self.session.close();
         }
     }
@@ -76,14 +95,16 @@ struct Entry {
     session: Arc<PartSession>,
 }
 impl Entry {
-    fn fits(&self, host: &str, port: u16, stream_window: u32) -> bool {
+    fn fits(&self, host: &str, port: u16, stream_window: u32, quic: bool) -> bool {
         self.host.eq_ignore_ascii_case(host)
             && self.port == port
             && self.session.stream_window == stream_window
+            && self.session.over_quic() == quic
     }
 }
 
-/// Live HTTP/2 and HTTP/3 connections for parts, at most one for each origin and window.
+/// Live connections for parts, at most one over HTTP/2 and one over HTTP/3 for each origin and window. The
+/// first one stays for the case that HTTP/3 is no good there (HTTP-D119).
 #[derive(Default)]
 pub(crate) struct MuxPool(Mutex<Vec<Entry>>);
 
@@ -104,16 +125,18 @@ impl MuxPool {
         host: &str,
         port: u16,
         stream_window: u32,
+        quic: bool,
     ) -> Option<Arc<PartSession>> {
         let entries = self.entries();
-        let entry = entries.iter().find(|e| e.fits(host, port, stream_window))?;
+        let fits = |e: &&Entry| e.fits(host, port, stream_window, quic);
+        let entry = entries.iter().find(fits)?;
         Some(entry.session.clone())
     }
 
     pub(super) fn put(&self, host: String, port: u16, session: Arc<PartSession>) {
         let mut entries = self.entries();
-        entries.retain(|e| !e.fits(&host, port, session.stream_window));
-        if entries.len() >= MAX_ORIGINS {
+        entries.retain(|e| !e.fits(&host, port, session.stream_window, session.over_quic()));
+        if entries.len() >= MOST {
             entries.remove(0);
         }
         entries.push(Entry {

@@ -274,9 +274,10 @@ pub struct Http3Server {
     pub persist: bool,
     /// How long the last successful handshake took.
     pub handshake: std::time::Duration,
-    /// What films over TCP reached, in bytes per second. HTTP/3 is compared with that.
+    /// What films over TCP reached, or else the segments of a list, in bytes per second. HTTP/3 is compared with that.
     pub tcp_speed: Option<u64>,
-    /// So many films in a row were clearly slower over HTTP/3.
+    /// So many films in a row were clearly slower over HTTP/3. Also 1 if segments of a list were, or if
+    /// HTTP/3 has rested.
     pub slower_films: u8,
     /// They were, so HTTP/3 isn't used there until then.
     pub rests_until: Option<std::time::SystemTime>,

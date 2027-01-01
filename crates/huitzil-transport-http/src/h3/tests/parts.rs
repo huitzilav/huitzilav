@@ -53,7 +53,8 @@ fn server() -> (Server, HttpClient) {
         until: std::time::SystemTime::now() + Duration::from_secs(3600),
         persist: true,
         handshake: Duration::from_millis(5),
-        tcp_speed: None,
+        // Otherwise TCP would go first (HTTP-D119).
+        tcp_speed: Some(1),
         slower_films: 0,
         rests_until: None,
     }]);

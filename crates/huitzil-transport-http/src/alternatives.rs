@@ -5,6 +5,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::Http3Server;
 
+mod parts;
+#[cfg(feature = "http3")]
+pub(crate) use parts::Witness;
+
 const LIMIT: usize = 64;
 const HOUR: Duration = Duration::from_secs(3600);
 const DAY: Duration = Duration::from_secs(86400);
@@ -48,6 +52,7 @@ struct Entry {
     slower: u8,
     /// HTTP/3 is not worth it here until then.
     rests: Option<SystemTime>,
+    parts: parts::Parts,
 }
 
 impl Entry {
@@ -142,8 +147,11 @@ impl Alternatives {
         self.ask(host, port, now, clock, |handshake| handshake.is_none())
     }
 
-    /// The same, also after `doubt`. Parts make no connections over QUIC until that is settled.
+    /// The same for parts, also after `doubt`. They make no connections over QUIC until that is settled.
     pub fn unsettled(&self, host: &str, port: u16, now: SystemTime, clock: Instant) -> Option<u16> {
+        if !self.allowed(host, port, true) {
+            return None;
+        }
         self.ask(host, port, now, clock, |handshake| {
             handshake.is_none_or(|took| took.is_zero())
         })
@@ -235,8 +243,10 @@ impl Alternatives {
             entry.slower += 1;
         }
         if entry.slower >= 2 {
-            entry.slower = 0;
+            // After that day one more is enough.
+            entry.slower = 1;
             entry.rests = now.checked_add(DAY);
+            entry.parts.leave(None);
         }
     }
 
@@ -244,7 +254,7 @@ impl Alternatives {
     pub fn network_changed(&self) {
         self.entries().retain_mut(|entry| {
             (entry.failure, entry.tcp, entry.slower) = (None, None, 0);
-            entry.rests = None;
+            (entry.rests, entry.parts) = (None, Default::default());
             entry.service.as_mut().is_some_and(|service| {
                 (service.handshake, service.asked) = (None, false);
                 service.persist
@@ -302,6 +312,12 @@ impl Alternatives {
                 tcp: server.tcp_speed.map(|rate| rate as f64),
                 slower: server.slower_films.min(1),
                 rests: server.rests_until.map(|t| capped(t, DAY)),
+                // Whoever stored a speed over TCP has compared with it, mostly.
+                parts: parts::Parts::known(
+                    server.tcp_speed.is_some()
+                        && server.slower_films == 0
+                        && server.rests_until.is_none(),
+                ),
                 ..Default::default()
             });
         }

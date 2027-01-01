@@ -279,7 +279,7 @@ counts if it was steady before several were tried. On lines with 100 Mbit/s, in 
 | Kestrel | not held back | not held back | not held back in 8 of 10 films, 2 and 14 in the others |
 | Over TCP, all of them | 97 | 95 | |
 
-So two films over HTTP/3 are slower than they could be, then a day goes over HTTP/2. An app that stores what the reader found out keeps that over a restart. HAProxy goes back at 130 ms, where a skip
+So two films over HTTP/3 are slower than they could be, then a day goes over HTTP/2. A film from a playlist finds it out while it plays ([below](#playlists)). An app that stores what the reader found out keeps that over a restart. HAProxy goes back at 130 ms, where a skip
 took 430 instead of 170 ms, and stays at 50 ms. Caddy, Kestrel and the real server stay on HTTP/3. One film is not enough: with lost packets Kestrel looks just as slow now and then.
 
 What else was tried, on 65 ms one way without loss, first MiB from the start / after a resume, and 256 KiB after a skip:
@@ -295,6 +295,24 @@ What else was tried, on 65 ms one way without loss, first MiB from the start / a
 - **What HTTP/2 costs there:** with 0.1 % lost packets a film of 32 Mbit/s stood still in 3 of 6 runs of 20 s over HTTP/2 and in 1 of 6 over HTTP/3. That missed a mark (no more stops than over HTTP/3).
   The first byte after a skip comes sooner over HTTP/3 (232 against 382 ms), 256 KiB and openings are quicker over HTTP/2, even with 1 %.
 - **The better way is up to the server:** `http3_stream_buffer_size 1m`.
+
+### Playlists
+
+There each segment is one answer, so nothing makes up for the limit. A film of 19 Mbit/s in segments of 6 s stood still over HTTP/3, and a comparison after two whole films comes too late. So the parts of a list
+measure the line while they load, and go back to HTTP/2 during the film (HTTP-D119, 2026-12-31). nginx as it comes, all pauses in 80 s of film and two skips, medians of 3 runs:
+
+| Line | HTTP/3 before | HTTP/3 allowed now | HTTP/2 |
+|---|---|---|---|
+| 26 ms, 40 Mbit/s | 0.15 s | 0 | 0 |
+| 40 ms, 100 Mbit/s | 3.5 s | 0 | 0 |
+| 130 ms, 100 Mbit/s | 10.2 s | 0 | 0 |
+| 130 ms, 100 Mbit/s, segments of 2 s at 6 Mbit/s | 1.7 s | 0 | 0 |
+
+- **What it costs:** on a server that isn't known yet, a list begins over HTTP/2. Its first picture with sound then comes as late as over HTTP/2, 80 to 145 ms later than over HTTP/3 on lines with 26 and 40 ms. After
+  that the client knows.
+- **A skip during the second try**, a minute later, took 1.1 instead of 0.5 s on the line with 130 ms: the connection over HTTP/2 had rested and began slowly.
+- **Servers that hold nothing back stay on HTTP/3:** nginx with 1m, Caddy, HAProxy and Kestrel at 26 and 40 ms, in all 48 runs of 80 s. Caddy at 40 ms left it at the first try in four of six and came back after the minute.
+- **With 0.1 % lost packets** (40 ms, 100 Mbit/s) the film stands still over both, 7 to 14 s in 48 with HTTP/3 allowed and 12 to 19 s over HTTP/2 (medians of 4 runs for each of those servers).
 
 ## Skips while the film still loads
 
@@ -354,7 +372,7 @@ some skips took up to eight times as long as over HTTP/2. With the longer memory
   trips, new connections are dialed, over TCP almost at once (HTTP-D93, HTTP-D85). With a round trip of 40 ms the film opened after 323 ms instead of 1,196. Until a player had also looked at the end
   and at one place further on it took 618 ms, against 442 with HTTP/3 off, where the system tells that the connections are closed (medians of 20 and 50 films).
 - **UDP that is slowed down** only shows in comparison. The reader remembers the speed over TCP for each server. After two films in a row with less than two thirds of it, HTTP/3 rests for a day
-  there (HTTP-D86). A new network clears that.
+  there (HTTP-D86). A film from a playlist goes back to HTTP/2 within a segment (HTTP-D119). A new network clears that.
 
 ### 3. Moving between networks
 

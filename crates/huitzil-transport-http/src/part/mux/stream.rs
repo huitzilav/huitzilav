@@ -2,11 +2,13 @@
 //! One answer on a shared connection, between the thread that receives and the one that reads.
 use super::pool::PartSession;
 use crate::HttpErrorKind;
+#[cfg(feature = "http3")]
+use crate::alternatives::Witness;
 use crate::h2::{Sink, StreamError};
 use crate::http::{CancelInner, HttpFailure, InterruptInner, StatsInner, Wait};
 use crate::part::Resume;
 use crate::stream::{Forward, StreamReader};
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use http::{HeaderMap, Request, StatusCode};
 use huitzil_core::IoError;
 use std::collections::VecDeque;
@@ -14,17 +16,28 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "http3")]
+mod rest;
+#[cfg(feature = "http3")]
+pub(super) use rest::Rest;
+
 #[derive(Default)]
 struct Received {
     head: Option<(StatusCode, HeaderMap)>,
     chunks: VecDeque<Bytes>,
     /// The bytes in `chunks`.
     queued: usize,
+    /// All that have been there.
+    came: u64,
     /// The driver waits for room.
     full: bool,
     /// Nobody reads it any more.
     left: bool,
     done: Option<Result<(), StreamError>>,
+    /// The request for the rest, if the first answer is too slow (HTTP-D119).
+    second: Option<Sent>,
+    /// The rest is coming now, and nobody needs the first answer any more.
+    over_tcp: bool,
 }
 
 #[derive(Default)]
@@ -78,8 +91,45 @@ struct MuxSink {
     paused: bool,
     #[cfg(feature = "http3")]
     quic: bool,
+    #[cfg(feature = "http3")]
+    witness: Option<Witness>,
+    /// How the rest could come over TCP.
+    #[cfg(feature = "http3")]
+    rest: Option<Rest>,
+    /// This is the rest.
+    #[cfg(feature = "http3")]
+    second: Option<Rest>,
+    /// So much of it is here already.
+    skip: u64,
 }
 impl MuxSink {
+    fn new(shared: &Arc<Shared>, limit: &Limit, stats: &Arc<StatsInner>) -> Self {
+        Self {
+            shared: shared.clone(),
+            limit: limit.clone(),
+            stats: stats.clone(),
+            since: Instant::now(),
+            paused: false,
+            #[cfg(feature = "http3")]
+            quic: false,
+            #[cfg(feature = "http3")]
+            witness: None,
+            #[cfg(feature = "http3")]
+            rest: None,
+            #[cfg(feature = "http3")]
+            second: None,
+            skip: 0,
+        }
+    }
+
+    /// Whether what comes here is what the reader gets.
+    fn counts(&self, r: &Received) -> bool {
+        #[cfg(feature = "http3")]
+        return r.over_tcp == self.second.is_some();
+        #[cfg(not(feature = "http3"))]
+        !r.over_tcp
+    }
+
     /// HTTP-D52. Adds the time in which bytes were coming.
     fn received(&mut self) {
         let now = Instant::now();
@@ -88,58 +138,141 @@ impl MuxSink {
         }
         self.since = now;
     }
+
+    /// Asks for the rest over TCP if that is sooner here (HTTP-D119). `came`: all that is here.
+    #[cfg(feature = "http3")]
+    fn arrived(&mut self, came: u64) {
+        let most = self.witness.as_mut().and_then(|w| w.arrived(self.since));
+        let late = |rest: &mut Rest| most.is_some_and(|most| rest.left(came) > most);
+        if let Some(rest) = self.rest.take_if(late) {
+            rest.fetch(came, Self::new(&self.shared, &self.limit, &self.stats));
+        }
+    }
+
+    #[cfg(feature = "http3")]
+    fn runs(&mut self, runs: bool) {
+        if let Some(witness) = &mut self.witness {
+            witness.runs(runs, self.since);
+        }
+    }
 }
 
 impl Sink for MuxSink {
     fn head(&mut self, status: StatusCode, headers: HeaderMap, _: Duration) -> bool {
         self.since = Instant::now();
+        let comes = matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT);
+        #[cfg(feature = "http3")]
+        if let Some(rest) = &self.second {
+            if !rest.fits(status, &headers) {
+                return false;
+            }
+            let Some(skip) = self.shared.lock().takes_over(rest) else {
+                return false;
+            };
+            self.skip = skip;
+            self.runs(true);
+            return true;
+        }
+        #[cfg(feature = "http3")]
+        {
+            self.rest.take_if(|rest| !rest.starts(status, &headers));
+            self.runs(comes);
+        }
         self.shared.lock().head = Some((status, headers));
         self.shared.changed.notify_all();
-        matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT)
+        comes
     }
     fn room(&mut self) -> bool {
         let mut r = self.shared.lock();
-        r.full = !r.left && !self.limit.room(r.queued);
-        let full = r.full;
+        let full = !r.left && self.counts(&r) && !self.limit.room(r.queued);
+        if self.counts(&r) {
+            r.full = full;
+        }
         drop(r);
         if full != self.paused {
             self.received();
             self.paused = full;
+            #[cfg(feature = "http3")]
+            self.runs(!full);
         }
         !full
     }
-    fn data(&mut self, data: Bytes) -> bool {
+    fn data(&mut self, mut data: Bytes) -> bool {
         self.received();
+        let all = data.len() as u64;
+        let known = self.skip.min(all);
+        self.skip -= known;
+        data.advance(known as usize);
+        let n = all - known;
         let mut r = self.shared.lock();
+        if !self.counts(&r) {
+            return false;
+        }
         if self.limit.cut() {
             r.done.get_or_insert(Err(StreamError::Lost));
         }
-        if r.left || data.is_empty() || r.done.is_some() {
+        if r.left || all == 0 || r.done.is_some() {
             return !r.left;
         }
-        let n = data.len() as u64;
-        self.stats.bytes_received.fetch_add(n, Relaxed);
+        self.stats.bytes_received.fetch_add(all, Relaxed);
         #[cfg(feature = "http3")]
         if self.quic {
             self.stats.http3_bytes.fetch_add(n, Relaxed);
         }
         self.stats.buffered_bytes.fetch_add(n, Relaxed);
         r.queued += data.len();
-        r.chunks.push_back(data);
+        r.came += n;
+        #[cfg(feature = "http3")]
+        let came = r.came;
+        if n > 0 {
+            r.chunks.push_back(data);
+        }
         drop(r);
         self.shared.changed.notify_all();
+        #[cfg(feature = "http3")]
+        self.arrived(came);
         true
     }
     fn end(&mut self, result: Result<(), StreamError>) {
-        self.shared.lock().done.get_or_insert(result);
+        let mut r = self.shared.lock();
+        if self.counts(&r) {
+            r.done.get_or_insert(result);
+        }
+        drop(r);
         self.shared.changed.notify_all();
     }
 }
 
-/// A request that was sent, and its answer as far as it is here. Dropping it takes it back.
-pub(super) struct Stream {
-    pub session: Arc<PartSession>,
+/// A request that is under way. Dropping it takes it back.
+struct Sent {
+    session: Arc<PartSession>,
     id: usize,
+}
+
+impl Sent {
+    /// `None` if the connection takes no more requests.
+    fn new(session: Arc<PartSession>, request: Request<()>, sink: MuxSink) -> Option<Self> {
+        // The window has to be there when the answer begins.
+        session.answers(1);
+        sink.stats.requests.fetch_add(1, Relaxed);
+        let Ok(id) = session.request(request, None, Box::new(sink)) else {
+            session.answers(-1);
+            return None;
+        };
+        Some(Self { session, id })
+    }
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        self.session.cancel(self.id);
+        self.session.answers(-1);
+    }
+}
+
+/// A request and its answer as far as it is here.
+pub(super) struct Stream {
+    sent: Sent,
     shared: Arc<Shared>,
     limit: Limit,
     interrupter: Arc<InterruptInner>,
@@ -155,6 +288,7 @@ impl Stream {
         interrupter: &Arc<InterruptInner>,
         stream_buffer: usize,
         stats: &Arc<StatsInner>,
+        #[cfg(feature = "http3")] (witness, rest): (Option<Witness>, Option<Rest>),
     ) -> Option<Self> {
         let shared = Arc::<Shared>::default();
         let weak = Arc::downgrade(&shared);
@@ -168,29 +302,28 @@ impl Stream {
             outage: crate::outage::Request::new(cancel),
         };
         let sink = MuxSink {
-            shared: shared.clone(),
-            limit: limit.clone(),
-            stats: stats.clone(),
-            since: Instant::now(),
-            paused: false,
             #[cfg(feature = "http3")]
             quic: session.quic(),
-        };
-        // The window has to be there when the answer begins.
-        session.answers(1);
-        stats.requests.fetch_add(1, Relaxed);
-        let Ok(id) = session.request(request, None, Box::new(sink)) else {
-            session.answers(-1);
-            return None;
+            #[cfg(feature = "http3")]
+            witness,
+            #[cfg(feature = "http3")]
+            rest,
+            ..MuxSink::new(&shared, &limit, stats)
         };
         Some(Self {
-            session,
-            id,
+            sent: Sent::new(session, request, sink)?,
             shared,
             limit,
             interrupter: interrupter.clone(),
             stats: stats.clone(),
         })
+    }
+
+    /// The connection that brings the answer now.
+    pub fn session(&self) -> Arc<PartSession> {
+        let r = self.shared.lock();
+        let second = r.second.as_ref().filter(|_| r.over_tcp);
+        second.unwrap_or(&self.sent).session.clone()
     }
 
     /// Waits until something has come, or until nobody wants it any more (HTTP-D114).
@@ -238,7 +371,7 @@ impl Stream {
         let wake = r.full && self.limit.room(r.queued);
         drop(r);
         if wake {
-            self.session.wake();
+            self.session().wake();
         }
         Some(Ok(chunk))
     }
@@ -253,13 +386,9 @@ impl Drop for Stream {
             .buffered_bytes
             .fetch_sub(r.queued as u64, Relaxed);
         r.queued = 0;
-        let done = r.done.is_some();
+        let second = r.second.take();
         drop(r);
-        drop(rest);
-        if !done {
-            self.session.cancel(self.id);
-        }
-        self.session.answers(-1);
+        drop((rest, second));
     }
 }
 
@@ -329,7 +458,7 @@ impl MuxReader {
             }
             self.check()?;
             if Instant::now() >= until {
-                self.stream.session.retire();
+                self.stream.session().retire();
                 return if whole { Ok(false) } else { Err(self.lost()) };
             }
         }

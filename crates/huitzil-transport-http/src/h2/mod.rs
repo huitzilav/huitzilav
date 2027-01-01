@@ -223,6 +223,11 @@ impl Session {
     pub fn received(&self) -> u64 {
         self.shared.meter.received.load(Relaxed)
     }
+    /// The same number, for somebody who looks at it again and again.
+    #[cfg(feature = "http3")]
+    pub fn counter(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.shared.meter.received.clone()
+    }
     pub fn last_activity(&self) -> Instant {
         *self.shared.last.lock().unwrap()
     }

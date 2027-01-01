@@ -20,7 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 /// Everything the connection carries, also answers that nobody wants any more.
 #[derive(Default)]
 pub(super) struct Meter {
-    pub received: AtomicU64,
+    pub received: Arc<AtomicU64>,
     /// The longest pause before one of the records taken since the driver last looked, in µs.
     pub silence: AtomicU64,
     /// The same since `Session::watch`.

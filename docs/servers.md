@@ -118,7 +118,7 @@ a restart. The number of connections is about that of HTTP/2 or up to five more 
 | Server | What it does over HTTP/3 | What the reader makes of it |
 |---|---|---|
 | **nginx** 1.30.9 and 1.31.11 | Has at most 64 KiB of each answer under way ([`http3_stream_buffer_size`](https://nginx.org/en/docs/http/ngx_http_v3_module.html)), so one answer brings 64 KiB per round trip: 10 Mbit/s at 50 ms, 4 at 130 | The first picture is there sooner than over HTTP/2, the first MiB takes twice as long, see below. Films play, with 240 to 850 small requests in 10 s instead of about 30. |
-| nginx, `http3_stream_buffer_size 1m` | | As good as the others. **Worth telling users of nginx.** Without it the reader goes back to HTTP/2 after two films ([http3.md](http3.md#nginx-as-it-comes)). |
+| nginx, `http3_stream_buffer_size 1m` | | As good as the others. **Worth telling users of nginx.** Without it the reader goes back to HTTP/2 after two films, and in a playlist within a segment ([http3.md](http3.md#nginx-as-it-comes)). |
 | nginx, a reload | New connections, and some that were made just then, get no answer for a while, with one worker process as well. Others have [reported](https://mailman.nginx.org/pipermail/nginx-devel/2024-February/5OKY5MGWZPL6F4WAAPC77NTMNEV6I3YI.html) lost QUIC connections at a reload. | A film goes on, often with some connections over HTTP/2. A skip right then takes 0.7 to 1.9 s, over HTTP/2 less than 0.1 s (6 each, 25 ms). |
 | nginx, `keepalive_requests 10` | Says goodbye after ten requests and doesn't answer the rest | A film of 25 Mbit/s doesn't play: 18 MiB in 10 s, since ten small answers are soon used up. With a buffer of 1m it does. 61 MiB over HTTP/2. |
 | nginx, `limit_conn` 1 | Counts each request, as over HTTP/2 | The same: 13 MiB in 10 s, because one answer is too slow. With 1m or over HTTP/2 61 MiB. |
@@ -152,6 +152,8 @@ Jellyfin uses Kestrel, but wasn't tested itself.
 "The same, 1 MiB" has two medians of three openings each. In bold: more than 5 % and 20 ms better.
 
 - **Opening and resuming are quicker over HTTP/3**, a resume by 10 to 35 % until the first picture, on every server but nginx with 1m.
+- **In a playlist Kestrel keeps the sound waiting over HTTP/3** if a segment holds it behind all its pictures (HLS-D52). It sends the answers of a connection one after the other, so the sound that is asked for beside
+  the pictures comes after them. With a film of 19 Mbit/s a skip took 1.2 to 2.4 s until picture and sound were there (40 ms, 100 Mbit/s), over HTTP/2 0.3 s. With Caddy and HAProxy it is 0.2 s over HTTP/3.
 - **After a skip on a clean line HTTP/3 is often slower.** With Caddy and 130 ms the first byte took 310 ms instead of 170. The cause was not looked for.
 - **With lost packets, a resume on kept connections is often slower than on new ones**, over HTTP/2 as well (Caddy, 25 ms, 0.5 %, median: 1.2 s against 0.4 over HTTP/3, 2.5 against 0.8 over
   HTTP/2). That fits a server that slows down after a loss and stays slow on that connection.

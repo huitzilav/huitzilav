@@ -2,6 +2,7 @@
 //! What the reader does with HTTP/3 as its only protocol. The cases are those of
 //! `h2::tests::reader` that say something about sessions.
 use super::*;
+use crate::h2::tests::reader::parts::LONG;
 use crate::{HttpClient, HttpClientConfig, HttpConfig, HttpErrorKind, SharedReader, TlsRoots};
 use huitzil_core::{ByteSource, TransportHint::Landing};
 
@@ -130,6 +131,24 @@ fn check(r: &SharedReader, at: u64, len: u64) {
     assert!(data == bytes(at, at + len), "wrong data at {at}");
 }
 
+/// Like nginx, which has no more than 64 KiB of an answer under way. Here that is for 20 ms.
+async fn hold_back(mut reply: Reply) {
+    let head = Response::builder()
+        .header("content-length", LONG)
+        .header("accept-ranges", "bytes")
+        .header("etag", "\"a\"");
+    let _ = reply.send_response(head.body(()).unwrap()).await;
+    for at in (0..LONG).step_by(64 << 10) {
+        let data = bytes(at, LONG.min(at + (64 << 10)));
+        if reply.send_data(data.into()).await.is_err() {
+            return;
+        }
+        let sent = Instant::now();
+        until(|| sent.elapsed() >= Duration::from_millis(20)).await;
+    }
+    let _ = reply.finish().await;
+}
+
 async fn answer(
     mode: Mode,
     request: Request<()>,
@@ -137,6 +156,9 @@ async fn answer(
     peer: Rc<Peer>,
     seen: Arc<Seen>,
 ) {
+    if request.uri().path().starts_with("/long") {
+        return hold_back(reply).await;
+    }
     let Some(range_hdr) = request.headers().get("range") else {
         let len = 16 << 10;
         seen.requests.lock().unwrap().push((peer.id, 0, len));

@@ -91,6 +91,10 @@ impl Session {
     pub fn received(&self) -> u64 {
         either!(self, s => s.received())
     }
+    #[cfg(feature = "http3")]
+    pub fn counter(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        either!(self, s => s.counter())
+    }
     pub fn last_activity(&self) -> Instant {
         either!(self, s => s.last_activity())
     }

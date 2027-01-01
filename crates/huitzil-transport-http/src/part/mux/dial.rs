@@ -11,8 +11,12 @@ use std::time::{Duration, Instant};
 use ureq::http::Uri;
 #[cfg(feature = "http3")]
 use {
-    crate::alternatives::Offer, crate::http::StatsInner, crate::own::Session, http::HeaderMap,
-    std::net::ToSocketAddrs, std::time::SystemTime,
+    crate::alternatives::{Offer, Witness},
+    crate::http::StatsInner,
+    crate::own::Session,
+    http::HeaderMap,
+    std::net::ToSocketAddrs,
+    std::time::SystemTime,
 };
 
 /// Where a request goes, and what its connection has to be like.
@@ -25,6 +29,9 @@ pub(super) struct Target {
     stream_window: u32,
     #[cfg(feature = "http3")]
     http3: bool,
+    /// Playback only gets to it after some seconds.
+    #[cfg(feature = "http3")]
+    later: bool,
     #[cfg(feature = "http3")]
     stats: Arc<StatsInner>,
 }
@@ -44,6 +51,8 @@ impl Target {
             #[cfg(feature = "http3")]
             http3: part.cfg.http3,
             #[cfg(feature = "http3")]
+            later: part.spare.is_some(),
+            #[cfg(feature = "http3")]
             stats: part.stats.clone(),
         })
     }
@@ -53,8 +62,10 @@ impl Target {
         #[cfg(feature = "http3")]
         let mut late = None;
         #[cfg(feature = "http3")]
+        self.part_with_quic();
+        #[cfg(feature = "http3")]
         if let Some(offer) = self.offer().filter(|o| o.settled()) {
-            if let Some(session) = self.pooled().filter(|s| s.quic()) {
+            if let Some(session) = self.kept(true) {
                 return Some((session, true));
             }
             match self.quic_first(&offer) {
@@ -77,13 +88,20 @@ impl Target {
         Some((session, false))
     }
 
+    /// The one that is there, over HTTP/3 if it may be.
     pub fn pooled(&self) -> Option<Arc<PartSession>> {
-        let session = (self.client.mux).get(&self.host, self.port, self.stream_window)?;
         #[cfg(feature = "http3")]
-        if session.quic() && self.offer().is_none() {
-            return None;
+        if self.offer().is_some()
+            && let Some(session) = self.kept(true)
+        {
+            return Some(session);
         }
-        Some(session)
+        self.kept(false)
+    }
+
+    fn kept(&self, quic: bool) -> Option<Arc<PartSession>> {
+        let pool = &self.client.mux;
+        pool.get(&self.host, self.port, self.stream_window, quic)
     }
 
     pub fn keep(&self, session: &Arc<PartSession>) {
@@ -148,12 +166,41 @@ type QuicDial = io::Result<Arc<PartSession>>;
 
 #[cfg(feature = "http3")]
 impl Target {
-    /// Whether and where this part may use HTTP/3 (HTTP-D84).
+    /// Who tells how fast an answer comes over this connection (HTTP-D119).
+    pub fn witness(&self, session: &PartSession) -> Option<Witness> {
+        let known = &self.client.alternatives;
+        let (host, clock) = ((&*self.host, self.port), Instant::now());
+        let connection = (session.counter(), session.quic().then_some(session.made));
+        let new = || Witness::new(known, host, connection, session.rtt, clock);
+        self.http3.then(new)
+    }
+
+    /// Nobody needs a connection that was found too slow. The next try gets a new one.
+    fn part_with_quic(&self) {
+        let known = &self.client.alternatives;
+        if self.http3
+            && let Some(session) = self.kept(true)
+            && known.outdated(&self.host, self.port, session.made)
+        {
+            session.leave();
+        }
+    }
+
+    /// For the rest of an answer that is too slow over HTTP/3.
+    pub fn over_tcp(&self) -> Option<Arc<PartSession>> {
+        self.kept(false).or_else(|| {
+            let session = self.dial().ok()??;
+            self.keep(&session);
+            Some(session)
+        })
+    }
+
+    /// Whether and where this part may use HTTP/3 (HTTP-D84, HTTP-D119).
     fn offer(&self) -> Option<Offer> {
         let (now, clock) = (SystemTime::now(), Instant::now());
         let known = &self.client.alternatives;
         known
-            .find(&self.host, self.port, now, clock)
+            .for_part(&self.host, self.port, self.later, now, clock)
             .filter(|_| self.http3)
     }
 
@@ -165,9 +212,10 @@ impl Target {
         let _ = std::thread::Builder::new()
             .name("hz-part-quic".into())
             .spawn(move || {
+                let before = target.kept(false).map(|s| (s.received(), s));
                 let dialed = target.dial_quic(port);
                 // Without TCP the line may just be down.
-                if dialed.is_err() && target.tcp_works() {
+                if dialed.is_err() && target.tcp_works(before) {
                     target.quic_failed(port);
                 }
                 tx.send(dialed)
@@ -197,8 +245,12 @@ impl Target {
         known.failed(&self.host, self.port, Some(port), Instant::now());
     }
 
-    fn tcp_works(&self) -> bool {
-        self.pooled().is_some_and(|s| !s.quic())
+    /// A connection that was there before, with what it had received, only counts if more came since.
+    fn tcp_works(&self, before: Option<(u64, Arc<PartSession>)>) -> bool {
+        let new = |s: Arc<PartSession>| {
+            before.is_none_or(|(had, old)| !Arc::ptr_eq(&s, &old) || s.received() > had)
+        };
+        self.kept(false).is_some_and(new)
             || self.client.history.http2(&self.host, self.port) == Some(false)
     }
 
