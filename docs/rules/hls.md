@@ -279,3 +279,9 @@ everything else happens as with the bytes. The host has to use the address the a
 The C interface's own network code does this. It keeps the latest list parsed and no longer its bytes.
 
 Test: `a_parsed_list_counts_like_its_bytes`, and every second reload of the other tests in `live` hands over a parsed list.
+
+## HLS-D51 — How much film lies before the next segment
+
+The fetcher hears with `upcoming_after` how much film lies between the last landing and the segment it may prepare. After an open or a seek that is what the segment being read still has, going by the share of its
+bytes that were read and its length in the list. It is 0 when the source doesn't know its size. Each further segment adds its length. `landed` comes before the first of them.
+A fetcher can tell from this whether somebody soon waits for the segment. Both only inform: one that implements just `upcoming` gets the same calls as before. Test: `film_before_the_next_segment`.

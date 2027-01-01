@@ -6,7 +6,10 @@ use super::*;
 pub(crate) mod mux;
 mod resume;
 pub(crate) use resume::Resume;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use ureq::http::Uri;
 
 pub(crate) struct Origin {
@@ -18,6 +21,8 @@ pub(crate) struct Origin {
     pub trusted: AtomicBool,
     /// HTTP-D116.
     pub resumes: AtomicBool,
+    /// HTTP-D117. Only for the first request.
+    pub spare: Mutex<Option<SpareConnections>>,
 }
 
 impl Origin {
@@ -44,6 +49,7 @@ pub struct HttpPart {
     mode: Mode,
     cancel: Arc<CancelInner>,
     stats: Arc<StatsInner>,
+    spare: Option<SpareConnections>,
 }
 
 impl SharedReader {
@@ -105,10 +111,12 @@ impl SharedReader {
                     restricted: AtomicBool::new(false),
                     trusted: AtomicBool::new(true),
                     resumes: AtomicBool::new(false),
+                    spare: Mutex::default(),
                 }),
                 ..CancelInner::new()
             }),
             stats: Default::default(),
+            spare: None,
         })
     }
 }
@@ -124,6 +132,12 @@ impl HttpPart {
     /// Which of two parts gets the open connection (HTTP-D105).
     pub fn set_turn(&mut self, turn: ConnectionTurn) {
         self.cfg.turn = Some(turn);
+    }
+
+    /// For a part that playback only gets to after some seconds of film. Over HTTP/1.1 it opens up to two connections of
+    /// its own instead of taking the last idle ones, which the next skip then finds open (HTTP-D117).
+    pub fn leave_spares(&mut self, spare: &SpareConnections) {
+        self.spare = Some(spare.clone());
     }
 
     /// If the answer is cut, ask for the rest within `HttpConfig::retry` instead of reporting
@@ -155,6 +169,9 @@ impl HttpPart {
         #[cfg(feature = "http2")]
         if let Some(source) = mux::try_open(&self)? {
             return Ok(source);
+        }
+        if let Some(part) = &self.cancel.part {
+            *part.spare.lock().unwrap() = self.spare;
         }
         let agent = match self.cfg.proxy.as_deref() {
             Some(url) => build_agent(&self.client.config, Some(url))?,

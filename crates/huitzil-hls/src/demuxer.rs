@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use huitzil_container::isobmff::Mp4Demuxer;
 use huitzil_container::mpegts::TsDemuxer;
@@ -157,6 +158,8 @@ struct SharedChain<F: SegmentFetcher> {
 
     /// Set during open and seek: the next segment is announced once they are done (`HLS-D09`).
     landing: bool,
+    /// HLS-D51. Seconds of film from the last landing to the end of the segment being read.
+    film_to_play: f64,
     hint_phase: start::Phase,
     /// Where the current run was opened. Going on behind it always goes forward (`HLS-D33`).
     run_first_idx: usize,
@@ -281,7 +284,19 @@ impl<F: SegmentFetcher> SharedChain<F> {
                 sequence: next_seg.sequence,
             },
         };
-        self.fetcher.upcoming(&req);
+        let film = Duration::try_from_secs_f64(self.film_to_play).unwrap_or_default();
+        self.fetcher.upcoming_after(&req, film);
+    }
+
+    /// How much film the segment being read still has, going by how many of its bytes were read.
+    fn rest_of_segment(&self) -> f64 {
+        let size = self.seg_source.as_ref().and_then(|s| s.size());
+        match (size, self.playlist.get(self.active_seg_idx)) {
+            (Some(size @ 1..), Some(seg)) => {
+                seg.duration_secs * (1.0 - self.seg_pos as f64 / size as f64).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        }
     }
 
     fn read_next_chunk(&mut self, buf: &mut [u8]) -> Result<usize, IoError> {
@@ -403,6 +418,7 @@ impl<F: SegmentFetcher> SharedChain<F> {
                 self.active_seg_idx = self.seg_idx;
                 if self.seg_pos == 0 && !self.landing {
                     let idx = self.seg_idx;
+                    self.film_to_play += self.playlist.get(idx).unwrap().duration_secs;
                     self.notify_upcoming(idx);
                 }
             }
@@ -828,6 +844,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             init_pos: 0,
             init_cache: InitCache::default(),
             landing: true,
+            film_to_play: 0.0,
             hint_phase: start::Phase::Off,
             run_first_idx: 0,
             seg_idx: 0,
@@ -1147,6 +1164,10 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     fn finish_landing(&mut self, landed: bool) {
         let mut chain = self.shared.borrow_mut();
         let held_back = std::mem::take(&mut chain.landing);
+        if held_back && landed {
+            chain.film_to_play = chain.rest_of_segment();
+            chain.fetcher.landed();
+        }
         // HLS-D28: a TS probe may consume the segment and land from queued packets.
         if held_back && landed && (chain.seg_source.is_some() || self.hinted_landing.is_some()) {
             let active = chain.active_seg_idx;

@@ -29,7 +29,7 @@ Requests and answers have a queue each, like on a real line. The queue size and 
 
 | Server | Options |
 |---|---|
-| `nginx`, `nginx-mainline` | `requests=10` `idle=3s` `connections=2` `status=429` `rate=1m` `record=4k` `sendfile=off` `grace=2s` `proxy` `workers=1` `stream=1m` (`http3_stream_buffer_size`), several in one argument: `"nginx connections=1 status=429"` |
+| `nginx`, `nginx-mainline` | `requests=10` `idle=3s` `connections=2` `status=429` `rate=1m` `record=4k` `sendfile=off` `grace=2s` `proxy` `h1` (neither HTTP/2 nor HTTP/3) `first=370` (the first answer on each connection comes that many ms late, needs `GOSERVER`) `workers=1` `stream=1m` (`http3_stream_buffer_size`), several in one argument: `"nginx connections=1 status=429"` |
 | `go`, `haproxy` (in front of the Go server) | How long each answer is held back in ms: `"go 300"`, `"go 1000-3000"` |
 | `apache` | One more line for its configuration |
 | `lighttpd`, `caddy` | |

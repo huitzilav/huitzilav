@@ -1342,7 +1342,7 @@ fn idle_priority_and_ties() {
     for (host, id, bytes) in [(1, 1, 10), (1, 2, 10), (1, 3, 100), (2, 4, 5), (3, 5, 20)] {
         store.insert(host, id, bytes);
     }
-    let next = |host| store.checkout(&host, None, |_| true);
+    let next = |host| store.checkout(&host, |_| true);
     assert_eq!(
         (next(1), next(1), next(2), next(3)),
         (Some(3), Some(2), None, Some(5))

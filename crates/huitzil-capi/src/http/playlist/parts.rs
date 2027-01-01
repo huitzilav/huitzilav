@@ -2,7 +2,8 @@
 //! Observe opening, playing and abandoned requests without waiting on sockets.
 use super::*;
 use huitzil_transport_http::{
-    CancelHandle, ConnectionTurn, HttpSource, Mode, TransportMonitor, TransportStats,
+    CancelHandle, ConnectionTurn, HttpSource, Mode, SpareConnections, TransportMonitor,
+    TransportStats,
 };
 use std::sync::mpsc::{self, RecvTimeoutError};
 
@@ -16,6 +17,7 @@ pub(super) struct Parts {
     pub playlist: AtomicBool,
     /// The sound has a playlist of its own.
     pub sound: AtomicBool,
+    pub spare: SpareConnections,
     state: Mutex<State>,
 }
 
@@ -108,19 +110,32 @@ pub(super) enum Wanted {
     Segment {
         /// Only a part of a file.
         range: bool,
-        /// Nobody waits for it yet.
-        ahead: bool,
+        needed: Needed,
         turn: Option<ConnectionTurn>,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Needed {
+    /// Somebody waits for it.
+    Now,
+    /// With something that somebody waits for, or shortly after it.
+    Soon,
+    /// There is enough film before it.
+    Later,
 }
 
 impl Session {
     pub(super) fn start(&self, uri: &str, wanted: Wanted) -> Result<Pending, IoError> {
         self.poll()?;
         let same = matches!(wanted, Wanted::Segment { .. });
-        let (range, ahead, turn) = match wanted {
-            Wanted::Segment { range, ahead, turn } => (range, ahead, turn),
-            Wanted::List => (false, false, None),
+        let (range, needed, turn) = match wanted {
+            Wanted::Segment {
+                range,
+                needed,
+                turn,
+            } => (range, needed, turn),
+            Wanted::List => (false, Needed::Now, None),
         };
         let mode = if range { Mode::Auto } else { Mode::Progressive };
         if self.parts.allowed.as_ref().is_some_and(|ok| !ok(uri)) {
@@ -134,7 +149,7 @@ impl Session {
         // Reserve room before announcing. Even if all films abandon their
         // current hints together, at most four such calls per list can still be running.
         let lists = 1 + usize::from(self.parts.sound.load(Ordering::Acquire));
-        if ahead && state.active.len() >= 4 * lists {
+        if needed != Needed::Now && state.active.len() >= 4 * lists {
             return Err(IoError::Interrupted);
         }
         self.poll()?;
@@ -150,6 +165,9 @@ impl Session {
         }
         if let Some(turn) = turn {
             part.set_turn(turn);
+        }
+        if needed == Needed::Later {
+            part.leave_spares(&self.parts.spare);
         }
         let cancel = part.cancel_handle();
         let monitor = part.monitor();

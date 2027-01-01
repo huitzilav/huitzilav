@@ -3,6 +3,7 @@
 use ureq::http::{Response, Uri};
 
 use crate::HttpConfig;
+use crate::idle::{Choice, with_choice};
 
 pub(crate) const MAX_REDIRECTS: usize = 10;
 
@@ -119,6 +120,11 @@ pub(crate) fn get(
     let part = cancel.part.as_ref();
     let origin = part.map_or(&original, |part| &part.uri);
     let mut allow = trusted(origin, &target) && part.is_none_or(|part| !part.restricted());
+    let choice = match part.and_then(|part| part.spare.lock().unwrap().take()) {
+        Some(spare) => Choice::Ahead(spare),
+        None if background => Choice::Coldest,
+        None => Choice::Best,
+    };
     for redirects in 0..=MAX_REDIRECTS {
         let mut req = agent.get(target.clone());
         for (name, value) in cfg.headers.iter().chain(&auth) {
@@ -136,7 +142,7 @@ pub(crate) fn get(
             return Err(ureq::Error::RedirectFailed);
         }
         let _turn = cfg.turn.as_ref().and_then(|turn| turn.begin());
-        let response = crate::idle::with_choice(background, || req.call())?;
+        let response = with_choice(choice.clone(), || req.call())?;
         #[cfg(any(debug_assertions, feature = "outage"))]
         if let Some(request) = crate::outage::Request::current() {
             request.check()?;

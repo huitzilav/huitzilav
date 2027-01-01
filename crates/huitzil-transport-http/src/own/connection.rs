@@ -76,10 +76,7 @@ pub(super) struct Input {
 }
 impl File {
     pub(super) fn take(&self) -> Option<Arc<Conn>> {
-        let mut c = self
-            .client
-            .idle
-            .checkout(&self.key(), None, Conn::healthy)?;
+        let mut c = self.client.idle.checkout(&self.key(), Conn::healthy)?;
         c.reused = true;
         #[cfg(any(debug_assertions, feature = "outage"))]
         {

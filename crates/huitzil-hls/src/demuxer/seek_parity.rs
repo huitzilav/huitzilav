@@ -203,6 +203,8 @@ fn first_seek_stops_at_fragment_sync_packet() {
 #[derive(Default)]
 struct RecordingFetcher {
     requests: Vec<(bool, RequestKind)>,
+    /// None for a landing, and the film before each segment after the one being read.
+    film: Vec<Option<f64>>,
 }
 impl SegmentFetcher for RecordingFetcher {
     type Source = Bytes;
@@ -212,6 +214,45 @@ impl SegmentFetcher for RecordingFetcher {
     }
     fn upcoming(&mut self, req: &SegmentRequest<'_>) {
         self.requests.push((true, req.kind));
+    }
+    fn upcoming_after(&mut self, req: &SegmentRequest<'_>, film: std::time::Duration) {
+        self.film.push(Some(film.as_secs_f64()));
+        self.upcoming(req);
+    }
+    fn landed(&mut self) {
+        self.film.push(None);
+    }
+}
+
+/// HLS-D51.
+#[test]
+fn film_before_the_next_segment() {
+    for name in ["ts_vod", "fmp4_vod"] {
+        let p = playlist(name);
+        let second = p.segments[1].duration_secs;
+        let first = p.segments[0].duration_secs;
+        let d = HlsDemuxer::open(
+            RecordingFetcher::default(),
+            HeapAllocator,
+            Limits::default(),
+            p,
+        );
+        let mut d = d.unwrap();
+        while d.read_packet().unwrap().is_some() {}
+        let film = std::mem::take(&mut d.shared.borrow_mut().fetcher.film);
+        let [None, Some(a), Some(b)] = film[..] else {
+            panic!("{film:?}")
+        };
+        assert!(
+            (0.0..=first).contains(&a) && (b - a - second).abs() < 1e-6,
+            "{film:?}"
+        );
+        d.seek(d.start_us()).unwrap();
+        let film = &d.shared.borrow().fetcher.film;
+        assert!(
+            matches!(film[..], [None, Some(again)] if again <= first),
+            "{film:?}"
+        );
     }
 }
 

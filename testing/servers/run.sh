@@ -32,6 +32,7 @@ line() {
 # Every log line: client port, protocol, status, bytes, range.
 nginx_conf() {
 	local workers=2 main="" http="" server="" files="root $WWW;" word
+	local many="listen 127.0.0.1:$PORT quic reuseport; add_header Alt-Svc 'h3=\":$PORT\"; ma=3600' always; http2 on;"
 	for word in $1; do
 		case $word in
 		requests=*) server+="keepalive_requests ${word#*=};" ;;
@@ -45,6 +46,12 @@ nginx_conf() {
 		grace=*) main+="worker_shutdown_timeout ${word#*=};" ;;
 		workers=*) workers=${word#*=} ;;
 		proxy) files="proxy_pass http://unix:$RUN/behind;" ;;
+		h1) many="" ;;
+		first=*)
+			# The first answer on each connection comes from a slower server.
+			DELAY=${word#*=} UNIX_SOCKET=$RUN/slow "$GOSERVER" > "$RUN/slow.log" 2>> "$RUN/error.log" &
+			files="if (\$connection_requests = 1) { proxy_pass http://unix:$RUN/slow; } root $WWW;"
+			;;
 		esac
 	done
 	[[ $http == *sendfile* ]] || http+="sendfile on;"
@@ -59,8 +66,7 @@ nginx_conf() {
 			$http
 			limit_conn_zone \$binary_remote_addr zone=each:1m;
 			server {
-				listen 127.0.0.1:$PORT quic reuseport; add_header Alt-Svc 'h3=":$PORT"; ma=3600' always;
-				listen 127.0.0.1:$PORT ssl; http2 on; access_log $RUN/access.log short;
+				listen 127.0.0.1:$PORT ssl; $many access_log $RUN/access.log short;
 				ssl_certificate $CERT/chain.pem; ssl_certificate_key $CERT/leaf.key;
 				$server
 				location / { $files }

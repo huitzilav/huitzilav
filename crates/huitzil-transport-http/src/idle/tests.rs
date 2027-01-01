@@ -187,15 +187,15 @@ fn cumulative_threshold_and_scope() {
     assert_eq!(s.get(&a, "medium"), data);
     let cold = consume(held);
     assert_ne!(cold, data);
-    let result = with_choice(true, || {
+    let result = with_choice(Choice::Coldest, || {
         assert_eq!(s.get(&a, "small"), cold);
         a.get("invalid").call()
     });
     assert!(result.is_err());
-    assert!(!BACKGROUND.get());
+    assert!(CHOICE.with_borrow(|c| matches!(c, Choice::Best)));
     assert_eq!(s.get(&a, "small"), data);
-    assert!(std::panic::catch_unwind(|| with_choice(true, || panic!("test"))).is_err());
-    assert!(!BACKGROUND.get());
+    assert!(std::panic::catch_unwind(|| with_choice(Choice::Coldest, || panic!("test"))).is_err());
+    assert!(CHOICE.with_borrow(|c| matches!(c, Choice::Best)));
 }
 
 #[test]
@@ -326,9 +326,8 @@ fn concurrent_borrowers() {
     }
 }
 
-#[test]
-fn unprobed_and_late_drops_close() {
-    use crate::probe::ProbeTransport;
+/// Always open, and notes when it is dropped.
+fn dummy(received: u64, closed: Arc<AtomicBool>) -> Socket {
     use ureq::unversioned::transport::{Buffers, LazyBuffers, NextTimeout};
     #[derive(Debug)]
     struct Dummy(LazyBuffers, Arc<AtomicBool>);
@@ -351,13 +350,19 @@ fn unprobed_and_late_drops_close() {
             unreachable!()
         }
     }
+    Socket {
+        transport: Box::new(Dummy(LazyBuffers::new(32, 32), closed)),
+        received,
+    }
+}
+
+#[test]
+fn unprobed_and_late_drops_close() {
+    use crate::probe::ProbeTransport;
     for late in [false, true] {
         let store = Arc::new(Store::new(&Default::default()));
         let closed = Arc::new(AtomicBool::new(false));
-        let socket = Socket {
-            transport: Box::new(Dummy(LazyBuffers::new(32, 32), closed.clone())),
-            received: 0,
-        };
+        let socket = dummy(0, closed.clone());
         let key = Key(Scheme::HTTP, Authority::from_static("example.test"), None);
         let mut transport = ProbeTransport::new(&store, key, socket);
         if late {
@@ -367,6 +372,73 @@ fn unprobed_and_late_drops_close() {
         drop(transport);
         assert!(closed.load(Ordering::Acquire));
     }
+}
+
+#[test]
+fn a_segment_ahead_leaves_two_connections() {
+    let s = Server::new();
+    let a = agent();
+    let spare = SpareConnections::default();
+    let ahead = || with_choice(Choice::Ahead(spare.clone()), || s.request(&a, "small"));
+    let held: Vec<_> = (0..3).map(|_| s.request(&a, "small")).collect();
+    let mut held = held.into_iter().map(consume);
+    assert_eq!(held.next(), Some(1));
+    // 1 is left alone, and then 1 and 2.
+    assert_eq!(consume(ahead()), 4);
+    let fourth = s.request(&a, "small");
+    assert_eq!(held.next(), Some(2));
+    assert_eq!(consume(ahead()), 5);
+    // There are more than two: the most recent one.
+    assert_eq!(consume(ahead()), 5);
+    let fifth = s.request(&a, "small");
+    // No more than two new ones, until playback begins somewhere else.
+    assert_eq!(consume(ahead()), 2);
+    spare.renew();
+    assert_eq!(consume(ahead()), 6);
+    // Another host has none that could be left.
+    let other = Server::new();
+    let request = || other.request(&a, "small");
+    assert_eq!(
+        consume(with_choice(Choice::Ahead(spare.clone()), request)),
+        1
+    );
+    assert!(spare.open_another());
+    assert_eq!((consume(fourth), consume(fifth)), (4, 5));
+}
+
+#[test]
+fn a_segment_ahead_uses_one_that_rested() {
+    let store = Store::new(&Default::default());
+    let host = || Key(Scheme::HTTP, Authority::from_static("example.test"), None);
+    for n in 1..=4 {
+        store.put(host(), dummy(n, Arc::default()));
+    }
+    let spare = SpareConnections::default();
+    let ahead = || {
+        let socket = with_choice(Choice::Ahead(spare.clone()), || store.take(&host())).unwrap();
+        let n = socket.received;
+        store.put(host(), socket);
+        n
+    };
+    assert_eq!(ahead(), 4);
+    // Just over a third of 45 s. A computer that has just started can't go back that far.
+    if let Some(then) = Instant::now().checked_sub(Duration::from_secs(16)) {
+        store.entries.lock().unwrap()[0].since = then;
+        // Then the most recent one is best again.
+        assert_eq!((ahead(), ahead()), (1, 1));
+    }
+}
+
+#[test]
+fn a_host_with_one_idle_connection_keeps_one() {
+    let cfg = HttpClientConfig {
+        max_idle_connections_per_host: 1,
+        ..Default::default()
+    };
+    let (s, a) = (Server::new(), build_agent(&cfg, None).unwrap());
+    assert_eq!(s.get(&a, "small"), 1);
+    let choice = Choice::Ahead(SpareConnections::default());
+    assert_eq!(with_choice(choice, || s.get(&a, "small")), 1);
 }
 
 /// Which connection a request with this turn gets, on a thread of its own.

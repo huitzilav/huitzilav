@@ -97,7 +97,7 @@ pub(super) fn open(file: Arc<File>, mut profile: Profile) -> Result<Open, HttpEr
         let sessions = &file.client.sessions;
         let fits = |l: &mut Link| l.session.usable() && (over_quic || !l.session.quic());
         let take = || {
-            let link = sessions.checkout(&file.key(), None, fits)?;
+            let link = sessions.checkout(&file.key(), fits)?;
             link.session.count_for(&file);
             Some(link)
         };

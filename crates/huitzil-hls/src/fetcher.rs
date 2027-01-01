@@ -2,6 +2,7 @@
 use crate::MediaPlaylist;
 use huitzil_core::ByteSource;
 use huitzil_core::IoError;
+use std::time::Duration;
 
 /// What a host hands over when it asked for the media playlist again.
 #[derive(Debug, Clone)]
@@ -92,4 +93,14 @@ pub trait SegmentFetcher {
     /// call, so a round trip spent here delays the open or seek.
     /// Default implementation is a no-op.
     fn upcoming(&mut self, _req: &SegmentRequest<'_>) {}
+
+    /// HLS-D51. Like [`Self::upcoming`], and how much film lies between the place where playback began
+    /// and that segment. With little of it somebody soon waits for the segment. The reader calls only
+    /// this one for the segment after the one being read.
+    fn upcoming_after(&mut self, req: &SegmentRequest<'_>, _film: Duration) {
+        self.upcoming(req);
+    }
+
+    /// HLS-D51. An open or a seek has found its place. Comes before the next segment is announced.
+    fn landed(&mut self) {}
 }

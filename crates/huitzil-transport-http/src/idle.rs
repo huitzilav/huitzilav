@@ -1,23 +1,36 @@
 // SPDX-License-Identifier: MPL-2.0
 //! HTTP-D61 and D62 use separate stores with the same limits.
-use std::cell::Cell;
+use crate::SpareConnections;
+use std::cell::RefCell;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use ureq::http::uri::{Authority, Scheme};
 use ureq::unversioned::transport::{ConnectionDetails, Transport};
 
-thread_local! {
-    static BACKGROUND: Cell<bool> = const { Cell::new(false) };
+/// Which of the idle connections a request takes.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum Choice {
+    /// The one that is likely to be the fastest.
+    #[default]
+    Best,
+    /// The one that has received the least, when nobody waits for the answer.
+    Coldest,
+    /// The best one as well, but it leaves some idle (HTTP-D117).
+    Ahead(SpareConnections),
 }
 
-pub(crate) fn with_choice<T>(background: bool, call: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
+thread_local! {
+    static CHOICE: RefCell<Choice> = const { RefCell::new(Choice::Best) };
+}
+
+pub(crate) fn with_choice<T>(choice: Choice, call: impl FnOnce() -> T) -> T {
+    struct Restore(Choice);
     impl Drop for Restore {
         fn drop(&mut self) {
-            BACKGROUND.set(self.0);
+            CHOICE.set(std::mem::take(&mut self.0));
         }
     }
-    let _restore = Restore(BACKGROUND.replace(background));
+    let _restore = Restore(CHOICE.replace(choice));
     call()
 }
 
@@ -51,6 +64,12 @@ struct Entry<K, S> {
     since: Instant,
     priority: u64,
     socket: S,
+}
+
+/// The most recent of the best connections to this host.
+fn best<K: Eq, S>(entries: &[Entry<K, S>], key: &K) -> Option<usize> {
+    let matching = entries.iter().enumerate().filter(|(_, e)| &e.key == key);
+    Some(matching.max_by_key(|(_, e)| e.priority)?.0)
 }
 
 pub(crate) struct Store<K = Key, S = Socket> {
@@ -111,27 +130,28 @@ impl<K: Eq, S> Store<K, S> {
         drop(self.edit(std::mem::take));
     }
 
-    pub fn checkout(
+    pub fn checkout(&self, key: &K, healthy: impl FnMut(&mut S) -> bool) -> Option<S> {
+        self.checkout_by(key, best, healthy)
+    }
+
+    fn checkout_by(
         &self,
         key: &K,
-        coldest: Option<fn(&S) -> u64>,
+        mut pick: impl FnMut(&[Entry<K, S>], &K) -> Option<usize>,
         mut healthy: impl FnMut(&mut S) -> bool,
     ) -> Option<S> {
         loop {
-            let mut entry = self.edit(|entries| {
-                let matching = entries.iter().enumerate().filter(|(_, e)| &e.key == key);
-                let (i, _) = if let Some(bytes) = coldest {
-                    matching.min_by_key(|(_, e)| bytes(&e.socket))
-                } else {
-                    matching.max_by_key(|(_, e)| e.priority)
-                }?;
-                Some(entries.remove(i))
-            })?;
+            let mut entry = self.edit(|entries| Some(entries.remove(pick(entries, key)?)))?;
             if healthy(&mut entry.socket) && entry.since.elapsed() < self.age {
                 return Some(entry.socket);
             }
         }
     }
+}
+
+fn coldest(entries: &[Entry<Key, Socket>], key: &Key) -> Option<usize> {
+    let matching = entries.iter().enumerate().filter(|(_, e)| &e.key == key);
+    Some(matching.min_by_key(|(_, e)| e.socket.received)?.0)
 }
 
 impl Store {
@@ -141,9 +161,37 @@ impl Store {
     }
 
     pub fn take(&self, key: &Key) -> Option<Socket> {
-        self.checkout(key, BACKGROUND.get().then_some(|s| s.received), |s| {
-            s.transport.is_open()
-        })
+        let healthy = |s: &mut Socket| s.transport.is_open();
+        match CHOICE.with_borrow(Clone::clone) {
+            Choice::Best => self.checkout(key, healthy),
+            Choice::Coldest => self.checkout_by(key, coldest, healthy),
+            Choice::Ahead(spare) => {
+                let pick = |idle: &[_], key: &_| self.ahead(idle, key, &spare);
+                self.checkout_by(key, pick, healthy)
+            }
+        }
+    }
+
+    /// HTTP-D117. None opens a new connection.
+    fn ahead(
+        &self,
+        entries: &[Entry<Key, Socket>],
+        key: &Key,
+        spare: &SpareConnections,
+    ) -> Option<usize> {
+        let idle = entries.iter().filter(|e| &e.key == key).count();
+        // With room for just one it is for whoever comes first.
+        let room = self.per_host.min(self.total);
+        let kept = crate::spare::COUNT.min(room.saturating_sub(1));
+        if (1..=kept).contains(&idle) && spare.open_another() {
+            return None;
+        }
+        // One that rests for long would be closed here or at the server.
+        let oldest = entries.iter().position(|e| &e.key == key)?;
+        if entries[oldest].since.elapsed() >= self.age / 3 {
+            return Some(oldest);
+        }
+        best(entries, key)
     }
 }
 

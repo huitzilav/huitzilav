@@ -3,6 +3,7 @@
 use super::*;
 #[cfg(feature = "http")]
 use crate::http::playlist;
+use std::time::Duration;
 
 pub(crate) enum Owner {
     Host(Rc<Host>),
@@ -63,6 +64,20 @@ impl SegmentFetcher for Parts {
             Self::Host(h) => h.upcoming(req),
             #[cfg(feature = "http")]
             Self::Network(s) => s.upcoming(req),
+        }
+    }
+    fn upcoming_after(&mut self, req: &SegmentRequest<'_>, film: Duration) {
+        match self {
+            Self::Host(h) => h.upcoming_after(req, film),
+            #[cfg(feature = "http")]
+            Self::Network(s) => s.upcoming_after(req, film),
+        }
+    }
+    fn landed(&mut self) {
+        match self {
+            Self::Host(h) => h.landed(),
+            #[cfg(feature = "http")]
+            Self::Network(s) => s.landed(),
         }
     }
     fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {

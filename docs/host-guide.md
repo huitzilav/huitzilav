@@ -67,6 +67,7 @@ every `HttpSource` through `HttpSource::open_with_client(&client, cfg, mode)` (`
 - `HttpClient` is `Clone + Send + Sync` and shares the HTTP connector’s idle connections across sources.
   Defaults are 16 total, 4 per host and 45 seconds of idle time. Set any of these limits to zero to disable reuse.
   Demand requests prefer recently used connections that have received at least 256 KiB (HTTP-D61).
+  A film from a playlist keeps two used ones idle for the next skip (HTTP-D117), so leave at least 2 per host, better 4.
 - Ranged sources start `fetch_threads` workers (default 2). Demand and urgent hints can grow the pool on demand to `urgent_fetch_threads` (default 6). Set both to 1 to serialize fetches. Extra workers never start read-ahead. The idle limits above still apply after a burst.
 - Sharing cuts HLS start latency by avoiding a new TCP/TLS handshake per segment (measured on Plex at ~150 ms RTT:
   1.45 s → 0.93 s to first packet).

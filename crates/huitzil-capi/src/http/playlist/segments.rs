@@ -4,6 +4,9 @@ use huitzil_hls::RequestKind;
 use huitzil_transport_http::ConnectionTurn;
 use std::collections::BTreeMap;
 
+/// Before a segment that may wait for a new connection (HTTP-D117). Players start with less.
+const ENOUGH_FILM: Duration = Duration::from_secs(3);
+
 struct Announcement {
     uri: String,
     range: Option<(u64, u64)>,
@@ -54,12 +57,13 @@ impl Fetcher {
     fn prepare(
         &self,
         req: &SegmentRequest<'_>,
+        needed: Needed,
         turn: Option<ConnectionTurn>,
     ) -> Option<Announcement> {
         let previous = self.session.failure.take();
         let wanted = Wanted::Segment {
             range: req.byte_range.is_some(),
-            ahead: true,
+            needed,
             turn,
         };
         let pending = self.session.start(req.uri, wanted);
@@ -73,13 +77,13 @@ impl Fetcher {
     }
     /// Announce a segment. An init segment that starts with it takes the returned turn, so that
     /// the segment gets the open connection (HTTP-D105).
-    fn announce(&mut self, req: &SegmentRequest<'_>) -> Option<ConnectionTurn> {
+    fn announce(&mut self, req: &SegmentRequest<'_>, needed: Needed) -> Option<ConnectionTurn> {
         if self.ahead.as_ref().is_some_and(|a| a.matches(req)) {
             return None;
         }
         let (segment, init) = ConnectionTurn::pair();
         self.ahead = None;
-        self.ahead = self.prepare(req, Some(segment));
+        self.ahead = self.prepare(req, needed, Some(segment));
         self.ahead.is_some().then_some(init)
     }
     /// HLS-D48. Takes the announced request if it is this one. A key leaves the others alone, and so
@@ -103,7 +107,7 @@ impl Fetcher {
     ) -> Result<Stream, IoError> {
         let wanted = Wanted::Segment {
             range: req.byte_range.is_some(),
-            ahead: false,
+            needed: Needed::Now,
             turn,
         };
         let pending = self.session.start(req.uri, wanted)?;
@@ -126,20 +130,31 @@ impl SegmentFetcher for Fetcher {
         if !known {
             self.init = None;
         }
-        let turn = self.announce(media);
+        let turn = self.announce(media, Needed::Soon);
         if !known {
-            self.init = init.and_then(|i| self.prepare(i, turn));
+            self.init = init.and_then(|i| self.prepare(i, Needed::Soon, turn));
         }
     }
     fn upcoming(&mut self, req: &SegmentRequest<'_>) {
-        self.announce(req);
+        self.announce(req, Needed::Soon);
+    }
+    fn upcoming_after(&mut self, req: &SegmentRequest<'_>, film: Duration) {
+        let needed = if film < ENOUGH_FILM {
+            Needed::Soon
+        } else {
+            Needed::Later
+        };
+        self.announce(req, needed);
+    }
+    fn landed(&mut self) {
+        self.session.parts.spare.renew();
     }
     fn open_init(
         &mut self,
         init: &SegmentRequest<'_>,
         media: &SegmentRequest<'_>,
     ) -> Result<Stream, IoError> {
-        let turn = self.announce(media);
+        let turn = self.announce(media, Needed::Soon);
         if let Some(a) = self.init.take()
             && a.matches(init)
             && let Ok(source) = self.session.wait(a.pending, true)

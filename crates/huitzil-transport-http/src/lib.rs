@@ -42,7 +42,9 @@ mod stream;
 #[cfg(feature = "tls")]
 mod tls_record;
 pub use shared::{ReaderView, SharedReader};
+mod spare;
 mod turn;
+pub use spare::SpareConnections;
 pub use turn::ConnectionTurn;
 
 use std::fmt;
