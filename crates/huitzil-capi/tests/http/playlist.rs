@@ -280,6 +280,8 @@ fn once_per_part_and_parallel_init() {
 
 #[path = "playlist/auth.rs"]
 mod auth;
+#[path = "playlist/beside.rs"]
+mod beside;
 #[path = "playlist/recovery.rs"]
 mod recovery;
 #[path = "playlist/sound.rs"]

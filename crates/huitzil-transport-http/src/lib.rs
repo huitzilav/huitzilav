@@ -902,10 +902,11 @@ impl HttpSource {
         match mode {
             Mode::Progressive => {
                 // HTTP-D03: one GET, forward-only.
+                let part = cancel.part.as_ref();
                 let resp = get_with_retry(
                     &agent,
                     &cfg,
-                    None,
+                    part.and_then(|p| p.range()).as_deref(),
                     None,
                     &auth_coord,
                     &stats,
@@ -915,6 +916,11 @@ impl HttpSource {
                     false,
                 )
                 .map_err(|e| e.into_io_and_record(&stats))?;
+                let status = resp.status().as_u16();
+                if part.and_then(|p| p.has_piece(status, resp.headers())) == Some(false) {
+                    return Err(HttpFailure::from_kind(HttpErrorKind::UnexpectedRange)
+                        .into_io_and_record(&stats));
+                }
                 let final_url = ureq::ResponseExt::get_uri(&resp).to_string();
                 let size = http::content_length(resp.headers());
                 cfg.retry = playback;

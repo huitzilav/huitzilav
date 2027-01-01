@@ -80,6 +80,20 @@ impl SegmentFetcher for Parts {
             Self::Network(s) => s.landed(),
         }
     }
+    fn beside(&mut self, req: Option<&SegmentRequest<'_>>) -> bool {
+        match self {
+            Self::Host(h) => h.beside(req),
+            #[cfg(feature = "http")]
+            Self::Network(s) => s.beside(req),
+        }
+    }
+    fn take_beside(&mut self, out: &mut Vec<u8>) -> bool {
+        match self {
+            Self::Host(h) => h.take_beside(out),
+            #[cfg(feature = "http")]
+            Self::Network(s) => s.take_beside(out),
+        }
+    }
     fn reload_playlist(&mut self) -> Result<Option<Vec<u8>>, IoError> {
         match self {
             Self::Host(h) => h.reload_playlist(),

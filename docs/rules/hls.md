@@ -285,3 +285,34 @@ Test: `a_parsed_list_counts_like_its_bytes`, and every second reload of the othe
 The fetcher hears with `upcoming_after` how much film lies between the last landing and the segment it may prepare. After an open or a seek that is what the segment being read still has, going by the share of its
 bytes that were read and its length in the list. It is 0 when the source doesn't know its size. Each further segment adds its length. `landed` comes before the first of them.
 A fetcher can tell from this whether somebody soon waits for the segment. Both only inform: one that implements just `upcoming` gets the same calls as before. Test: `film_before_the_next_segment`.
+
+## HLS-D52 — The sound of a segment beside its pictures
+
+A player needs picture and sound to begin. FFmpeg's fMP4 segments hold all pictures first and all sound behind them, so the first sound only came once nearly the whole segment was there, at every start and every
+skip. If the fragment at hand is like that (MP4-D64), the sound is now fetched a second time with a request of its own, beside the segment. Nobody waits for it. Until it arrives the pictures come as before, then the
+sound they have passed follows at once, and from there on both come in the order of their time. What didn't arrive in time comes with the segment.
+
+- `SegmentFetcher::beside` begins it, and `take_beside` hands over what is there without waiting. The default does nothing, so hosts that don't implement them get the sound with the segment. The C interface's own network code
+  implements both, hosts with their own callbacks don't get it.
+- It comes before the next segment is announced, because the player waits for it.
+- Only if the sound lies at least 512 KiB ahead and is no larger than 4 MiB, only for fMP4 without encryption, and once per segment.
+- Only while less than 1.75 times the segment's length of film lies before the end of the segment being read (HLS-D51). That is the segment of the landing, and the next one if the landing was late in the first.
+- A seek, a new run or the next request ends it. If anything goes wrong, the film goes on without it.
+
+It costs one or two requests per start or skip, and the bytes of that sound twice, 1 to 2 % of the first segments.
+
+Measured on 2026-12-31 with nginx over simulated lines with TLS, H.264 with 19 Mbit/s in segments of 6 s. Time until the reader had handed out picture and sound, median of 3 starts and 6 skips:
+
+| Line | Protocol | Start before | Start now | Skip before | Skip now |
+|---|---|---|---|---|---|
+| Round trip 26 ms, 40 Mbit/s | HTTP/1.1 | 3.80 s | 0.29 s | 3.43 s | 0.35 s |
+| | HTTP/2 | 3.59 s | 0.38 s | 3.66 s | 1.50 s |
+| Round trip 26 ms, 100 Mbit/s | HTTP/1.1 | 1.59 s | 0.27 s | 1.76 s | 0.23 s |
+| | HTTP/2 | 1.53 s | 0.29 s | 1.33 s | 0.62 s |
+| Round trip 40 ms, 100 Mbit/s, the first answer on a connection 370 ms late | HTTP/1.1 | 1.91 s | 1.19 s | 1.40 s | 0.24 s |
+| | HTTP/2 | 2.02 s | 0.81 s | 1.35 s | 0.54 s |
+
+Short segments (2 s, 6 Mbit/s) gain less: 0.62 to 0.36 s on the first line on average, and nothing with a round trip of 80 ms.
+
+Tests: `tests/beside.rs`: `the_same_film_with_or_without`, `asks_for_it_once_and_first`, `a_seek_ends_it`, `only_where_it_helps`, `inside_a_larger_file`. In the C interface `sound_comes_while_the_segment_does_not` and
+`a_server_without_ranges_is_asked_once`, in the packet source `opens_before_the_sound_of_the_segment_is_there`.

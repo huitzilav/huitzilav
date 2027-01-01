@@ -103,4 +103,16 @@ pub trait SegmentFetcher {
 
     /// HLS-D51. An open or a seek has found its place. Comes before the next segment is announced.
     fn landed(&mut self) {}
+
+    /// HLS-D52. Fetch this part of the segment being read a second time, in the background: the sound lies there, far
+    /// behind the pictures, and a player waits for it. Replaces the last such request, and `None` ends it.
+    /// False if the host doesn't do that. Then the sound comes with the segment.
+    fn beside(&mut self, _req: Option<&SegmentRequest<'_>>) -> bool {
+        false
+    }
+
+    /// Append what has come of that part since the last call, without waiting. False if nothing more will come.
+    fn take_beside(&mut self, _out: &mut Vec<u8>) -> bool {
+        false
+    }
 }

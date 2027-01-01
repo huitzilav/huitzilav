@@ -2,7 +2,7 @@
 //! Multiplexed HTTP/2 and HTTP/3 transport for `HttpPart` (HLS playlists and segments), HTTP-D107.
 use super::{HttpPart, Resume};
 use crate::h2::StreamError;
-use crate::http::{InterruptInner, content_length};
+use crate::http::{HttpFailure, InterruptInner, content_length};
 use crate::redirect::{self, MAX_REDIRECTS};
 use crate::{Backend, HttpErrorKind, HttpSource, Mode};
 use bytes::Bytes;
@@ -102,7 +102,12 @@ impl<'a> Opening<'a> {
                 uri = next;
                 continue;
             }
-            if status != StatusCode::OK {
+            let piece = shared.and_then(|p| p.has_piece(status.as_u16(), &headers));
+            if piece == Some(false) {
+                let error = HttpFailure::from_kind(HttpErrorKind::UnexpectedRange);
+                return Err(error.into_io_and_record(&self.part.stats));
+            }
+            if piece.is_none() && status != StatusCode::OK {
                 let error = HttpErrorKind::Status(status.as_u16());
                 self.part.stats.set_error(error);
                 return Ok(None);
@@ -165,6 +170,9 @@ impl<'a> Opening<'a> {
             {
                 request = request.header(name, value);
             }
+        }
+        if let Some(range) = self.part.cancel.part.as_ref().and_then(|p| p.range()) {
+            request = request.header("range", range);
         }
         request.body(()).ok()
     }

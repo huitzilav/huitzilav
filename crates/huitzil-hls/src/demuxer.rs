@@ -21,6 +21,7 @@ use crate::playlist::{
     KeyInfo, MediaPlaylist, Playlist, SegmentMap, check_encryption, parse_with_options,
 };
 
+mod beside;
 mod checkpoint;
 mod clock;
 mod configuration;
@@ -160,6 +161,8 @@ struct SharedChain<F: SegmentFetcher> {
     landing: bool,
     /// HLS-D51. Seconds of film from the last landing to the end of the segment being read.
     film_to_play: f64,
+    /// HLS-D52. The sound that is fetched beside the segment.
+    beside: beside::Beside,
     hint_phase: start::Phase,
     /// Where the current run was opened. Going on behind it always goes forward (`HLS-D33`).
     run_first_idx: usize,
@@ -193,6 +196,7 @@ struct SharedChain<F: SegmentFetcher> {
 
 impl<F: SegmentFetcher> SharedChain<F> {
     fn reset_for_run(&mut self, start_idx: usize) {
+        self.reset_beside();
         self.run = self.playlist.run(start_idx).unwrap();
         let run_map = self.playlist.get(start_idx).and_then(|s| s.map.clone());
         if let Some(map) = &run_map {
@@ -845,6 +849,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             init_cache: InitCache::default(),
             landing: true,
             film_to_play: 0.0,
+            beside: Default::default(),
             hint_phase: start::Phase::Off,
             run_first_idx: 0,
             seg_idx: 0,
@@ -1034,6 +1039,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
                 self.switch_to_discontinuity_run(start_idx)?;
                 continue;
             } else {
+                self.sound_beside();
                 match self.inner.read_packet(&self.shared)? {
                     Some(mut pkt) => {
                         self.rewrite_track_id(&mut pkt);
@@ -1163,15 +1169,19 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
     /// End an open or seek and announce the segment after the one being read (`HLS-D09`).
     fn finish_landing(&mut self, landed: bool) {
         let mut chain = self.shared.borrow_mut();
-        let held_back = std::mem::take(&mut chain.landing);
-        if held_back && landed {
-            chain.film_to_play = chain.rest_of_segment();
-            chain.fetcher.landed();
+        if !std::mem::take(&mut chain.landing) || !landed {
+            return;
         }
+        chain.film_to_play = chain.rest_of_segment();
+        chain.fetcher.landed();
         // HLS-D28: a TS probe may consume the segment and land from queued packets.
-        if held_back && landed && (chain.seg_source.is_some() || self.hinted_landing.is_some()) {
-            let active = chain.active_seg_idx;
-            chain.notify_upcoming(active);
+        let announce = chain.seg_source.is_some() || self.hinted_landing.is_some();
+        let active = chain.active_seg_idx;
+        drop(chain);
+        // First, since a player waits for it.
+        self.sound_beside();
+        if announce {
+            self.shared.borrow_mut().notify_upcoming(active);
         }
     }
 

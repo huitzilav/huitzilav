@@ -6,11 +6,12 @@ use super::*;
 pub(crate) mod mux;
 mod resume;
 pub(crate) use resume::Resume;
+use std::ops::Range;
 use std::sync::{
-    Mutex,
+    Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use ureq::http::Uri;
+use ureq::http::{HeaderMap, Uri};
 
 pub(crate) struct Origin {
     pub parent: Arc<CancelInner>,
@@ -23,11 +24,38 @@ pub(crate) struct Origin {
     pub resumes: AtomicBool,
     /// HTTP-D117. Only for the first request.
     pub spare: Mutex<Option<SpareConnections>>,
+    /// HTTP-D118.
+    pub piece: OnceLock<Piece>,
+}
+
+/// The only bytes of a file that a part asks for, and the size of that file if it's known.
+pub(crate) struct Piece {
+    bytes: Range<u64>,
+    file: Option<u64>,
 }
 
 impl Origin {
     pub fn restricted(&self) -> bool {
         self.restricted.load(Ordering::Acquire)
+    }
+
+    pub fn range(&self) -> Option<String> {
+        let Piece { bytes, .. } = self.piece.get()?;
+        Some(format!("bytes={}-{}", bytes.start, bytes.end - 1))
+    }
+
+    /// Whether this answer has exactly the bytes that were asked for. `None` if it was the whole file.
+    pub fn has_piece(&self, status: u16, headers: &HeaderMap) -> Option<bool> {
+        let Piece { bytes, file } = self.piece.get()?;
+        let range = headers.get("content-range").and_then(|v| v.to_str().ok());
+        let range = range.and_then(http::parse_content_range);
+        Some(
+            status == 206
+                && range.is_some_and(|(first, last, total)| {
+                    (first, last) == (bytes.start, bytes.end - 1)
+                        && file.is_none_or(|size| total.is_none_or(|total| total == size))
+                }),
+        )
     }
 }
 
@@ -112,6 +140,7 @@ impl SharedReader {
                     trusted: AtomicBool::new(true),
                     resumes: AtomicBool::new(false),
                     spare: Mutex::default(),
+                    piece: OnceLock::new(),
                 }),
                 ..CancelInner::new()
             }),
@@ -138,6 +167,17 @@ impl HttpPart {
     /// its own instead of taking the last idle ones, which the next skip then finds open (HTTP-D117).
     pub fn leave_spares(&mut self, spare: &SpareConnections) {
         self.spare = Some(spare.clone());
+    }
+
+    /// Ask only for these bytes of the file, in one request. Offsets in the source then count from `bytes.start`. An
+    /// answer with anything else fails the open with `UnexpectedRange`, also if the file isn't `file` bytes long.
+    /// Not together with [`Self::resume_after_cut`] (HTTP-D118).
+    pub fn only(&mut self, bytes: Range<u64>, file: Option<u64>) {
+        if let Some(part) = &self.cancel.part
+            && !bytes.is_empty()
+        {
+            let _ = part.piece.set(Piece { bytes, file });
+        }
     }
 
     /// If the answer is cut, ask for the rest within `HttpConfig::retry` instead of reporting

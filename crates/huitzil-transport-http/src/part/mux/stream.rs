@@ -95,7 +95,7 @@ impl Sink for MuxSink {
         self.since = Instant::now();
         self.shared.lock().head = Some((status, headers));
         self.shared.changed.notify_all();
-        status == StatusCode::OK
+        matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT)
     }
     fn room(&mut self) -> bool {
         let mut r = self.shared.lock();

@@ -54,7 +54,7 @@ pub(super) fn classic(mut r: BufReader<Peer>, log: &Log) -> std::io::Result<()> 
             let line = line.to_lowercase();
             login |= line.starts_with("x-login:");
             if let Some(v) = line.strip_prefix("range:") {
-                from = Some(range(v).0);
+                from = Some(range(v));
             }
         }
         let (status, size, _) = plan(&path, login);
@@ -63,10 +63,10 @@ pub(super) fn classic(mut r: BufReader<Peer>, log: &Log) -> std::io::Result<()> 
                 .write_all(b"HTTP/1.1 404 No\r\nContent-Length: 0\r\n\r\n")?;
             continue;
         }
-        let from = from.filter(|_| status == 200);
-        let at = from.unwrap_or(0);
+        let from = from.filter(|_| status == 200 && path != "/whole");
+        let (at, end) = from.map_or((0, size), |(at, end)| (at, end.min(size)));
         if from.is_some() {
-            let last = size - 1;
+            let last = end - 1;
             let place = format!("Content-Range: bytes {at}-{last}/{size}\r\n");
             log.parts.places.lock().unwrap().push(at);
             write!(r.get_mut(), "HTTP/1.1 206 Rest\r\n{place}")?;
@@ -76,10 +76,10 @@ pub(super) fn classic(mut r: BufReader<Peer>, log: &Log) -> std::io::Result<()> 
         write!(
             r.get_mut(),
             "Content-Length: {}\r\nLocation: {}\r\n\r\n",
-            size - at,
+            end - at,
             log.parts.location.lock().unwrap()
         )?;
-        r.get_mut().write_all(&bytes(at, size))?;
+        r.get_mut().write_all(&bytes(at, end))?;
         r.get_mut().flush()?;
     }
 }
@@ -160,10 +160,18 @@ pub(super) fn serve(
             held.push(response);
             continue;
         }
-        let (status, promised, end) = plan(&path, req.headers().contains_key("x-login"));
+        let (mut status, mut promised, mut end) =
+            plan(&path, req.headers().contains_key("x-login"));
+        let (mut at, mut place) = (0, String::new());
+        if let Some(asked) = req.headers().get("range").filter(|_| path == "/piece") {
+            (at, end) = range(asked.to_str().unwrap());
+            (status, promised) = (206, end - at);
+            place = format!("bytes {at}-{}/{SMALL}", end - 1);
+        }
         let head = http::Response::builder()
             .status(status)
             .header("content-length", promised)
+            .header("content-range", place)
             .header("location", &*log.parts.location.lock().unwrap())
             .body(())
             .unwrap();
@@ -178,7 +186,7 @@ pub(super) fn serve(
             answers.push(Answer {
                 stream,
                 path,
-                at: 0,
+                at,
                 end,
                 sent: None,
             });
@@ -248,6 +256,39 @@ pub(crate) fn check_lost(source: &mut HttpSource, monitor: &TransportMonitor, wh
     }
     assert!(at <= CUT);
     assert_eq!(monitor.last_error(), Some(why));
+}
+
+/// HTTP-D118: one request and its bytes, or an error. Nobody tries it again in another way.
+#[test]
+fn a_piece_of_a_file() {
+    for h2 in [true, false] {
+        let s = server(h2, 3000);
+        let piece = |path: &str, file| {
+            let url = format!("https://{}{path}", s.addr);
+            let (reader, mode) = (s.reader_with(|_| {}), crate::Mode::Progressive);
+            let mut part = reader.part(&url, mode, false, Interrupter::new()).unwrap();
+            part.only(5_000..9_001, file);
+            let monitor = part.monitor();
+            (part.open(), monitor)
+        };
+        for file in [None, Some(SMALL)] {
+            let mut source = piece("/piece", file).0.unwrap();
+            assert_eq!(source.size(), Some(4_001));
+            let mut data = vec![0; 5_000];
+            let mut got = 0;
+            while let n @ 1.. = source.read_at(got as u64, &mut data[got..]).unwrap() {
+                got += n;
+            }
+            assert!(data[..got] == bytes(5_000, 9_001), "{h2} {got}");
+        }
+        for (path, file) in [("/piece", Some(SMALL + 1)), ("/whole", None)] {
+            let (source, monitor) = piece(path, file);
+            assert!(source.is_err(), "{h2} {path}");
+            assert_eq!(monitor.last_error(), Some(HttpErrorKind::UnexpectedRange));
+            assert_eq!(monitor.stats().requests, 1);
+        }
+        assert_eq!(s.log.classic.load(Relaxed) > 0, !h2);
+    }
 }
 
 /// HTTP-D109: it takes neither the 30 s after which a request counts as lost nor another protocol.

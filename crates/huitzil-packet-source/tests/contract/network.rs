@@ -16,6 +16,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[path = "../../../huitzil-hls/tests/support/far_sound.rs"]
+mod far_sound;
 #[allow(dead_code)]
 #[path = "../../../huitzil-capi/tests/http/server.rs"]
 mod server;
@@ -212,6 +214,47 @@ fn same_film_as_over_calls() {
             }
         }
     }
+}
+
+/// HLS-D52. FFmpeg puts all sound of a segment behind all its pictures, and a player needs both to begin. It gets
+/// them although most of the segment is still to come.
+#[test]
+fn opens_before_the_sound_of_the_segment_is_there() {
+    let far = || {
+        let mut script = Script::vod("fmp4");
+        for n in 0..3 {
+            let bytes = script.files.get_mut(&format!("seg{n}.m4s")).unwrap();
+            *bytes = far_sound::far_sound(bytes, 600 << 10).0;
+        }
+        script
+    };
+    let gate = Arc::new(far_sound::Gate::default());
+    let holding = gate.clone();
+    let (held, sound) = far_sound::far_sound(&Script::vod("fmp4").files["seg0.m4s"], 600 << 10);
+    let answer: Answer = Box::new(move |name, _, request, out| {
+        let segment = name == "seg0.m4s" && !request.contains("range:");
+        segment.then(|| holding.answer(&held, &sound, out))
+    });
+    let online = Online::new(far(), Config::new(), answer);
+    let start = Instant::now();
+    online.info().unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    let start = online.track(1).start;
+    gate.open();
+    let by_track = |film: &Film| {
+        let (all, end) = film.drain();
+        let (pictures, sound): (Vec<_>, Vec<_>) = all.into_iter().partition(|s| s.0 == 0);
+        (pictures, sound, end)
+    };
+    let all = by_track(&online);
+    assert_eq!(all.1[0].2, start);
+    let calls = Session::new(far(), Config::new());
+    calls.info().unwrap();
+    assert!(all == by_track(&calls));
 }
 
 #[test]

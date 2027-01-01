@@ -356,6 +356,8 @@ Reversing `interrupt()` and `post()` can race and fail the newest seek with `IoE
   media request before reuse, since a failed seek or step-back can change it. Keep map bytes stable
   for a given resolved URI and range. While opening and seeking, the adapter opens segments on demand and
   announces the next segment only when it is done.
+- **Sound beside the pictures (`HLS-D52`):** segments written by FFmpeg hold all sound behind all pictures. Implement `SegmentFetcher::beside` and `take_beside` to fetch it with a range request of
+  its own, or the first sound comes at the end of a segment's download. Both must return at once. With `HttpSource`, use `HttpPart::only` (HTTP-D118).
 - **Encryption (`HLS-D06`):** any `EXT-X-KEY` with `METHOD != NONE` fails `HlsDemuxer::open` with
   `Error::Unsupported("encrypted HLS stream")`.
 - **Diagnostics to log:** poll `demuxer.take_diagnostics()`. Watch for `HLS-D13` (fallback or cap-stopped seek),

@@ -23,6 +23,9 @@ pub(crate) struct Fetcher {
     session: Rc<Session>,
     ahead: Option<Announcement>,
     init: Option<Announcement>,
+    beside: Option<Beside>,
+    /// Of the file that the segment being read is, if it's that whole file.
+    size: Option<u64>,
     uri: String,
     /// Whether that address may see the login.
     own: bool,
@@ -43,6 +46,8 @@ impl Fetcher {
             session,
             ahead: None,
             init: None,
+            beside: None,
+            size: None,
             uri: snapshot.uri.clone(),
             own: snapshot.own,
             imports: snapshot.loaded.imports.clone(),
@@ -149,6 +154,32 @@ impl SegmentFetcher for Fetcher {
     fn landed(&mut self) {
         self.session.parts.spare.renew();
     }
+    fn beside(&mut self, req: Option<&SegmentRequest<'_>>) -> bool {
+        self.beside = None;
+        let Some((req, (at, len))) = req.and_then(|r| Some((r, r.byte_range?))) else {
+            return false;
+        };
+        if self.session.parts.whole_files.load(Ordering::Relaxed) {
+            return false;
+        }
+        let previous = self.session.failure.take();
+        let wanted = Wanted::Piece(at..at.saturating_add(len), self.size);
+        let pending = self.session.start(req.uri, wanted);
+        self.session.failure.set(previous);
+        self.beside = pending.ok().map(|p| Beside::new(p, len));
+        self.beside.is_some()
+    }
+    fn take_beside(&mut self, out: &mut Vec<u8>) -> bool {
+        let Some(beside) = &mut self.beside else {
+            return false;
+        };
+        let more = beside.take(out);
+        if beside.refused() {
+            let parts = &self.session.parts;
+            parts.whole_files.store(true, Ordering::Relaxed);
+        }
+        more
+    }
     fn open_init(
         &mut self,
         init: &SegmentRequest<'_>,
@@ -168,16 +199,21 @@ impl SegmentFetcher for Fetcher {
         self.fresh(init, turn)
     }
     fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Stream, IoError> {
-        if let Some(a) = self.announced(req)
+        let stream = if let Some(a) = self.announced(req)
             && let Ok(source) = self.session.wait(a.pending, true)
         {
-            return Ok(Stream {
+            Stream {
                 session: self.session.clone(),
                 source,
                 range: req.byte_range,
-            });
+            }
+        } else {
+            self.fresh(req, None)?
+        };
+        if matches!(req.kind, RequestKind::Media { .. }) {
+            self.size = stream.source.size().filter(|_| req.byte_range.is_none());
         }
-        self.fresh(req, None)
+        Ok(stream)
     }
     fn reload(&mut self) -> Result<Option<Reloaded>, IoError> {
         self.session.poll()?;

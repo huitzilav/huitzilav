@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ISOBMFF (MP4 and fragmented MP4) demuxer with sample table support and seeking.
 
+mod beside;
 pub mod boxes;
 mod first;
 mod first_fragments;
@@ -1126,6 +1127,7 @@ pub struct Mp4Demuxer<S, A> {
     track_states: HashMap<u32, TrackState>,
     track_queues: Vec<VecDeque<PlannedSample>>,
     reorder_buf: ReorderBuffer,
+    beside: beside::Beside,
     diagnostics: Vec<Diagnostic>,
     last_good_seq: Option<u32>,
     /// True once all `stbl` samples have been emitted (or if there were none).
@@ -1261,6 +1263,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
             track_states,
             track_queues: Vec::new(),
             reorder_buf: ReorderBuffer::default(),
+            beside: Default::default(),
             diagnostics: opened.diagnostics,
             last_good_seq: None,
             stbl_done: !any_stbl_samples,
@@ -1463,6 +1466,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
     fn drop_waiting_packets(&mut self) {
         self.reader.retry_sample = None;
         self.reader.retry_box = None;
+        self.beside = Default::default();
         for (_, r) in &mut self.pts_repairers {
             r.reset();
         }
@@ -2085,6 +2089,9 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
     /// Picks the next fragment sample across all per-track queues: preserves decode order
     /// within each track, and chooses across tracks by lowest file offset (rule `MP4-D09`).
     fn pop_next_fragment_sample(&mut self) -> Option<PlannedSample> {
+        if let Some(sample) = self.pop_beside() {
+            return Some(sample);
+        }
         let mut best_idx: Option<usize> = None;
         let mut best_pos = u64::MAX;
         for (idx, q) in self.track_queues.iter().enumerate() {
@@ -2329,6 +2336,22 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
                 }
 
                 // Non-seekable forward-only path.
+                if let Some(bytes) = self.beside.take(&sample) {
+                    let data = self.allocator.alloc_copy(bytes)?;
+                    self.record_payload_bytes_read(sample.size);
+                    return Ok(Some(Packet {
+                        side_data: Vec::new(),
+                        track_id: sample.track_id,
+                        pts: Some(sample.pts),
+                        dts: Some(sample.dts),
+                        duration: sample.duration,
+                        keyframe: sample.keyframe,
+                        pos: sample.pos,
+                        data,
+                        trim_start_samples: 0,
+                        trim_end_samples: 0,
+                    }));
+                }
                 let cur_pos = self.reader.pos();
                 if sample.pos < cur_pos {
                     if let Some(bytes) = self.reorder_buf.get_slice(sample.pos, sample.size) {
@@ -2554,6 +2577,9 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
     fn load_next_fragment(&mut self) -> Result<bool, Error> {
         if self.reader.resync_remaining.is_some() {
             return self.resync_to_next_moof();
+        }
+        if !self.leave_beside()? {
+            return Ok(false);
         }
         loop {
             let (box_offset, header) = if let Some(saved) = self.reader.retry_box.take() {
@@ -2898,6 +2924,7 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
         self.track_queues = per_traf_queues;
         self.last_good_seq = Some(moof.sequence_number);
         self.current_mdat_end = loaded_mdat_end;
+        self.plan_beside();
 
         if emit_hints {
             // Rule MP4-D26: WillRead(Now) for the first fragment, or WillRead(Soon)

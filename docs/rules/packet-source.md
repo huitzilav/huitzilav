@@ -86,7 +86,7 @@ Contract tests call the public table with shorter internal timers. The C smoke t
 | PKS-D07 | Serialize interrupt changes under one lock. Cancel permanently and release the host last. | race_200, blocked_callbacks |
 | PKS-D08 | Charge only reload sleeps. Reset on growth or a list call over five seconds. | growth_and_end, slow_reload, cancel_wait |
 | PKS-D09 | Seek from a positive list offset. Clamp at the listed end after the wait or on completion. | past_list, growing_empty_end |
-| PKS-D10 | Start on a video keyframe. Drop audio ending before or at landing. Keep packet times. | packets_and_resume, audio_before_keyframe |
+| PKS-D10 | Start on a video keyframe. Drop audio ending before or at landing. Keep packet times. | packets_and_resume, audio_before_keyframe, opens_before_the_sound_of_the_segment_is_there |
 | PKS-D11 | Keep the queue for an unlisted seek or read interrupt. Other failed seeks clear it. | unlisted_keeps_queue, interrupt_read |
 | PKS-D12 | Publish final status while draining. A successful seek restarts delivery. | empty_tail, failures, failed_seek_recovers |
 | PKS-D13 | Report a configured engine limit as unsupported. Reserve out-of-memory for allocation failure. | playlist_line_limit |

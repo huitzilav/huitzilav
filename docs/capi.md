@@ -262,7 +262,7 @@ automatically with `hls_separate_audio` (ABI 1.18). Each list has its own reload
 Encryption and multiple qualities remain unsupported. Use `huitzil_seek` on the film. It cannot use `huitzil_resume`.
 
 Playlist and segment requests to an https address share one HTTP/2 or HTTP/3 connection if the server and the client allow
-it ([HTTP-D107](rules/transport-http.md)), and otherwise reuse the client's HTTP/1.1 connections. Of those, two stay idle while a film plays, so that a skip finds them open ([HTTP-D117](rules/transport-http.md)). Relative addresses use the final location after redirects. User-Agent follows every request.
+it ([HTTP-D107](rules/transport-http.md)), and otherwise reuse the client's HTTP/1.1 connections. Of those, two stay idle while a film plays, so that a skip finds them open ([HTTP-D117](rules/transport-http.md)). If a segment holds its sound behind all its pictures, as FFmpeg writes them, that sound is fetched beside the segment with a range request, at the start and after a skip ([HLS-D52](rules/hls.md)). Relative addresses use the final location after redirects. User-Agent follows every request.
 Other app headers and login stay with the original origin, including a same-host HTTPS upgrade under
 [HTTP-D50](rules/transport-http.md). Once a foreign server chooses an address, its redirects and playlist
 references cannot restore these headers or login, even on a return to the original server. A live or growing list is asked for

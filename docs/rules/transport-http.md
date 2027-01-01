@@ -279,3 +279,14 @@ Measured on 2026-12-31 over simulated lines with TLS, H.264 with 19 Mbit/s in se
 The first start of a film stays as it was. Asking for the init segment first and for the media segment after it on the one open connection was tried as well for servers with late first answers. The first packet
 came sooner, but the first picture later. Tests: `idle::tests::{a_segment_ahead_leaves_two_connections,a_segment_ahead_uses_one_that_rested,a_host_with_one_idle_connection_keeps_one}`,
 `a_skip_finds_open_connections` and `the_next_film_finds_open_connections` in the C interface.
+
+## HTTP-D118 — A piece of a file as a part
+
+`HttpPart::only` asks for some bytes of a file with one request, and offsets in the source count from the first of them. The answer has to be a 206 with exactly those bytes, and with the file size the caller named, if it
+named one and the server says it. Everything else is `UnexpectedRange`, without reading the answer's body and without asking again in another way. The same rules for login, redirects and cancelling as for other
+parts apply. It can't be combined with `resume_after_cut`.
+
+The C interface fetches the sound of a segment like this while the pictures come (HLS-D52). The size it names is the one from the segment's own answer, so a file that was replaced in the meantime isn't mixed in. A server that
+sends something else isn't asked again during that download. The request only starts with fewer than three parts under way per playlist, since the fourth place belongs to the next segment.
+
+Test: `a_piece_of_a_file`, over HTTP/1.1 and HTTP/2

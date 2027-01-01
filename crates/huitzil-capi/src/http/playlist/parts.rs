@@ -5,7 +5,8 @@ use huitzil_transport_http::{
     CancelHandle, ConnectionTurn, HttpSource, Mode, SpareConnections, TransportMonitor,
     TransportStats,
 };
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::ops::Range;
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 
 pub(super) type Allowed = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -18,6 +19,8 @@ pub(super) struct Parts {
     /// The sound has a playlist of its own.
     pub sound: AtomicBool,
     pub spare: SpareConnections,
+    /// The server sent something else than the part of a file it was asked for.
+    pub whole_files: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -113,6 +116,8 @@ pub(super) enum Wanted {
         needed: Needed,
         turn: Option<ConnectionTurn>,
     },
+    /// Only these bytes of a segment with that size. Without them the film goes on all the same (HLS-D52).
+    Piece(Range<u64>, Option<u64>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,10 +130,60 @@ pub(super) enum Needed {
     Later,
 }
 
+/// A part of a segment that is fetched beside it.
+pub(super) struct Beside {
+    pending: Pending,
+    source: Option<HttpSource>,
+    at: u64,
+    len: u64,
+}
+impl Beside {
+    pub fn new(pending: Pending, len: u64) -> Self {
+        Self {
+            pending,
+            source: None,
+            at: 0,
+            len,
+        }
+    }
+    pub fn refused(&self) -> bool {
+        self.pending.monitor.last_error() == Some(HttpErrorKind::UnexpectedRange)
+    }
+    /// Appends what is here, without waiting. False if nothing more will come.
+    pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        if self.source.is_none() {
+            match self.pending.rx.try_recv() {
+                Err(TryRecvError::Empty) => return true,
+                Ok(Ok(source)) => self.source = Some(source),
+                _ => return false,
+            }
+        }
+        let Some(source) = &mut self.source else {
+            return false;
+        };
+        loop {
+            let ready = self.pending.monitor.stats().buffered_bytes;
+            let ready = ready.min(self.len - self.at);
+            if ready == 0 {
+                return self.at < self.len;
+            }
+            let old = out.len();
+            out.resize(old + ready as usize, 0);
+            let n = source.read_at(self.at, &mut out[old..]).unwrap_or(0);
+            out.truncate(old + n);
+            self.at += n as u64;
+            if n == 0 {
+                return false;
+            }
+        }
+    }
+}
+
 impl Session {
     pub(super) fn start(&self, uri: &str, wanted: Wanted) -> Result<Pending, IoError> {
         self.poll()?;
         let same = matches!(wanted, Wanted::Segment { .. });
+        let mut piece = None;
         let (range, needed, turn) = match wanted {
             Wanted::Segment {
                 range,
@@ -136,6 +191,10 @@ impl Session {
                 turn,
             } => (range, needed, turn),
             Wanted::List => (false, Needed::Now, None),
+            Wanted::Piece(bytes, file) => {
+                piece = Some((bytes, file));
+                (false, Needed::Soon, None)
+            }
         };
         let mode = if range { Mode::Auto } else { Mode::Progressive };
         if self.parts.allowed.as_ref().is_some_and(|ok| !ok(uri)) {
@@ -143,13 +202,15 @@ impl Session {
         }
         let mut state = self.parts.state.lock().unwrap();
         state.collect();
-        if !same {
+        if !same && piece.is_none() {
             state.last_list = Some(Instant::now());
         }
         // Reserve room before announcing. Even if all films abandon their
         // current hints together, at most four such calls per list can still be running.
         let lists = 1 + usize::from(self.parts.sound.load(Ordering::Acquire));
-        if needed != Needed::Now && state.active.len() >= 4 * lists {
+        // The last place is for the next segment.
+        let most = if piece.is_some() { 3 } else { 4 };
+        if needed != Needed::Now && state.active.len() >= most * lists {
             return Err(IoError::Interrupted);
         }
         self.poll()?;
@@ -162,6 +223,9 @@ impl Session {
         }
         if same {
             part.resume_after_cut();
+        }
+        if let Some((bytes, file)) = piece {
+            part.only(bytes, file);
         }
         if let Some(turn) = turn {
             part.set_turn(turn);
