@@ -58,7 +58,7 @@ impl Control {
         self.flag(6)
     }
 
-    fn repeats(&self) -> usize {
+    pub fn repeats(&self) -> usize {
         if self.flag(7) { REPEATS } else { 1 }
     }
 

@@ -3,7 +3,7 @@
 
 use huitzil_container::any::OpenOptions;
 use huitzil_container::isobmff::{Error, Mp4Demuxer};
-use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, TransportHint};
+use huitzil_core::{ByteSource, HeapAllocator, IoError, Limits, Packet, TransportHint};
 use huitzil_fuzz::{Control, Host, MemSource};
 use libfuzzer_sys::fuzz_target;
 
@@ -124,8 +124,59 @@ fn compare<S: ByteSource>(
     }
 }
 
+/// MP4-D64: sound that comes from elsewhere first never changes the packets of a track.
+fn compare_with_beside(input: &[u8]) {
+    let Some((control, data)) = Control::split(input) else {
+        return;
+    };
+    let host = Host::new(control);
+    let source = host.source(data.into());
+    if control.interrupts() || control.repeats() > 1 || source.seekable() {
+        return;
+    }
+    let (Ok(mut plain), Ok(mut other)) = (open(source, None), open(host.source(data.into()), None))
+    else {
+        return;
+    };
+    let mut expected = Vec::new();
+    while let Ok(p) = plain.read_packet() {
+        let Some(p) = p else {
+            let step = [1, 100, usize::MAX][data.len() % 3];
+            let mut packets = with_beside(&mut other, data, step);
+            // The order within a track stays.
+            expected.sort_by_key(|p: &Packet| p.track_id);
+            packets.sort_by_key(|p| p.track_id);
+            return assert!(packets == expected, "{} {}", packets.len(), expected.len());
+        };
+        expected.push(p);
+        if expected.len() > 50 * COMPARED_PACKETS {
+            return;
+        }
+    }
+}
+
+fn with_beside(d: &mut Demuxer, data: &[u8], step: usize) -> Vec<Packet> {
+    let (mut packets, mut rest) = (Vec::new(), (0, &data[..0]));
+    loop {
+        if let Some(r) = d.sound_behind() {
+            let (at, end) = (r.start as usize, (r.end as usize).min(data.len()));
+            rest = (r.start, data.get(at..end).unwrap_or_default());
+        }
+        let (now, later) = rest.1.split_at(step.min(rest.1.len()));
+        rest = match d.add_beside(rest.0, now) {
+            Ok(true) => (rest.0 + now.len() as u64, later),
+            _ => (0, &data[..0]),
+        };
+        match d.read_packet().expect("the plain run had no error") {
+            Some(p) => packets.push(p),
+            None => return packets,
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     compare_with_unhinted(data);
     compare_with_distant(data);
+    compare_with_beside(data);
     huitzil_fuzz::container_target!(Mp4Demuxer, data, open);
 });
