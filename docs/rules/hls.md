@@ -299,7 +299,8 @@ sound they have passed follows at once, and from there on both come in the order
 - Only while less than 1.75 times the segment's length of film lies before the end of the segment being read (HLS-D51). That is the segment of the landing, and the next one if the landing was late in the first.
 - A seek, a new run or the next request ends it. If anything goes wrong, the film goes on without it.
 
-It costs one or two requests per start or skip, and the bytes of that sound twice, 1 to 2 % of the first segments.
+It costs one or two requests per start or skip, and the bytes of that sound twice, 1 to 2 % of the first segments. A server that sends its answers over HTTP/3 one after the other would bring the sound too late. The
+connection notices that and uses HTTP/2 there (HTTP-D120).
 
 Measured on 2026-12-31 with nginx over simulated lines with TLS, H.264 with 19 Mbit/s in segments of 6 s. Time until the reader had handed out picture and sound, median of 3 starts and 6 skips:
 

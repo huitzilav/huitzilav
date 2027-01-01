@@ -14,7 +14,15 @@ const CUT: u64 = 600;
 const PROMISED: u64 = 1000;
 
 /// Here the server can send a part of it over HTTP/2.
-const PIECES: [&str; 4] = ["/piece", "/long", "/long/other", "/long/late"];
+const PIECES: [&str; 7] = [
+    "/piece",
+    "/long",
+    "/long/other",
+    "/long/late",
+    "/long/turns",
+    "/long/made",
+    "/long/full",
+];
 
 #[derive(Default)]
 pub(super) struct History {

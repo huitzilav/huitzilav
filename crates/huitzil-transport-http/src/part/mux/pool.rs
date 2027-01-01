@@ -9,6 +9,15 @@ use std::time::{Duration, Instant};
 
 const MOST: usize = 16;
 
+/// An answer waits for others if the server has had its request for so long and has sent so much else since
+/// (HTTP-D120). Servers that mix their answers need some milliseconds and less than 50 KiB, or now and then the 1 MiB
+/// that nginx can have ready. With more than this, Kestrel often stays below it and the film still stops.
+#[cfg(feature = "http3")]
+const WAITS: (Duration, u64) = (Duration::from_millis(100), 1536 << 10);
+/// With less than this in between, an answer didn't wait for others.
+#[cfg(feature = "http3")]
+pub(super) const ALONE: u64 = 256 << 10;
+
 /// How much of one answer may be under way if its reader keeps up to `buffer` bytes: half of them, as
 /// a power of two. The other half is for what has arrived. At 150 ms a round trip, the 8 MiB of the
 /// usual buffer allow 440 Mbit/s.
@@ -25,6 +34,9 @@ pub(crate) struct PartSession {
     pub stream_window: u32,
     answers: Mutex<u32>,
     retired: AtomicBool,
+    /// How long the server needed at least until a segment began that didn't wait for others.
+    #[cfg(feature = "http3")]
+    needed: Mutex<Option<Duration>>,
 }
 
 impl PartSession {
@@ -36,6 +48,8 @@ impl PartSession {
             stream_window,
             answers: Mutex::new(0),
             retired: AtomicBool::new(false),
+            #[cfg(feature = "http3")]
+            needed: Mutex::new(None),
         })
     }
 
@@ -64,6 +78,29 @@ impl PartSession {
         }
     }
 
+    /// A segment or a piece of one began, so long after its request and with so much received in between.
+    #[cfg(feature = "http3")]
+    pub fn begins(&self, took: Duration, came: u64) {
+        if self.over_quic() && came < ALONE {
+            let took = took.saturating_sub(self.rtt);
+            let mut needed = self.needed.lock().unwrap();
+            *needed = Some(needed.map_or(took, |least| least.min(took)));
+        }
+    }
+
+    /// Whether the answer to a request from `start` has to wait until the server has sent others. The answer to a
+    /// ping that went along tells when the server had it. One that needs a while for every answer doesn't count.
+    #[cfg(feature = "http3")]
+    pub fn waits(&self, start: Instant) -> bool {
+        let needed = *self.needed.lock().unwrap();
+        let ping = self.session.last_ping().filter(|p| p.sent >= start);
+        let (Some(needed), Some(ping)) = (needed, ping) else {
+            return false;
+        };
+        let came = self.session.received() - ping.received;
+        behind_others(ping.at.elapsed(), came, needed, self.rtt)
+    }
+
     fn count(&self) -> MutexGuard<'_, u32> {
         self.answers.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -87,6 +124,14 @@ impl Deref for PartSession {
     fn deref(&self) -> &Session {
         &self.session
     }
+}
+
+/// Whether an answer waits for others if the server has had its request for so long and `came` since. `needed`: what
+/// it needs anyway. The packet with its beginning may also be lost, and then it takes a round trip more. Behind a full
+/// queue that takes even longer, but waiting for it too would cost half a second with Kestrel.
+#[cfg(feature = "http3")]
+fn behind_others(known: Duration, came: u64, needed: Duration, round: Duration) -> bool {
+    known >= WAITS.0 + 2 * needed + round && came >= WAITS.1
 }
 
 struct Entry {
@@ -146,3 +191,6 @@ impl MuxPool {
         });
     }
 }
+
+#[cfg(all(test, feature = "http3"))]
+mod tests;

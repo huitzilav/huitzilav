@@ -152,8 +152,9 @@ Jellyfin uses Kestrel, but wasn't tested itself.
 "The same, 1 MiB" has two medians of three openings each. In bold: more than 5 % and 20 ms better.
 
 - **Opening and resuming are quicker over HTTP/3**, a resume by 10 to 35 % until the first picture, on every server but nginx with 1m.
-- **In a playlist Kestrel keeps the sound waiting over HTTP/3** if a segment holds it behind all its pictures (HLS-D52). It sends the answers of a connection one after the other, so the sound that is asked for beside
-  the pictures comes after them. With a film of 19 Mbit/s a skip took 1.2 to 2.4 s until picture and sound were there (40 ms, 100 Mbit/s), over HTTP/2 0.3 s. With Caddy and HAProxy it is 0.2 s over HTTP/3.
+- **In a playlist Kestrel keeps one answer waiting for another over HTTP/3.** Megabytes of a segment go before the sound that is asked for beside it (HLS-D52), and when there is no more room for the next segment, the
+  one that is needed nearly stops. With a film of 19 Mbit/s the first skip took 2.5 to 3.1 s until picture and sound were there, or the picture then stood still for 2.6 to 5.4 s. Since 2027-01-01 the reader notices
+  both and goes on over HTTP/2 there (HTTP-D120, HTTP-D121). The first skip then takes 0.6 s and later ones 0.3 s, and nothing stands still (40 ms, 100 Mbit/s). Caddy, HAProxy and nginx have neither problem.
 - **After a skip on a clean line HTTP/3 is often slower.** With Caddy and 130 ms the first byte took 310 ms instead of 170. The cause was not looked for.
 - **With lost packets, a resume on kept connections is often slower than on new ones**, over HTTP/2 as well (Caddy, 25 ms, 0.5 %, median: 1.2 s against 0.4 over HTTP/3, 2.5 against 0.8 over
   HTTP/2). That fits a server that slows down after a loss and stays slow on that connection.

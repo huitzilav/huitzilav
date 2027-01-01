@@ -99,7 +99,7 @@ impl Target {
         self.kept(false)
     }
 
-    fn kept(&self, quic: bool) -> Option<Arc<PartSession>> {
+    pub fn kept(&self, quic: bool) -> Option<Arc<PartSession>> {
         let pool = &self.client.mux;
         pool.get(&self.host, self.port, self.stream_window, quic)
     }
@@ -186,6 +186,12 @@ impl Target {
         }
     }
 
+    /// The server sends its answers over HTTP/3 one after the other, and somebody needs two at once (HTTP-D120).
+    pub fn answers_in_turn(&self) {
+        let known = &self.client.alternatives;
+        known.answers_in_turn(&self.host, self.port, Instant::now());
+    }
+
     /// For the rest of an answer that is too slow over HTTP/3.
     pub fn over_tcp(&self) -> Option<Arc<PartSession>> {
         self.kept(false).or_else(|| {
@@ -195,7 +201,15 @@ impl Target {
         })
     }
 
-    /// Whether and where this part may use HTTP/3 (HTTP-D84, HTTP-D119).
+    /// Without waiting for it. The connection is in the pool then.
+    pub fn dial_tcp(&self) {
+        let target = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("hz-part-dial".into())
+            .spawn(move || target.over_tcp());
+    }
+
+    /// Whether and where this part may use HTTP/3 (HTTP-D84, HTTP-D119, HTTP-D120).
     fn offer(&self) -> Option<Offer> {
         let (now, clock) = (SystemTime::now(), Instant::now());
         let known = &self.client.alternatives;

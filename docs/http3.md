@@ -311,7 +311,9 @@ measure the line while they load, and go back to HTTP/2 during the film (HTTP-D1
 - **What it costs:** on a server that isn't known yet, a list begins over HTTP/2. Its first picture with sound then comes as late as over HTTP/2, 80 to 145 ms later than over HTTP/3 on lines with 26 and 40 ms. After
   that the client knows.
 - **A skip during the second try**, a minute later, took 1.1 instead of 0.5 s on the line with 130 ms: the connection over HTTP/2 had rested and began slowly.
-- **Servers that hold nothing back stay on HTTP/3:** nginx with 1m, Caddy, HAProxy and Kestrel at 26 and 40 ms, in all 48 runs of 80 s. Caddy at 40 ms left it at the first try in four of six and came back after the minute.
+- **Servers that hold nothing back stay on HTTP/3:** nginx with 1m, Caddy, HAProxy and Kestrel at 26 and 40 ms, in all 48 runs of 80 s (Kestrel has other problems, see below). Caddy at 40 ms left it at the first try in four of six and came back after the minute.
+- **Kestrel** sends a list badly over HTTP/3 although each answer alone is fast: the sound beside a segment waits for megabytes of pictures, and a segment that is needed nearly stops while there is no room for the next
+  one. The reader notices both and goes on over HTTP/2 (HTTP-D120, HTTP-D121, 2027-01-01). Films in one file stay on HTTP/3, and so do lists with the sound in a playlist of its own, unless the second thing happens.
 - **With 0.1 % lost packets** (40 ms, 100 Mbit/s) the film stands still over both, 7 to 14 s in 48 with HTTP/3 allowed and 12 to 19 s over HTTP/2 (medians of 4 runs for each of those servers).
 
 ## Skips while the film still loads
@@ -372,7 +374,7 @@ some skips took up to eight times as long as over HTTP/2. With the longer memory
   trips, new connections are dialed, over TCP almost at once (HTTP-D93, HTTP-D85). With a round trip of 40 ms the film opened after 323 ms instead of 1,196. Until a player had also looked at the end
   and at one place further on it took 618 ms, against 442 with HTTP/3 off, where the system tells that the connections are closed (medians of 20 and 50 films).
 - **UDP that is slowed down** only shows in comparison. The reader remembers the speed over TCP for each server. After two films in a row with less than two thirds of it, HTTP/3 rests for a day
-  there (HTTP-D86). A film from a playlist goes back to HTTP/2 within a segment (HTTP-D119). A new network clears that.
+  there (HTTP-D86). A film from a playlist goes back to HTTP/2 within a segment (HTTP-D119 to D121). A new network clears that.
 
 ### 3. Moving between networks
 

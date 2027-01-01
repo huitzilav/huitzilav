@@ -6,7 +6,7 @@ use super::datagrams::Batch;
 use super::nap::{LATE, Nap, TICK, nap};
 use super::quic::{QuicConn, QuicInner, QuicOpenStreams};
 use super::stream::{ActiveStream, map_h3_conn_err};
-use super::{Command, MAX_STREAMS, Pending, START, Shared};
+use super::{Answered, Command, MAX_STREAMS, Pending, START, Shared};
 use crate::h2::{Echo, StreamError};
 use crate::http::StatsInner;
 use ::h3::ConnectionState;
@@ -254,8 +254,14 @@ impl<'a, W: Wire> Driver<'a, W> {
                 if let Some(pinged) = &mut self.pinged
                     && let Some(echo) = pinged.echo(conn.rtt(), self.now)
                 {
+                    let answered = Answered {
+                        sent: pinged.sent,
+                        at: echo.at,
+                        received: self.shared.meter.received.load(Relaxed),
+                    };
                     self.pinged = None;
                     let mut ping = self.shared.ping.lock().unwrap();
+                    ping.answered = Some(answered);
                     ping.echo = (!ping.wanted).then_some(echo);
                 }
             }
@@ -268,6 +274,8 @@ impl<'a, W: Wire> Driver<'a, W> {
 
     /// Timers, events, the window and pings.
     fn connection(&mut self) {
+        // Who wants it has looked at the clock before.
+        let wanted = std::mem::take(&mut self.shared.ping.lock().unwrap().wanted);
         self.now = Instant::now().max(self.now);
         let mut quic = self.quic.borrow_mut();
         if quic.conn.poll_timeout().is_some_and(|t| t <= self.now) {
@@ -280,7 +288,7 @@ impl<'a, W: Wire> Driver<'a, W> {
             self.window = window;
             quic.conn.set_receive_window(VarInt::from_u32(window));
         }
-        if std::mem::take(&mut self.shared.ping.lock().unwrap().wanted) {
+        if wanted {
             self.pinged = Some(Pinged {
                 sent: self.now,
                 rtt: quic.conn.rtt(),

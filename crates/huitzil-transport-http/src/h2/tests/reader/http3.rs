@@ -445,7 +445,10 @@ fn fast_enough(both: &Both) {
 }
 /// After the first parts, which find out that HTTP/3 works there.
 fn after_a_part_over_quic() -> Both {
-    let both = Both::new(Mode::Normal, Quic::Normal);
+    after_a_part(Mode::Normal)
+}
+fn after_a_part(tcp: Mode) -> Both {
+    let both = Both::new(tcp, Quic::Normal);
     part(&both);
     fast_enough(&both);
     part(&both);
@@ -524,19 +527,31 @@ impl HeldBack {
         it
     }
     fn open(&self, path: &str, resumes: bool, later: bool) -> (HttpSource, TransportMonitor) {
+        self.open_with(path, |part| {
+            if resumes {
+                part.resume_after_cut();
+            }
+            // Only such a part tries HTTP/3.
+            if later {
+                part.leave_spares(&Default::default());
+            }
+        })
+    }
+    fn open_with(
+        &self,
+        path: &str,
+        set: impl Fn(&mut crate::HttpPart),
+    ) -> (HttpSource, TransportMonitor) {
         let url = format!("https://{}{path}", self.0.tcp.addr);
         let mut cfg = HttpConfig::new(url.clone());
         (cfg.http2, cfg.http3) = (true, true);
+        if path == "/long/full" {
+            cfg.stream_buffer = 1 << 20;
+        }
         let reader = SharedReader::new(&self.0.tcp.client, cfg);
         let (mode, interrupter) = (crate::Mode::Progressive, crate::Interrupter::new());
         let mut part = reader.part(&url, mode, false, interrupter).unwrap();
-        if resumes {
-            part.resume_after_cut();
-        }
-        // Only such a part tries HTTP/3.
-        if later {
-            part.leave_spares(&Default::default());
-        }
+        set(&mut part);
         let monitor = part.monitor();
         (part.open().unwrap(), monitor)
     }
@@ -633,4 +648,93 @@ fn the_second_try_takes_a_new_connection() {
         monitor.stats().http3_bytes == size
     });
     assert!(accepted() > before);
+}
+
+/// HTTP-D120: a piece of a segment that is needed beside it, three times. Returns what came over HTTP/3 of each.
+/// `first`: what happens before.
+fn pieces(path: &str, first: impl Fn(&HeldBack)) -> (HeldBack, Vec<u64>) {
+    const SOUND: std::ops::Range<u64> = LONG - 50_000..LONG;
+    let it = HeldBack(after_a_part(Mode::Parts));
+    first(&it);
+    let mut over_quic = vec![];
+    for _ in 0..3 {
+        let (mut segment, _) = it.open(path, true, true);
+        let (mut piece, monitor) = it.open_with(path, |part| part.only(SOUND, Some(LONG)));
+        let mut data = vec![0; 50_000];
+        let mut n = 0;
+        while n < data.len() {
+            n += piece.read_at(n as u64, &mut data[n..]).unwrap();
+        }
+        assert!(data == bytes(SOUND.start, SOUND.end));
+        over_quic.push(monitor.stats().http3_bytes);
+        check_part(&mut segment, 0, LONG, true);
+    }
+    (it, over_quic)
+}
+
+#[test]
+fn a_piece_does_not_wait_for_its_segment() {
+    let new = |it: &HeldBack| it.0.tcp.client.mux.clear();
+    let only_http3 = |it: &HeldBack| {
+        let (host, port) = address(&it.0.tcp);
+        it.0.tcp.client.history.spoke_http2(&host, port, false);
+        new(it);
+    };
+    // On a busy machine something else can be there first.
+    let check = |path, first: &(dyn Fn(&HeldBack) + Sync), expected| {
+        one_of_three(|| {
+            let (it, over_quic) = pieces(path, first);
+            let then = part(&it.0);
+            // Films ask for one thing after the other anyway.
+            let right = over_quic == [expected; 3] && (then > 0) == (expected > 0) && !it.rests();
+            (right, (path, over_quic, then))
+        });
+    };
+    thread::scope(|all| {
+        all.spawn(|| check("/long/turns", &|_| (), 0));
+        all.spawn(|| check("/long/turns", &new, 0));
+        // Nothing is gained without HTTP/2.
+        all.spawn(|| check("/long/turns", &only_http3, 50_000));
+        // The segments before were there already.
+        let one = |it: &HeldBack| assert!(it.whole("/long/beside") > 0);
+        all.spawn(move || check("/long/made", &one, 0));
+    });
+}
+
+#[test]
+fn a_piece_that_comes_beside_its_segment() {
+    // The second server needs a while for everything.
+    thread::scope(|both| {
+        for path in ["/long/beside", "/long/slow"] {
+            both.spawn(move || {
+                let (it, over_quic) = pieces(path, |_| ());
+                assert_eq!(over_quic, [50_000; 3], "{path}");
+                assert!(part(&it.0) > 0);
+            });
+        }
+    });
+}
+
+/// HTTP-D121
+#[test]
+fn a_segment_that_trickles_goes_on_over_tcp() {
+    one_of_three(|| {
+        let it = HeldBack::new();
+        fast_enough(&it.0);
+        let (mut needed, monitor) = it.open("/long/full", true, true);
+        // Nobody reads the next one yet, so soon there is no more room for it.
+        let (mut next, _) = it.open("/long/full", true, true);
+        let start = Instant::now();
+        check_part(&mut needed, 0, LONG, true);
+        let took = start.elapsed();
+        check_part(&mut next, 0, LONG, true);
+        // On a busy machine TCP can be there first, and then nothing has to move.
+        let (over_quic, moved) = (monitor.stats().http3_bytes, it.places().len());
+        let right = took < Duration::from_secs(2)
+            && (1..LONG / 2).contains(&over_quic)
+            && moved == 2
+            && !it.rests()
+            && it.whole("/one") == 0;
+        (right, (took, over_quic, moved))
+    });
 }

@@ -378,3 +378,131 @@ fn another_network_begins_again() {
     line.answer(false, 12, 2);
     assert!(line.tries());
 }
+
+/// HTTP-D120
+#[test]
+fn a_server_that_answers_in_turn() {
+    let mut line = Line::new();
+    line.answer(false, 12, 8);
+    line.answer(true, 12, 8);
+    assert!(line.used());
+    let mut old = line.begin(true);
+    line.known.answers_in_turn(HOST, 443, line.clock);
+    assert!(!line.tries());
+    assert!(line.known.outdated(HOST, 443, line.made));
+    // What is under way has no reason to move.
+    assert_eq!(line.pass(30, [0, 8], &mut [&mut old]), Some(u64::MAX));
+    drop(old);
+    line.answer(false, 12, 8);
+    assert!(!line.tries());
+    // It's tried again after a minute, and then after a day.
+    for rest in [PAUSE, DAY, DAY] {
+        line.clock += rest - Duration::from_secs(10);
+        assert!(!line.tries(), "{rest:?}");
+        line.clock += Duration::from_secs(10);
+        assert!(line.tries() && !line.used(), "{rest:?}");
+        line.made = line.clock;
+        line.answer(true, 12, 8);
+        assert!(line.used(), "{rest:?}");
+        line.known.answers_in_turn(HOST, 443, line.clock);
+        line.clock += RTT;
+        // That is the same time.
+        line.known.answers_in_turn(HOST, 443, line.clock);
+        line.answer(false, 12, 8);
+    }
+    // Films go on over HTTP/3.
+    let now = SystemTime::now();
+    assert!(line.known.find(HOST, 443, now, line.clock).is_some());
+    // After a restart TCP goes first, and then it is found out again. The same on another network.
+    let again = Alternatives::default();
+    again.restore(line.known.export(now), now);
+    let before = std::mem::replace(&mut line.known, Arc::new(again));
+    assert!(!line.used());
+    line.answer(false, 12, 8);
+    assert!(line.tries());
+    line.known = before;
+    line.known.network_changed();
+    line.known.connected(HOST, 443, 443, RTT, line.clock);
+    line.answer(false, 12, 8);
+    assert!(line.tries());
+}
+
+impl Line {
+    /// HTTP/3 was good, and then the later one of two answers has no room any more.
+    fn with_a_full_one() -> (Self, [Witness; 2]) {
+        let mut line = Self::new();
+        line.answer(false, 12, 8);
+        line.answer(true, 12, 8);
+        let (needed, mut later) = (line.begin(true), line.begin(true));
+        later.room(false, line.clock);
+        (line, [needed, later])
+    }
+    /// So many round trips with four packets in each over QUIC.
+    fn trickle(&mut self, rounds: u32, needed: &mut Witness) -> Option<u64> {
+        let mut told = None;
+        for _ in 0..rounds {
+            self.clock += RTT;
+            self.received[1].fetch_add(5_000, Relaxed);
+            told = needed.arrived(self.clock);
+        }
+        told
+    }
+}
+
+/// HTTP-D121
+#[test]
+fn an_answer_that_trickles_moves() {
+    let (mut line, [mut needed, mut later]) = Line::with_a_full_one();
+    assert_eq!(line.pass(20, [0, 8], &mut [&mut needed]), None);
+    assert_eq!(line.trickle(8, &mut needed), None);
+    assert!(line.used());
+    // Then it's worth it for little.
+    let little = |told: Option<u64>| assert!((70_000..90_000).contains(&told.unwrap()));
+    little(line.trickle(2, &mut needed));
+    assert!(!line.tries());
+    assert_eq!(line.rests(), None);
+    // The other one moves as soon as it goes on.
+    later.room(true, line.clock);
+    little(line.trickle(1, &mut later));
+    // So do answers that stayed when it was found out that they come in turn.
+    let (mut line, [mut needed, _later]) = Line::with_a_full_one();
+    line.known.answers_in_turn(HOST, 443, line.clock);
+    assert_eq!(line.trickle(8, &mut needed), Some(u64::MAX));
+    little(line.trickle(2, &mut needed));
+}
+
+#[test]
+fn what_is_no_trickle() {
+    let stays = |case: &str, line: &Line| assert!(line.used(), "{case}");
+    let (mut line, [mut needed, mut later]) = Line::with_a_full_one();
+    for _ in 0..4 {
+        line.trickle(7, &mut needed);
+        line.pass(1, [0, 8], &mut [&mut needed]);
+    }
+    stays("It comes in bursts", &line);
+    line.trickle(6, &mut needed);
+    line.clock += RTT * 6;
+    line.trickle(6, &mut needed);
+    stays("The line was down", &line);
+    let mut tcp = line.begin(false);
+    for _ in 0..20 {
+        line.pass(1, [1, 0], &mut [&mut tcp]);
+        line.received[1].fetch_add(5_000, Relaxed);
+        needed.arrived(line.clock);
+    }
+    drop(tcp);
+    stays("Something else fills the line", &line);
+    later.room(true, line.clock);
+    line.trickle(15, &mut needed);
+    stays("There is room for everything", &line);
+    later.room(false, line.clock);
+    line.trickle(6, &mut needed);
+    drop(later);
+    line.trickle(6, &mut needed);
+    stays("Nobody wants the other one any more", &line);
+    drop(needed);
+    let (mut line, [mut needed, _later]) = Line::with_a_full_one();
+    line.known.entries()[0].parts.speed = Some((1e6, line.clock));
+    line.trickle(15, &mut needed);
+    stays("The line is that slow", &line);
+}

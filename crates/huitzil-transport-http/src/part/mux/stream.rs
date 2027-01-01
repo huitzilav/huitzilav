@@ -34,6 +34,9 @@ struct Received {
     /// Nobody reads it any more.
     left: bool,
     done: Option<Result<(), StreamError>>,
+    /// How long the head took, and what the connection received meanwhile.
+    #[cfg(feature = "http3")]
+    began: Option<(Duration, u64)>,
     /// The request for the rest, if the first answer is too slow (HTTP-D119).
     second: Option<Sent>,
     /// The rest is coming now, and nobody needs the first answer any more.
@@ -175,6 +178,8 @@ impl Sink for MuxSink {
         }
         #[cfg(feature = "http3")]
         {
+            let witness = self.witness.as_ref();
+            self.shared.lock().began = witness.and_then(|w| w.since_asked(self.since));
             self.rest.take_if(|rest| !rest.starts(status, &headers));
             self.runs(comes);
         }
@@ -193,7 +198,9 @@ impl Sink for MuxSink {
             self.received();
             self.paused = full;
             #[cfg(feature = "http3")]
-            self.runs(!full);
+            if let Some(witness) = &mut self.witness {
+                witness.room(!full, self.since);
+            }
         }
         !full
     }
@@ -355,6 +362,11 @@ impl Stream {
         }
         r.done
             .map(|end| Err(end.err().unwrap_or(StreamError::Lost)))
+    }
+
+    #[cfg(feature = "http3")]
+    pub fn began(&self) -> Option<(Duration, u64)> {
+        self.shared.lock().began
     }
 
     /// The next bytes, or how the answer ended. `None` if nothing came.

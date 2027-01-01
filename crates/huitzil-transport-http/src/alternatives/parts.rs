@@ -27,6 +27,13 @@ const PAUSE: Duration = Duration::from_secs(60);
 const SHORT: u64 = 256 << 10;
 /// With less to come it isn't worth asking for the rest over TCP, in bytes and in round trips.
 const REST: (u64, u32) = (1 << 20, 16);
+/// An answer trickles if for so many round trips, and for so long, less than `LITTLE` comes (HTTP-D121). After an
+/// outage a connection is faster again by then.
+const TRICKLE: (u32, Duration) = (8, Duration::from_millis(200));
+/// In bytes. It also has to be less than a 16th of what TCP brings in that time, or the line is that slow.
+const LITTLE: f64 = 131_072.;
+/// If nothing at all comes for so many round trips, the line is down.
+const SILENT: u32 = 4;
 
 /// Bytes that a connection has received. Those of answers that wait for room here count too, and those of
 /// answers that nobody wants any more: they take their share of the line.
@@ -57,6 +64,13 @@ impl Span {
     }
 }
 
+/// What comes while an answer over QUIC has no room here and another one has.
+struct Trickle {
+    since: Instant,
+    last: Instant,
+    bytes: u64,
+}
+
 /// Of one server.
 #[derive(Default)]
 pub(super) struct Parts {
@@ -64,6 +78,9 @@ pub(super) struct Parts {
     counts: Vec<Count>,
     /// Answers that are coming and have room here, first all but those over QUIC that count.
     running: [u32; 2],
+    /// Answers over QUIC that have no room here.
+    full: u32,
+    trickle: Option<Trickle>,
     round: Duration,
     /// Since the first of them was asked for.
     all: Option<Span>,
@@ -76,8 +93,10 @@ pub(super) struct Parts {
     speed: Option<(f64, Instant)>,
     /// What TCP does at least. Its answers were over too soon for a measurement.
     least: Option<(f64, Instant)>,
-    /// Bytes per second over QUIC, and for each answer after that was found too slow.
+    /// Bytes per second over QUIC.
     quic: f64,
+    /// When that was found too slow: an answer with more than so many bytes to come is here sooner over TCP.
+    most: u64,
     /// So many measurements in a row were clearly slower over QUIC, without getting faster.
     slower: u8,
     /// So many are enough.
@@ -86,6 +105,9 @@ pub(super) struct Parts {
     good: bool,
     /// When it was found too slow. What is under way leaves the connections from before.
     left: Option<Instant>,
+    /// Lists use TCP until then. They need two answers at once, and over QUIC those come one after the other there
+    /// (HTTP-D120), or one that has no room here holds up the other (HTTP-D121).
+    in_turn: Option<Instant>,
 }
 
 struct Measured {
@@ -109,6 +131,9 @@ impl Parts {
         self.brought += news[0];
         if let Some(Span { bytes, .. }) = &mut self.all {
             *bytes = [bytes[0] + news[0], bytes[1] + news[1]];
+        }
+        if let Some(t) = &mut self.trickle {
+            t.bytes += news[0] + news[1];
         }
         news
     }
@@ -150,6 +175,32 @@ impl Parts {
         measured
     }
 
+    /// Some of an answer over QUIC has come. Returns bytes per second if it trickles. `tcp`: what TCP brings.
+    fn trickles(&mut self, tcp: f64, clock: Instant) -> Option<f64> {
+        let enough = (self.round * TRICKLE.0).max(TRICKLE.1);
+        let silent = (self.round * SILENT).max(TRICKLE.1 / 2);
+        let little = LITTLE.min(tcp * enough.as_secs_f64() / 16.);
+        let since = |at| clock.saturating_duration_since(at);
+        self.trickle
+            .take_if(|t| since(t.last) > silent || t.bytes as f64 > little);
+        if self.full == 0 {
+            return None;
+        }
+        let t = self.trickle.get_or_insert(Trickle {
+            since: clock,
+            last: clock,
+            bytes: 0,
+        });
+        t.last = clock;
+        let took = since(t.since);
+        (took >= enough).then(|| t.bytes as f64 / took.as_secs_f64())
+    }
+
+    /// An answer with more to come than that is here sooner over TCP. `quic`: bytes per second of each.
+    fn worth_it(&self, quic: f64) -> u64 {
+        (quic * (self.round * REST.1).as_secs_f64()) as u64
+    }
+
     /// Nothing is coming any more.
     fn end(&mut self, clock: Instant) -> Option<Measured> {
         self.span = None;
@@ -170,12 +221,31 @@ impl Parts {
         if clock.is_some() {
             self.left = clock;
             let [other, quic] = self.running;
-            self.quic /= f64::from(quic.max(1));
+            self.most = REST
+                .0
+                .max(self.worth_it(self.quic / f64::from(quic.max(1))));
             self.running = [other + quic, 0];
             for span in [&mut self.all, &mut self.span].into_iter().flatten() {
                 span.other = true;
             }
         }
+    }
+
+    /// Lists leave QUIC, and with them each answer that has more than `most` to come.
+    fn turns(&mut self, most: u64, clock: Instant) {
+        self.leave(Some(clock));
+        self.most = most;
+        // Once can be bad luck. Both reasons may also show shortly after each other.
+        let pause = match self.in_turn {
+            Some(until) if clock < until => return,
+            Some(_) => DAY,
+            None => PAUSE,
+        };
+        self.in_turn = Some(clock + pause);
+    }
+
+    pub fn stays_on_tcp(&self) -> bool {
+        self.in_turn.is_some() && !self.good
     }
 
     /// What answers on a connection say after it was left is known already.
@@ -256,17 +326,26 @@ impl Alternatives {
         clock: Instant,
     ) -> Option<Offer> {
         let offer = self.find(host, port, now, clock)?;
-        self.allowed(host, port, later).then_some(offer)
+        self.allowed(host, port, later, clock).then_some(offer)
     }
 
     /// Whether a part may use HTTP/3. Where nothing is known, or where it was too slow, TCP goes first, and
     /// then only a part may try it that playback gets to later.
-    pub(super) fn allowed(&self, host: &str, port: u16, later: bool) -> bool {
+    pub(super) fn allowed(&self, host: &str, port: u16, later: bool, clock: Instant) -> bool {
         let entries = self.entries();
         position(&entries, host, port).is_some_and(|i| {
             let parts = &entries[i].parts;
-            parts.good || (later && parts.brought >= FIRST)
+            parts.in_turn.is_none_or(|until| clock >= until)
+                && (parts.good || (later && parts.brought >= FIRST))
         })
+    }
+
+    /// Parts use TCP for a while. What is under way isn't slow, so it stays where it is.
+    pub fn answers_in_turn(&self, host: &str, port: u16, clock: Instant) {
+        let mut entries = self.entries();
+        if let Some(i) = position(&entries, host, port) {
+            entries[i].parts.turns(u64::MAX, clock);
+        }
     }
 
     /// HTTP/3 was measured there.
@@ -274,7 +353,7 @@ impl Alternatives {
     pub fn fast_enough(&self, host: &str, port: u16) {
         let mut entries = self.entries();
         let i = position(&entries, host, port).unwrap();
-        entries[i].parts.good = true;
+        (entries[i].parts.good, entries[i].parts.enough) = (true, SLOW.1);
     }
 
     /// No server rests any more.
@@ -302,6 +381,8 @@ pub(crate) struct Witness {
     round: Duration,
     /// It is among those that are running.
     counted: bool,
+    /// It is among those that have no room.
+    full: bool,
     /// When it was asked for, and what the connection had received by then. An answer can be here as a whole
     /// before anybody looks at its head.
     asked: Option<(Instant, u64)>,
@@ -324,6 +405,7 @@ impl Witness {
             quic,
             round: rtt.max(SHORTEST),
             counted: false,
+            full: false,
             asked: Some((clock, received.load(Relaxed))),
             received,
             reported: clock,
@@ -333,6 +415,30 @@ impl Witness {
     fn entry<'a>(&self, entries: &'a mut MutexGuard<'_, Vec<Entry>>) -> Option<&'a mut Entry> {
         let i = position(entries, &self.host, self.port)?;
         entries.get_mut(i)
+    }
+
+    /// Whether there is room here for more of it.
+    pub fn room(&mut self, room: bool, clock: Instant) {
+        self.runs(room, clock);
+        self.fills(!room);
+    }
+
+    /// How long ago the request went out, and what its connection has received since. Only before the first `runs`.
+    pub fn since_asked(&self, clock: Instant) -> Option<(Duration, u64)> {
+        let (asked, before) = self.asked?;
+        let took = clock.saturating_duration_since(asked);
+        Some((took, self.received.load(Relaxed) - before))
+    }
+
+    fn fills(&mut self, full: bool) {
+        if self.quic.is_none() || self.full == full {
+            return;
+        }
+        self.full = full;
+        if let Some(entry) = self.entry(&mut self.known.entries()) {
+            let all = &mut entry.parts.full;
+            *all = all.saturating_add_signed(if full { 1 } else { -1 });
+        }
     }
 
     /// It is coming, or nothing more comes for now: there is no room here, or it is over.
@@ -350,6 +456,7 @@ impl Witness {
             return;
         };
         let parts = &mut entry.parts;
+        parts.trickle = None;
         let kind = usize::from(self.quic.is_some_and(|made| parts.counts(made)));
         if runs {
             let first = parts.running == [0; 2];
@@ -416,16 +523,22 @@ impl Witness {
         if entry.resting(now) {
             entry.parts.brought = 0;
         }
-        let parts = &entry.parts;
-        let rounds = (parts.round * REST.1).as_secs_f64();
-        let most = REST.0.max((parts.quic * rounds) as u64);
-        (!parts.counts(self.quic?)).then_some(most)
+        let parts = &mut entry.parts;
+        let tcp = parts.speed.or(parts.least).map(|(rate, _)| rate);
+        if self.quic.is_some()
+            && let Some(tcp) = tcp.or(entry.tcp)
+            && let Some(rate) = parts.trickles(tcp, clock)
+        {
+            parts.turns(parts.worth_it(rate), clock);
+        }
+        (!parts.counts(self.quic?)).then_some(parts.most)
     }
 }
 
 impl Drop for Witness {
     fn drop(&mut self) {
         self.runs(false, Instant::now());
+        self.fills(false);
     }
 }
 

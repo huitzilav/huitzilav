@@ -149,7 +149,7 @@ impl Alternatives {
 
     /// The same for parts, also after `doubt`. They make no connections over QUIC until that is settled.
     pub fn unsettled(&self, host: &str, port: u16, now: SystemTime, clock: Instant) -> Option<u16> {
-        if !self.allowed(host, port, true) {
+        if !self.allowed(host, port, true, clock) {
             return None;
         }
         self.ask(host, port, now, clock, |handshake| {
@@ -275,7 +275,9 @@ impl Alternatives {
                     until: service.until,
                     persist: service.persist,
                     handshake,
-                    tcp_speed: entry.tcp.map(|rate| rate as u64),
+                    // Without it, lists begin over TCP after a restart.
+                    tcp_speed: (entry.tcp.filter(|_| !entry.parts.stays_on_tcp()))
+                        .map(|rate| rate as u64),
                     slower_films: entry.slower,
                     rests_until: entry.rests.filter(|_| entry.resting(now)),
                 })

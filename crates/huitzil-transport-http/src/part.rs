@@ -44,6 +44,11 @@ impl Origin {
         Some(format!("bytes={}-{}", bytes.start, bytes.end - 1))
     }
 
+    #[cfg(feature = "http3")]
+    pub fn is_piece(&self) -> bool {
+        self.piece.get().is_some()
+    }
+
     /// Whether this answer has exactly the bytes that were asked for. `None` if it was the whole file.
     pub fn has_piece(&self, status: u16, headers: &HeaderMap) -> Option<bool> {
         let Piece { bytes, file } = self.piece.get()?;

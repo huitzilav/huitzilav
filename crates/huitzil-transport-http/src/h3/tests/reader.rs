@@ -39,6 +39,10 @@ struct Seen {
     requests: Mutex<Vec<(usize, u64, u64)>>,
     cut: AtomicBool,
     stopped: AtomicBool,
+    /// Answers that were asked for and that are over, for `/long/turns`.
+    turns: [AtomicUsize; 2],
+    /// Answers that can't send right now.
+    stuck: AtomicUsize,
 }
 pub(crate) struct Film {
     pub server: Server,
@@ -131,20 +135,36 @@ fn check(r: &SharedReader, at: u64, len: u64) {
     assert!(data == bytes(at, at + len), "wrong data at {at}");
 }
 
-/// Like nginx, which has no more than 64 KiB of an answer under way. Here that is for 20 ms.
-async fn hold_back(mut reply: Reply) {
-    let head = Response::builder()
-        .header("content-length", LONG)
+/// A segment, or a piece of it, with 64 KiB at a time. `stingy`: with next to nothing while another answer
+/// can't be sent, like Kestrel.
+async fn slowly(
+    mut reply: Reply,
+    piece: Option<(u64, u64)>,
+    (pause, stingy): (Duration, bool),
+    seen: &Seen,
+) {
+    let (mut at, end) = piece.unwrap_or((0, LONG));
+    let mut head = Response::builder()
+        .header("content-length", end - at)
         .header("accept-ranges", "bytes")
         .header("etag", "\"a\"");
+    if piece.is_some() {
+        let range = format!("bytes {at}-{}/{LONG}", end - 1);
+        head = head.status(206).header("content-range", range);
+    }
     let _ = reply.send_response(head.body(()).unwrap()).await;
-    for at in (0..LONG).step_by(64 << 10) {
-        let data = bytes(at, LONG.min(at + (64 << 10)));
-        if reply.send_data(data.into()).await.is_err() {
+    while at < end {
+        let stingy = stingy && seen.stuck.load(Relaxed) > 0;
+        let next = end.min(at + if stingy { 1 << 10 } else { 64 << 10 });
+        seen.stuck.fetch_add(1, Relaxed);
+        let sent = reply.send_data(bytes(at, next).into()).await;
+        seen.stuck.fetch_sub(1, Relaxed);
+        if sent.is_err() {
             return;
         }
+        at = next;
         let sent = Instant::now();
-        until(|| sent.elapsed() >= Duration::from_millis(20)).await;
+        until(|| sent.elapsed() >= pause).await;
     }
     let _ = reply.finish().await;
 }
@@ -156,10 +176,33 @@ async fn answer(
     peer: Rc<Peer>,
     seen: Arc<Seen>,
 ) {
-    if request.uri().path().starts_with("/long") {
-        return hold_back(reply).await;
+    let range_hdr = request.headers().get("range");
+    match request.uri().path() {
+        path @ ("/long/turns" | "/long/made" | "/long/beside" | "/long/slow" | "/long/full") => {
+            let piece = range_hdr.map(|r| range(r.to_str().unwrap()));
+            let turn = seen.turns[0].fetch_add(1, Relaxed);
+            // Like Kestrel, where each answer waits until the one before is over.
+            if matches!(path, "/long/turns" | "/long/made") {
+                until(|| seen.turns[1].load(Relaxed) == turn).await;
+            }
+            // Or the segment has to be made first.
+            if path == "/long/slow" || (path == "/long/made" && piece.is_none()) {
+                let asked = Instant::now();
+                until(|| asked.elapsed() >= Duration::from_millis(200)).await;
+            }
+            let pause = Duration::from_millis(5);
+            slowly(reply, piece, (pause, path == "/long/full"), &seen).await;
+            seen.turns[1].fetch_add(1, Relaxed);
+            return;
+        }
+        // Like nginx, which has no more than that of an answer under way. Here that is for 20 ms.
+        path if path.starts_with("/long") => {
+            let pause = Duration::from_millis(20);
+            return slowly(reply, None, (pause, false), &seen).await;
+        }
+        _ => {}
     }
-    let Some(range_hdr) = request.headers().get("range") else {
+    let Some(range_hdr) = range_hdr else {
         let len = 16 << 10;
         seen.requests.lock().unwrap().push((peer.id, 0, len));
         let head = Response::builder()

@@ -146,7 +146,7 @@ reports what fails while it waits. Test: `retry_after_sequential_failure`.
 ## HTTP-D107 — Playlists and segments over shared connections
 
 With `http2` set and no proxy, progressive parts of an https address go over HTTP/2, or over HTTP/3 where HTTP-D84 allows it. All parts of one client
-share one connection for each origin and window (HTTP-D108), for up to 16 of them. A connection over HTTP/2 stays beside one over HTTP/3, and a list only uses HTTP/3 where that is fast enough (HTTP-D119). If that way brings no answer 200, the part starts again at its first address
+share one connection for each origin and window (HTTP-D108), for up to 16 of them. A connection over HTTP/2 stays beside one over HTTP/3, and a list only uses HTTP/3 where that is fast enough (HTTP-D119) and can bring what it needs at once (HTTP-D120, HTTP-D121). If that way brings no answer 200, the part starts again at its first address
 over HTTP/1.1, with the retries that belong to it. That includes a plain http address after a redirect. Whether a redirect has led to a foreign host
 (HTTP-D50) only counts for the part once its answer comes from there, so this second attempt has the login again. The foreign host never gets it.
 
@@ -166,6 +166,16 @@ full, the driver leaves the next bytes to HTTP/2 or QUIC, and the server gets no
 The connection's window is the sum of the windows of all answers on it, so an answer that nobody reads never holds up the others. With the usual 16 MiB
 buffer a segment has 8 MiB for each round trip, 440 Mbit/s at 150 ms. Parts with buffers of different sizes get connections of their own, as a
 window can't be taken back. After the server has closed an HTTP/2 connection, what arrived before is still handed out.
+
+So over HTTP/2 and HTTP/3 the buffer really is the limit. Over HTTP/1.1 the system keeps megabytes more of each answer. A film of 19 Mbit/s in segments of 6 s, played from Caddy for 12 s before the line was cut
+(40 ms, 100 Mbit/s, 2027-01-01), then went on for so long:
+
+| Buffer | HTTP/1.1 | HTTP/2 | HTTP/3 |
+|---|---|---|---|
+| 4 MiB | 18.0 s | 9.3 s | 10.7 s |
+| 16 MiB | 18.0 s | 17.8 s | 18.0 s |
+
+For lists, a buffer as large as a segment is worth its memory. Two segments load at the same time.
 
 Tests: `parts::{an_answer_that_nobody_reads_stays_within_its_buffer,a_large_buffer_lets_much_be_under_way}` for HTTP/2,
 `h3::tests::parts::an_answer_that_nobody_reads_stays_within_its_buffer`, `h2::tests::a_complete_answer_waits_for_its_reader_after_the_end`
@@ -323,3 +333,46 @@ shows what the line can do now. The least that TCP can do, by its latest short a
 Parts over HTTP/1.1 aren't measured. So a list from a server that has HTTP/3 but not HTTP/2 stays on HTTP/1.1, unless the app has stored that HTTP/3 is fast enough there.
 
 Tests: `alternatives::parts::tests`, `h2::tests::reader::http3::{a_segment_that_is_held_back_goes_on_over_tcp,a_segment_that_cannot_move_stays,a_rest_that_comes_late_is_not_needed,the_second_try_takes_a_new_connection,parts_use_http2_and_upgrade_to_http3}`
+
+## HTTP-D120 — Two answers at once over HTTP/3
+
+Some servers send the answers of an HTTP/3 connection one after the other, or megabytes of one before the next gets a turn (Kestrel, 2027-01-01). For segments that is fine, each is needed after the one before. A piece
+that is needed beside its segment (HTTP-D118, the sound of HLS-D52) comes too late then. Over HTTP/2 the same servers mix their answers.
+
+- **Noticing it.** A ping goes along with each request on a connection that others have used (HTTP-D109), and its answer says that the server should have the request by now. A piece has to wait if it hasn't begun 100 ms
+  and a round trip later, and the connection has brought at least 1.5 MiB since. With 2.5 MiB Kestrel often stayed below it on a line with 40 Mbit/s, and the film stood still for 0.5 to 1.5 s. A server that needs a while
+  for every segment doesn't count: twice the shortest time is added that it needed on this connection for a piece, or for a segment of at least 256 KiB, if less than that came before. Measured at 26, 40 and 130 ms: Caddy
+  begins within 8 ms and 32 KiB, and so does nginx, except that now and then the 1 MiB it has ready (`http3_stream_buffer_size`) comes first. Kestrel begins after 180 to 2,500 ms and 2 to 14 MB.
+- **What follows.** The piece is asked for again over HTTP/2, on the connection that stays for that (HTTP-D119). Parts use TCP there for a minute, and for a day when it happens again, because once can be bad luck, like a
+  lost packet behind a full queue. What is under way goes on over HTTP/3 as long as it isn't slow (HTTP-D121). If there is no such connection any more, a new one is dialed meanwhile, and the piece stays if it comes
+  before that. Nothing of this happens if there is no HTTP/2. Lists that need no pieces stay on HTTP/3, and so do films.
+- **After a restart** lists begin over TCP there, because `Http3Server::tcp_speed` isn't stored for such a server. Then HTTP/3 is tried again (HTTP-D119). Films measure TCP again there too (HTTP-D86).
+
+Time until picture and sound of a film with 19 Mbit/s in segments of 6 s were there, in ms, medians of 1 to 8 skips with Kestrel (2027-01-01). Nothing stood still afterwards:
+
+| Line | First skip before | First skip now | Later skips now | Over HTTP/2 |
+|---|---|---|---|---|
+| 26 ms, 40 Mbit/s | 3,069 | 1,592 | 1,143 | 1,049 |
+| 40 ms, 100 Mbit/s | 2,453 | 636 | 328 | 324 |
+| 130 ms, 100 Mbit/s | 2,743 | 951 | 547 | 508 |
+
+Only the pieces over HTTP/2 and the segments over HTTP/3 was tried and dropped. HTTP/3 keeps a line with a deep buffer full, so on the other connection a round trip took half a second, and it has to start slowly. The
+film still stood still for 1.9 s in one of two runs.
+
+Tests: `alternatives::parts::tests::a_server_that_answers_in_turn`, `part::mux::pool::tests::what_waits_for_others`,
+`h2::tests::reader::http3::{a_piece_does_not_wait_for_its_segment,a_piece_that_comes_beside_its_segment}`
+
+## HTTP-D121 — An answer without room holds up another one over HTTP/3
+
+The segment after the one being played is loaded ahead until there is no more room for it here. Kestrel then sends the answers that do have room with about four packets for each acknowledgement, 60 KB per second at a
+round trip of 40 ms. With 4 MiB of `stream_buffer` and a film of 19 Mbit/s, the picture stood still for 2.6 to 5.4 s after most skips (2027-01-01). The window of the connection wasn't used up. Why the server does that isn't
+known. Caddy, nginx and HAProxy go on at full speed.
+
+- **Noticing it.** One answer over HTTP/3 has no room here and another one has, and for eight round trips, at least 200 ms, everything that comes from the server for parts is less than 128 KiB and less than a 16th of what TCP
+  brought in that time when it was last measured. A line that is down doesn't count: then nothing comes for four round trips or 100 ms. After that a connection has time to get faster again, and then it brings more than that.
+- **What follows.** The same as in HTTP-D120, also a minute first and then a day, but what is under way moves too: the rest is asked for over HTTP/2, like that of an answer that is too slow (HTTP-D119), already if it takes more than 16 round trips at this
+  speed. The answer that had no room moves when its turn comes. Without HTTP/2 the next parts use HTTP/1.1, where each has its own connection, and what is under way has to stay.
+
+This isn't left to HTTP-D119, because on a server that was fast before, that one waits for eight slow measurements, 3 s in this case.
+
+Tests: `alternatives::parts::tests::{an_answer_that_trickles_moves,what_is_no_trickle}`, `h2::tests::reader::http3::a_segment_that_trickles_goes_on_over_tcp`

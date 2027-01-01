@@ -74,6 +74,16 @@ struct Meter {
 struct Ping {
     wanted: bool,
     echo: Option<Echo>,
+    answered: Option<Answered>,
+}
+
+/// The last ping that the server has answered.
+#[derive(Clone, Copy)]
+pub(crate) struct Answered {
+    pub sent: Instant,
+    pub at: Instant,
+    /// What had been received by then.
+    pub received: u64,
 }
 
 struct Shared {
@@ -199,15 +209,18 @@ impl Session {
     }
 
     pub fn ping(&self) {
-        *self.shared.ping.lock().unwrap() = Ping {
-            wanted: true,
-            echo: None,
-        };
+        let mut ping = self.shared.ping.lock().unwrap();
+        (ping.wanted, ping.echo) = (true, None);
+        drop(ping);
         self.driver.unpark();
     }
 
     pub fn echo(&self) -> Option<Echo> {
         self.shared.ping.lock().unwrap().echo.take()
+    }
+
+    pub fn last_ping(&self) -> Option<Answered> {
+        self.shared.ping.lock().unwrap().answered
     }
 
     pub fn watch(&self) {

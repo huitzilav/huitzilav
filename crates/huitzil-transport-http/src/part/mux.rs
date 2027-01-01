@@ -266,9 +266,24 @@ impl<'a> Opening<'a> {
         let session = &stream.session();
         let soon = Duration::from_millis(100).max(4 * session.rtt);
         let mut beside = None;
+        #[cfg(feature = "http3")]
+        let mut dials = false;
         if kept.is_some() {
             session.ping();
         }
+        #[cfg(feature = "http3")]
+        let (segment, together) = {
+            let part = self.part.cancel.part.as_ref();
+            let piece = part.is_some_and(|p| p.is_piece());
+            let resumes = part.is_some_and(|p| p.resumes.load(Acquire));
+            // Small files may come from somewhere else, and sooner.
+            let segment = move |headers: &HeaderMap| {
+                let size = content_length(headers);
+                piece || (resumes && size.is_none_or(|size| size >= pool::ALONE))
+            };
+            // A piece is needed together with its segment.
+            (segment, kept.filter(|_| piece && session.quic()))
+        };
         // Anything that comes, also just the answer to the ping, shows that it is the server that takes
         // its time.
         let doubtful = || kept.filter(|(_, before)| session.received() == *before);
@@ -278,13 +293,36 @@ impl<'a> Opening<'a> {
             if doubtful().is_some() {
                 limit = limit.min(soon.checked_sub(silent).unwrap_or(CHECK));
             }
+            #[cfg(feature = "http3")]
+            if together.is_some() {
+                limit = limit.min(CHECK);
+            }
             match stream.head(limit) {
-                Some(Ok((status, headers))) => return Ok(Outcome::Answer(status, headers)),
+                Some(Ok((status, headers))) => {
+                    #[cfg(feature = "http3")]
+                    if matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT)
+                        && segment(&headers)
+                        && let Some((took, came)) = stream.began()
+                    {
+                        session.begins(took, came);
+                    }
+                    return Ok(Outcome::Answer(status, headers));
+                }
                 Some(Err(StreamError::GoAway | StreamError::Lost)) => return Ok(Outcome::Gone),
                 Some(Err(_)) => return Ok(Outcome::Failed),
                 None => {}
             }
             self.check()?;
+            #[cfg(feature = "http3")]
+            if let Some((target, _)) = together.filter(|_| session.waits(start)) {
+                if let Some(other) = target.kept(false) {
+                    target.answers_in_turn();
+                    return Ok(Outcome::Overtaken(other, true));
+                }
+                if !std::mem::replace(&mut dials, true) {
+                    target.dial_tcp();
+                }
+            }
             let silent = start.elapsed();
             if silent >= patience {
                 session.retire();

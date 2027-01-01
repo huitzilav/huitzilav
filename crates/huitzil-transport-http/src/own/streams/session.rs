@@ -76,6 +76,14 @@ impl Session {
     pub fn echo(&self) -> Option<Echo> {
         either!(self, s => s.echo())
     }
+    /// Only over HTTP/3.
+    #[cfg(feature = "http3")]
+    pub fn last_ping(&self) -> Option<crate::h3::Answered> {
+        match self {
+            Self::H2(_) => None,
+            Self::H3(s) => s.last_ping(),
+        }
+    }
     pub fn watch(&self) {
         either!(self, s => s.watch())
     }
