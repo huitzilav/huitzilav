@@ -130,9 +130,13 @@ init segment often won, and the first picture came one to two round trips later 
 `ConnectionTurn::pair` orders the two: the second request waits until the first has taken an idle connection or is about to open one.
 It waits at most 20 ms, so a partner that never starts does no harm. Any number of idle connections
 works: the first request takes the best, the second the next. Redirects and retries don't wait again.
-Over HTTP/2 and HTTP/3 both requests share one connection (HTTP-D107), and nobody waits. The order counts once they go over HTTP/1.1.
+
+Over HTTP/2 and HTTP/3 both requests share one connection (HTTP-D107), and there the order is the other way round: the first request waits, also at most 20 ms, until the second is on its way or has been given up. A server
+writes as much of the large answer into its send buffer as fits, and the small one comes behind that. Measured on 2026-12-31 with nginx, the lines and the film of HLS-D52, time until picture and sound after a skip: 1.08
+instead of 1.60 s (round trip 26 ms, 40 Mbit/s), 0.37 instead of 0.52 s (40 ms, 100 Mbit/s, late first answers) and 0.76 instead of 1.01 s (80 ms, 60 Mbit/s).
+
 Tests: `idle::tests::{a_later_first_request_gets_the_open_connection,a_turn_does_not_outlast_its_partner}`,
-`first_segment_gets_the_open_connection` in the C interface.
+`first_segment_gets_the_open_connection` in the C interface, `h2::tests::reader::parts::of_two_the_small_one_goes_first`.
 
 ## HTTP-D106 — After an outage
 

@@ -189,6 +189,10 @@ impl<'a> Opening<'a> {
         let Some((mut session, mut reused)) = target.session() else {
             return Ok(None);
         };
+        let turn = self.part.cfg.turn.as_ref();
+        if let Some(turn) = turn {
+            turn.share();
+        }
         for _ in 0..TRIES {
             let Some(request) = self.request(uri, trusted) else {
                 return Ok(None);
@@ -198,6 +202,9 @@ impl<'a> Opening<'a> {
             let (cancel, stats) = (&self.part.cancel, &self.part.stats);
             let interrupter = &self.interrupter;
             let sent = Stream::send(session.clone(), request, cancel, interrupter, buffer, stats);
+            if let Some(turn) = turn {
+                turn.sent();
+            }
             let outcome = match &sent {
                 Some(stream) if reused => self.wait(stream, Some((&target, before)))?,
                 Some(stream) => self.wait(stream, None)?,

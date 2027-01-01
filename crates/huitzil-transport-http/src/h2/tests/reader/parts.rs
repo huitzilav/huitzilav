@@ -22,6 +22,8 @@ pub(super) struct History {
     location: Mutex<String>,
     /// Where the answers with the rest of something began.
     places: Mutex<Vec<u64>>,
+    /// Paths over HTTP/2 in the order in which they were asked for.
+    asked: Mutex<Vec<String>>,
 }
 
 /// The status and how much is promised, sent before the first pause and sent in all.
@@ -156,6 +158,7 @@ pub(super) fn serve(
         };
         log.requests.fetch_add(1, Relaxed);
         let path = req.uri().path().to_owned();
+        log.parts.asked.lock().unwrap().push(path.clone());
         if path == "/never" {
             held.push(response);
             continue;
@@ -289,6 +292,39 @@ fn a_piece_of_a_file() {
         }
         assert_eq!(s.log.classic.load(Relaxed) > 0, !h2);
     }
+}
+
+/// HTTP-D105: on a connection they share, the small answer isn't to come behind the large one.
+#[test]
+fn of_two_the_small_one_goes_first() {
+    let s = server(true, 3000);
+    s.fetch("/list");
+    let ask = |path: &str, turn| {
+        let url = format!("https://{}{path}", s.addr);
+        let (reader, mode) = (s.reader_with(|_| {}), crate::Mode::Progressive);
+        let mut part = reader.part(&url, mode, false, Interrupter::new()).unwrap();
+        part.set_turn(turn);
+        part.open().unwrap()
+    };
+    let (large, small) = crate::ConnectionTurn::pair();
+    thread::scope(|t| {
+        t.spawn(|| ask("/large", large));
+        thread::sleep(Duration::from_millis(30));
+        ask("/small", small);
+    });
+    let asked = s.log.parts.asked.lock().unwrap().clone();
+    assert_eq!(asked, ["/list", "/small", "/large"]);
+    // Nobody waits for one that doesn't come.
+    quick(Duration::from_millis(500), || {
+        let (large, small) = crate::ConnectionTurn::pair();
+        drop(small.clone());
+        let start = Instant::now();
+        thread::scope(|t| {
+            t.spawn(|| ask("/large", large));
+            drop(small);
+        });
+        (start.elapsed(), ())
+    });
 }
 
 /// HTTP-D109: it takes neither the 30 s after which a request counts as lost nor another protocol.
