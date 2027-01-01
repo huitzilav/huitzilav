@@ -170,13 +170,15 @@ impl HttpPart {
     }
 
     /// Ask only for these bytes of the file, in one request. Offsets in the source then count from `bytes.start`. An
-    /// answer with anything else fails the open with `UnexpectedRange`, also if the file isn't `file` bytes long.
-    /// Not together with [`Self::resume_after_cut`] (HTTP-D118).
+    /// answer with other bytes fails the open with `UnexpectedRange`, also if the file isn't `file` bytes long. No
+    /// failure is tried again. Not together with [`Self::resume_after_cut`] (HTTP-D118).
     pub fn only(&mut self, bytes: Range<u64>, file: Option<u64>) {
         if let Some(part) = &self.cancel.part
             && !bytes.is_empty()
         {
             let _ = part.piece.set(Piece { bytes, file });
+            self.cfg.retry.max_attempts = 1;
+            self.cfg.open_retry = None;
         }
     }
 

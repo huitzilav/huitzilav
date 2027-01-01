@@ -4,9 +4,13 @@ use super::*;
 use huitzil_core::HeapAllocator;
 use std::fs;
 
-struct Bytes(Vec<u8>);
+/// The second says whether the next read fails.
+struct Bytes(Vec<u8>, bool);
 impl ByteSource for Bytes {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        if std::mem::take(&mut self.1) {
+            return Err(IoError::Interrupted);
+        }
         let bytes = self.0.get(offset as usize..).unwrap_or_default();
         let n = bytes.len().min(buf.len());
         buf[..n].copy_from_slice(&bytes[..n]);
@@ -50,7 +54,7 @@ impl SegmentFetcher for Fixture {
         if let Some((start, len)) = req.byte_range {
             data = data[start as usize..(start + len) as usize].to_vec();
         }
-        Ok(Bytes(data))
+        Ok(Bytes(data, false))
     }
 }
 
@@ -205,12 +209,19 @@ struct RecordingFetcher {
     requests: Vec<(bool, RequestKind)>,
     /// None for a landing, and the film before each segment after the one being read.
     film: Vec<Option<f64>>,
+    /// So many segments fail at their first read.
+    failures: u32,
 }
 impl SegmentFetcher for RecordingFetcher {
     type Source = Bytes;
     fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Bytes, IoError> {
         self.requests.push((false, req.kind));
-        Fixture::default().open(req)
+        let mut source = Fixture::default().open(req)?;
+        if self.failures > 0 {
+            self.failures -= 1;
+            source.1 = true;
+        }
+        Ok(source)
     }
     fn upcoming(&mut self, req: &SegmentRequest<'_>) {
         self.requests.push((true, req.kind));
@@ -238,8 +249,11 @@ fn film_before_the_next_segment() {
             p,
         );
         let mut d = d.unwrap();
-        while d.read_packet().unwrap().is_some() {}
-        let film = std::mem::take(&mut d.shared.borrow_mut().fetcher.film);
+        // A segment that is asked for again isn't more film.
+        d.shared.borrow_mut().fetcher.failures = 2;
+        while !matches!(d.read_packet(), Ok(None)) {}
+        let mut film = std::mem::take(&mut d.shared.borrow_mut().fetcher.film);
+        film.dedup();
         let [None, Some(a), Some(b)] = film[..] else {
             panic!("{film:?}")
         };

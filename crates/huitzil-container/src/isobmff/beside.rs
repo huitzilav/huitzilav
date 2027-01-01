@@ -117,8 +117,8 @@ impl<S: ByteSource, A: Allocator> Mp4Demuxer<S, A> {
     /// Before the next fragment: passes over what was read here. False at the end of the source.
     pub(super) fn leave_beside(&mut self) -> Result<bool, Error> {
         if self.beside.used
-            && let Some(end) = self.current_mdat_end
-            && let Some(left) = end.checked_sub(self.reader.pos())
+            && let Some(behind) = &self.beside.behind
+            && let Some(left) = behind.end.checked_sub(self.reader.pos())
             && !self.reader.skip_forward(left)?
         {
             return Ok(false);

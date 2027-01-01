@@ -849,6 +849,20 @@ pub(crate) fn is_retryable_status(code: u16) -> bool {
     matches!(code, 408 | 429 | 500 | 502 | 503 | 504)
 }
 
+/// What a final answer with this status means.
+pub(crate) fn refusal(status: u16, shared: bool) -> HttpErrorKind {
+    match status {
+        403 => HttpErrorKind::Forbidden,
+        404 => HttpErrorKind::NotFound,
+        410 => HttpErrorKind::Gone,
+        416 => HttpErrorKind::RangeNotSatisfiable,
+        _ if shared && !is_retryable_status(status) => HttpErrorKind::Status(status),
+        _ => HttpErrorKind::RetryExhausted {
+            last_status: Some(status),
+        },
+    }
+}
+
 /// Computes exponential backoff with deterministic jitter (HTTP-D12, HTTP-D24).
 pub(crate) fn backoff_delay(policy: &RetryPolicy, attempt: u32, jitter_seed: u64) -> Duration {
     let shift = attempt.min(20);
@@ -943,17 +957,7 @@ pub(crate) fn get_with_retry(
                     || (status == 404 && stats.delivered.load(Ordering::Acquire)))
                 {
                     // HTTP-D13, HTTP-D23: map non-retryable statuses immediately.
-                    let kind = match status {
-                        403 => HttpErrorKind::Forbidden,
-                        404 => HttpErrorKind::NotFound,
-                        410 => HttpErrorKind::Gone,
-                        416 => HttpErrorKind::RangeNotSatisfiable,
-                        _ if cancel.shared => HttpErrorKind::Status(status),
-                        _ => HttpErrorKind::RetryExhausted {
-                            last_status: Some(status),
-                        },
-                    };
-                    let mut failure = HttpFailure::from_kind(kind);
+                    let mut failure = HttpFailure::from_kind(refusal(status, cancel.shared));
                     if status == 416 {
                         failure.unsatisfied_total = resp
                             .headers()

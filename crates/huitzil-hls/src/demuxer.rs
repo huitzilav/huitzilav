@@ -161,6 +161,8 @@ struct SharedChain<F: SegmentFetcher> {
     landing: bool,
     /// HLS-D51. Seconds of film from the last landing to the end of the segment being read.
     film_to_play: f64,
+    /// The last segment that was added to it. It may be opened again after an error.
+    film_counted: Option<u64>,
     /// HLS-D52. The sound that is fetched beside the segment.
     beside: beside::Beside,
     hint_phase: start::Phase,
@@ -422,7 +424,9 @@ impl<F: SegmentFetcher> SharedChain<F> {
                 self.active_seg_idx = self.seg_idx;
                 if self.seg_pos == 0 && !self.landing {
                     let idx = self.seg_idx;
-                    self.film_to_play += self.playlist.get(idx).unwrap().duration_secs;
+                    if self.film_counted.replace(seg_seq) != Some(seg_seq) {
+                        self.film_to_play += self.playlist.get(idx).unwrap().duration_secs;
+                    }
                     self.notify_upcoming(idx);
                 }
             }
@@ -849,6 +853,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             init_cache: InitCache::default(),
             landing: true,
             film_to_play: 0.0,
+            film_counted: None,
             beside: Default::default(),
             hint_phase: start::Phase::Off,
             run_first_idx: 0,
@@ -1173,6 +1178,7 @@ impl<F: SegmentFetcher, A: Allocator> HlsDemuxer<F, A> {
             return;
         }
         chain.film_to_play = chain.rest_of_segment();
+        chain.film_counted = None;
         chain.fetcher.landed();
         // HLS-D28: a TS probe may consume the segment and land from queued packets.
         let announce = chain.seg_source.is_some() || self.hinted_landing.is_some();

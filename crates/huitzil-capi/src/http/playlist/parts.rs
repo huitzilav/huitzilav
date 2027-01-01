@@ -146,8 +146,24 @@ impl Beside {
             len,
         }
     }
+    /// The server answered, but with something else.
     pub fn refused(&self) -> bool {
-        self.pending.monitor.last_error() == Some(HttpErrorKind::UnexpectedRange)
+        use HttpErrorKind::*;
+        matches!(
+            self.pending.monitor.last_error(),
+            Some(
+                UnexpectedRange
+                    | RangeNotSatisfiable
+                    | Unauthorized
+                    | Forbidden
+                    | NotFound
+                    | Gone
+                    | Status(_)
+                    | RetryExhausted {
+                        last_status: Some(_)
+                    }
+            )
+        )
     }
     /// Appends what is here, without waiting. False if nothing more will come.
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {

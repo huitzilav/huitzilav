@@ -83,15 +83,25 @@ fn sound_comes_while_the_segment_does_not() {
     unsafe { assert_eq!(huitzil_destroy(other), 0) };
 }
 
-/// A server that only sends whole files does so once, and the film is the same.
+/// A server that answers in another way does so once, and the film is the same.
 #[test]
 fn a_server_without_ranges_is_asked_once() {
+    for status in [200, 403, 404, 416, 429, 501, 503] {
+        asked_once(status);
+    }
+}
+fn asked_once(status: u16) {
     let data = far();
     let asked = Arc::new(Mutex::new(0));
     let count = asked.clone();
     let server = Server::new(None, move |r, out| {
         let bytes = &data[path(r)];
-        *count.lock().unwrap() += usize::from(r.contains("range:"));
+        if r.contains("range:") {
+            *count.lock().unwrap() += 1;
+            if status != 200 {
+                return write!(out, "HTTP/1.1 {status} No\r\nContent-Length: 0\r\n\r\n");
+            }
+        }
         write!(
             out,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
@@ -112,10 +122,10 @@ fn a_server_without_ranges_is_asked_once() {
         }
         assert!(
             packets(f, usize::MAX) == packets(other, usize::MAX),
-            "{to:?}"
+            "{status} {to:?}"
         );
     }
-    assert_eq!(*asked.lock().unwrap(), 1);
+    assert_eq!(*asked.lock().unwrap(), 1, "{status}");
     close(f, h);
     // SAFETY: One owner.
     unsafe { assert_eq!(huitzil_destroy(other), 0) };

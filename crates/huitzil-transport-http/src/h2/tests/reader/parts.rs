@@ -34,6 +34,8 @@ fn plan(path: &str, login: bool) -> (u16, u64, u64) {
         "/full" => (200, CUT, CUT),
         "/away" if login => (302, 0, 0),
         "/away" => (401, 0, 0),
+        "/busy" => (503, 0, 0),
+        "/missing" => (404, 0, 0),
         _ => (200, SMALL, SMALL),
     }
 }
@@ -288,6 +290,15 @@ fn a_piece_of_a_file() {
             let (source, monitor) = piece(path, file);
             assert!(source.is_err(), "{h2} {path}");
             assert_eq!(monitor.last_error(), Some(HttpErrorKind::UnexpectedRange));
+            assert_eq!(monitor.stats().requests, 1);
+        }
+        let busy = HttpErrorKind::RetryExhausted {
+            last_status: Some(503),
+        };
+        for (path, error) in [("/missing", HttpErrorKind::NotFound), ("/busy", busy)] {
+            let (source, monitor) = piece(path, None);
+            assert!(source.is_err(), "{h2} {path}");
+            assert_eq!(monitor.last_error(), Some(error));
             assert_eq!(monitor.stats().requests, 1);
         }
         assert_eq!(s.log.classic.load(Relaxed) > 0, !h2);

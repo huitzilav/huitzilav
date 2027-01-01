@@ -41,6 +41,7 @@ impl ByteSource for Source {
 struct Film {
     data: Rc<Vec<u8>>,
     sound: Vec<Range<usize>>,
+    damaged: bool,
 }
 /// Two segments behind their setup.
 fn film(gap: usize) -> Film {
@@ -52,7 +53,11 @@ fn film(gap: usize) -> Film {
         data.extend(bytes);
     }
     let data = Rc::new(data);
-    Film { data, sound }
+    Film {
+        data,
+        sound,
+        damaged: false,
+    }
 }
 type Demuxer = Mp4Demuxer<Source, HeapAllocator>;
 impl Film {
@@ -107,7 +112,7 @@ fn beside(film: &Film, step: usize, most: usize, fail: Option<u64>) -> Vec<Packe
             Err(_) => assert!(fail.is_some()),
         }
     }
-    assert!(d.take_diagnostics().is_empty());
+    assert!(film.damaged || d.take_diagnostics().is_empty());
     packets
 }
 
@@ -165,6 +170,23 @@ fn a_read_that_fails_goes_on() {
     }
 }
 
+/// The next fragment begins behind the last sample then, also if that came from elsewhere.
+#[test]
+fn a_fragment_that_claims_too_much_costs_no_other() {
+    for too_much in [8, 1_000, 2_000_000] {
+        let mut film = film(GAP);
+        let data = Rc::get_mut(&mut film.data).unwrap();
+        let at = data.windows(4).position(|w| w == b"mdat").unwrap() - 4;
+        let size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap());
+        data[at..at + 4].copy_from_slice(&(size + too_much).to_be_bytes());
+        let plain = film.plain();
+        assert!(plain[0].len() > 50);
+        film.damaged = true;
+        let packets = beside(&film, usize::MAX, usize::MAX, None);
+        assert!(by_track(packets.into_iter()) == plain, "{too_much}");
+    }
+}
+
 #[test]
 fn sound_is_there_before_the_source_is() {
     let film = film(GAP);
@@ -192,6 +214,7 @@ fn only_if_all_of_it_lies_behind() {
     let apart = Film {
         data: Rc::new(data),
         sound: Vec::new(),
+        damaged: false,
     };
     let (mut d, ..) = apart.open(false);
     while d.read_packet().unwrap().is_some() {

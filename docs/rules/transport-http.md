@@ -262,7 +262,7 @@ While a film in parts plays over HTTP/1.1, the segment being read and the one af
 way. What it asks for next then went over new connections, which costs two round trips each, and much more where the server or a CDN in front of it answers the first request on a connection late.
 
 `HttpPart::leave_spares` is for a part that playback only gets to after some seconds of film. If one or two connections to the host are idle, it leaves them alone and opens its own. That happens at most twice after
-a start or a skip (`SpareConnections::renew`). From then on a film has four connections, and two of them rest. The next skip takes one for the playlist or the init segment, and the other
+a start or a skip (`SpareConnections::renew`), and up to four times if the sound has a playlist of its own. From then on a film has four connections, and two of them rest. The next skip takes one for the playlist or the init segment, and the other
 for the media segment (HTTP-D105). No extra request is made.
 
 - No more than two new ones, because a server that closes idle connections after a few seconds would otherwise make every segment wait for a new one. Redirects count at each server.
@@ -287,10 +287,10 @@ came sooner, but the first picture later. Tests: `idle::tests::{a_segment_ahead_
 ## HTTP-D118 — A piece of a file as a part
 
 `HttpPart::only` asks for some bytes of a file with one request, and offsets in the source count from the first of them. The answer has to be a 206 with exactly those bytes, and with the file size the caller named, if it
-named one and the server says it. Everything else is `UnexpectedRange`, without reading the answer's body and without asking again in another way. The same rules for login, redirects and cancelling as for other
-parts apply. It can't be combined with `resume_after_cut`.
+named one and the server says it. Other bytes are `UnexpectedRange`, and any other status is its usual error, without reading the answer's body. No failure is tried again, except that a 401 renews the login once as
+for other parts. The same rules for login, redirects and cancelling as for other parts apply. It can't be combined with `resume_after_cut`.
 
-The C interface fetches the sound of a segment like this while the pictures come (HLS-D52). The size it names is the one from the segment's own answer, so a file that was replaced in the meantime isn't mixed in. A server that
-sends something else isn't asked again during that download. The request only starts with fewer than three parts under way per playlist, since the fourth place belongs to the next segment.
+The C interface fetches the sound of a segment like this while the pictures come (HLS-D52). The size it names is the one from the segment's own answer, so a file that was replaced by one of another size in the meantime isn't mixed in. Segments that are
+a byte range of a larger file have no such check. A server that answers in another way isn't asked again during that download, whatever its status was: it may limit how many requests one client can have. The request only starts with fewer than three parts under way per playlist, since the fourth place belongs to the next segment.
 
 Test: `a_piece_of_a_file`, over HTTP/1.1 and HTTP/2

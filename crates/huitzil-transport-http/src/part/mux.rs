@@ -103,11 +103,16 @@ impl<'a> Opening<'a> {
                 continue;
             }
             let piece = shared.and_then(|p| p.has_piece(status.as_u16(), &headers));
-            if piece == Some(false) {
-                let error = HttpFailure::from_kind(HttpErrorKind::UnexpectedRange);
+            // The other way renews a login.
+            if piece == Some(false) && status != StatusCode::UNAUTHORIZED {
+                let error = match status.as_u16() {
+                    200..=299 => HttpErrorKind::UnexpectedRange,
+                    status => crate::http::refusal(status, true),
+                };
+                let error = HttpFailure::from_kind(error);
                 return Err(error.into_io_and_record(&self.part.stats));
             }
-            if piece.is_none() && status != StatusCode::OK {
+            if piece != Some(true) && status != StatusCode::OK {
                 let error = HttpErrorKind::Status(status.as_u16());
                 self.part.stats.set_error(error);
                 return Ok(None);

@@ -283,7 +283,7 @@ Test: `a_parsed_list_counts_like_its_bytes`, and every second reload of the othe
 ## HLS-D51 — How much film lies before the next segment
 
 The fetcher hears with `upcoming_after` how much film lies between the last landing and the segment it may prepare. After an open or a seek that is what the segment being read still has, going by the share of its
-bytes that were read and its length in the list. It is 0 when the source doesn't know its size. Each further segment adds its length. `landed` comes before the first of them.
+bytes that were read and its length in the list. It is 0 when the source doesn't know its size. Each further segment adds its length, once, also if it has to be opened again after an error. `landed` comes before the first of them.
 A fetcher can tell from this whether somebody soon waits for the segment. Both only inform: one that implements just `upcoming` gets the same calls as before. Test: `film_before_the_next_segment`.
 
 ## HLS-D52 — The sound of a segment beside its pictures
@@ -294,7 +294,7 @@ sound they have passed follows at once, and from there on both come in the order
 
 - `SegmentFetcher::beside` begins it, and `take_beside` hands over what is there without waiting. The default does nothing, so hosts that don't implement them get the sound with the segment. The C interface's own network code
   implements both, hosts with their own callbacks don't get it.
-- It comes before the next segment is announced, because the player waits for it.
+- In the segment of the landing it comes before the next segment is announced, because the player waits for it. In the one after that, the next segment is announced when it is opened, as always.
 - Only if the sound lies at least 512 KiB ahead and is no larger than 4 MiB, only for fMP4 without encryption, and once per segment.
 - Only while less than 1.75 times the segment's length of film lies before the end of the segment being read (HLS-D51). That is the segment of the landing, and the next one if the landing was late in the first.
 - A seek, a new run or the next request ends it. If anything goes wrong, the film goes on without it.
