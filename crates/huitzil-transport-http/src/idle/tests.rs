@@ -391,10 +391,12 @@ fn a_segment_ahead_leaves_two_connections() {
     // There are more than two: the most recent one.
     assert_eq!(consume(ahead()), 5);
     let fifth = s.request(&a, "small");
-    // No more than two new ones, until playback begins somewhere else.
+    assert_eq!(consume(ahead()), 6);
+    let sixth = s.request(&a, "small");
+    // No more than three new ones, until playback begins somewhere else.
     assert_eq!(consume(ahead()), 2);
     spare.renew();
-    assert_eq!(consume(ahead()), 6);
+    assert_eq!(consume(ahead()), 7);
     // Another host has none that could be left.
     let other = Server::new();
     let request = || other.request(&a, "small");
@@ -403,7 +405,31 @@ fn a_segment_ahead_leaves_two_connections() {
         1
     );
     assert!(spare.open_another());
-    assert_eq!((consume(fourth), consume(fifth)), (4, 5));
+    let rest = [fourth, fifth, sixth].map(consume);
+    assert_eq!(rest, [4, 5, 6]);
+}
+
+/// The one before it may be here already when a segment is asked for, or still on its way.
+#[test]
+fn a_film_gets_to_four_connections_in_any_case() {
+    for complete in 0..4 {
+        let (s, a) = (Server::new(), agent());
+        let spare = SpareConnections::default();
+        let ahead = || with_choice(Choice::Ahead(spare.clone()), || s.request(&a, "small"));
+        assert_eq!(s.get(&a, "small"), 1);
+        let mut film: Vec<_> = (0..complete).map(|_| consume(ahead())).collect();
+        let mut reading = ahead();
+        for _ in 0..6 {
+            let next = ahead();
+            film.push(consume(std::mem::replace(&mut reading, next)));
+        }
+        let next = ahead();
+        // Two are in use. A skip finds two others.
+        let skip = [s.request(&a, "small"), s.request(&a, "small")];
+        film.extend([reading, next].map(consume));
+        assert_eq!(film.iter().max(), Some(&4), "{complete}");
+        assert!(skip.map(consume).iter().all(|n| *n <= 4), "{complete}");
+    }
 }
 
 #[test]

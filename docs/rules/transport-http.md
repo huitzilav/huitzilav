@@ -271,11 +271,12 @@ Tests: `transport_tests::parts`, `h2::tests::reader::parts::{an_answer_that_ends
 While a film in parts plays over HTTP/1.1, the segment being read and the one after it each have a connection. A skip has to close both, because an answer over HTTP/1.1 can't be given up in any other
 way. What it asks for next then went over new connections, which costs two round trips each, and much more where the server or a CDN in front of it answers the first request on a connection late.
 
-`HttpPart::leave_spares` is for a part that playback only gets to after some seconds of film. If one or two connections to the host are idle, it leaves them alone and opens its own. That happens at most twice after
-a start or a skip (`SpareConnections::renew`), and up to four times if the sound has a playlist of its own. From then on a film has four connections, and two of them rest. The next skip takes one for the playlist or the init segment, and the other
+`HttpPart::leave_spares` is for a part that playback only gets to after some seconds of film. If one or two connections to the host are idle, it leaves them alone and opens its own. That happens at most three times after
+a start or a skip (`SpareConnections::renew`), and up to six times if the sound has a playlist of its own. From then on a film has four connections, and two of them rest. The next skip takes one for the playlist or the init segment, and the other
 for the media segment (HTTP-D105). No extra request is made.
 
-- No more than two new ones, because a server that closes idle connections after a few seconds would otherwise make every segment wait for a new one. Redirects count at each server.
+- No more than three new ones, because a server that closes idle connections after a few seconds would otherwise make every segment wait for a new one. Redirects count at each server. With two, only one connection
+  was left for a skip if a segment was complete before the next one was asked for, and that is more likely since HTTP-D122.
 - The C interface does this once at least 3 s of film lie before the segment (HLS-D51). Without that, the second of two short segments came up to 700 ms later after the start of a film, and many players wait for it.
 - Such a segment takes the connection that HTTP-D61 prefers if there are more than two. Always taking the one that has rested the longest would load short segments up to a quarter slower, since it has to speed
   up again. But one that has rested for a third of `max_idle_age_ms` goes first, before it is closed here or at the server.
@@ -291,7 +292,7 @@ Measured on 2026-12-31 over simulated lines with TLS, H.264 with 19 Mbit/s in se
 | Round trip 26 ms, 40 Mbit/s | 332 ms | 278 ms |
 
 The first start of a film stays as it was. Asking for the init segment first and for the media segment after it on the one open connection was tried as well for servers with late first answers. The first packet
-came sooner, but the first picture later. Tests: `idle::tests::{a_segment_ahead_leaves_two_connections,a_segment_ahead_uses_one_that_rested,a_host_with_one_idle_connection_keeps_one}`,
+came sooner, but the first picture later. Tests: `idle::tests::{a_segment_ahead_leaves_two_connections,a_film_gets_to_four_connections_in_any_case,a_segment_ahead_uses_one_that_rested,a_host_with_one_idle_connection_keeps_one}`,
 `a_skip_finds_open_connections` and `the_next_film_finds_open_connections` in the C interface.
 
 ## HTTP-D118 — A piece of a file as a part
