@@ -5,6 +5,8 @@ pub(crate) mod pieces;
 pub(crate) mod tests;
 mod wire;
 
+use crate::flow::Flow;
+use crate::part::Line;
 use ::h2::{Reason, RecvStream, SendStream, client};
 use bytes::Bytes;
 use http::{HeaderMap, Request, StatusCode};
@@ -80,6 +82,9 @@ struct Shared {
     meter: Arc<wire::Meter>,
     /// How much the server may have under way, for all answers together.
     window: AtomicU32,
+    /// It allows no more than the line needs (HTTP-D123).
+    follows: AtomicBool,
+    line: Arc<Line>,
     ping: Mutex<Ping>,
 }
 #[derive(Default)]
@@ -119,6 +124,8 @@ impl Session {
             last: Mutex::new(Instant::now()),
             meter: Default::default(),
             window: AtomicU32::new(START),
+            follows: AtomicBool::new(false),
+            line: Default::default(),
             ping: Default::default(),
         });
         let state = shared.clone();
@@ -127,7 +134,7 @@ impl Session {
             let waker = Waker::from(Arc::new(Unpark(thread::current())));
             let cx = &mut Context::from_waker(&waker);
             if let Ok(wire) = wire::Wire::new(socket, tls.into(), state.meter.clone(), rtt) {
-                state.run(wire, stream_window, cx);
+                state.run(wire, stream_window, rtt, cx);
             }
             state.usable.store(false, Relaxed);
             let rest = state.commands.lock().unwrap().take();
@@ -189,6 +196,10 @@ impl Session {
             self.driver.unpark();
         }
     }
+    /// From now on, `window` is only the most, and the speed of the line decides.
+    pub fn follow(&self) {
+        self.shared.follows.store(true, Relaxed);
+    }
     /// A sink takes more again.
     pub fn wake(&self) {
         self.driver.unpark();
@@ -222,6 +233,9 @@ impl Session {
     /// Bytes that came over this connection.
     pub fn received(&self) -> u64 {
         self.shared.meter.received.load(Relaxed)
+    }
+    pub fn line(&self) -> Arc<Line> {
+        self.shared.line.clone()
     }
     /// The same number, for somebody who looks at it again and again.
     #[cfg(feature = "http3")]
@@ -287,6 +301,11 @@ impl Stream {
     fn held(&mut self) -> bool {
         self.recv.is_some() && !self.sink.room()
     }
+    /// What has arrived and waits in h2 until its sink has room.
+    fn unread(&mut self) -> u32 {
+        let body = self.recv.as_mut();
+        body.map_or(0, |b| b.flow_control().used_capacity() as u32)
+    }
     fn finish(&mut self, outcome: Result<bool, StreamError>) {
         match outcome {
             Ok(false) => self.send.send_reset(Reason::CANCEL),
@@ -295,7 +314,7 @@ impl Stream {
     }
 }
 impl Shared {
-    fn run(&self, wire: wire::Wire, stream_window: u32, cx: &mut Context<'_>) {
+    fn run(&self, wire: wire::Wire, stream_window: u32, rtt: Duration, cx: &mut Context<'_>) {
         let mut handshake = Box::pin(
             client::Builder::new()
                 .enable_push(false)
@@ -319,20 +338,21 @@ impl Shared {
         let mut waiting = VecDeque::new();
         let mut idle = None;
         let mut window = START;
+        let mut flow = Flow::new(rtt, Instant::now());
         let mut pings = conn.ping_pong();
         let mut pinged = None;
         let mut done = Poll::Pending;
         loop {
-            let target = self.window.load(Relaxed);
-            if target != window {
-                window = target;
-                conn.set_target_window_size(window);
-            }
-            if pinged.is_none() && std::mem::take(&mut self.ping.lock().unwrap().wanted) {
-                pinged = pings
-                    .as_mut()
-                    .and_then(|p| p.send_ping(::h2::Ping::opaque()).ok())
-                    .map(|()| Instant::now());
+            if pinged.is_none() {
+                let wanted = std::mem::take(&mut self.ping.lock().unwrap().wanted);
+                if (wanted || flow.asks())
+                    && let Some(p) = &mut pings
+                    && p.send_ping(::h2::Ping::opaque()).is_ok()
+                {
+                    let now = Instant::now();
+                    flow.asked(now);
+                    pinged = Some((now, wanted));
+                }
             }
             // What has arrived is still there after the end of the connection.
             if done.is_pending() {
@@ -370,17 +390,18 @@ impl Shared {
             }
             let silence = Duration::from_micros(self.meter.silence.swap(0, Relaxed));
             let mut again = false;
-            if let (Some(sent), Some(p)) = (pinged, &mut pings)
+            if let (Some((sent, wanted)), Some(p)) = (pinged, &mut pings)
                 && matches!(p.poll_pong(cx), Poll::Ready(Ok(_)))
             {
                 pinged = None;
                 let at = Instant::now();
+                let took = at - sent;
+                flow.ping(sent, took);
                 let mut ping = self.ping.lock().unwrap();
-                again = ping.wanted;
-                ping.echo = (!again).then(|| Echo {
-                    at,
-                    took: at - sent,
-                });
+                if wanted && !ping.wanted {
+                    ping.echo = Some(Echo { at, took });
+                }
+                again = ping.wanted || flow.asks();
             }
             active.retain_mut(|s| match s.poll(cx, silence) {
                 Poll::Pending => true,
@@ -389,6 +410,21 @@ impl Shared {
                     false
                 }
             });
+            let mut target = self.window.load(Relaxed);
+            if self.follows.load(Relaxed) {
+                let unread = active.iter_mut().map(Stream::unread).sum();
+                let received = self.meter.received.load(Relaxed);
+                let now = Instant::now();
+                flow.arrived(now, received, unread > 0);
+                self.line.set(flow.busy(now));
+                // The server may have the rest under way.
+                target = target.min(flow.window()).saturating_add(unread);
+            }
+            if target != window {
+                window = target;
+                // Wakes this thread again if the server has to hear of it.
+                conn.set_target_window_size(window.min(i32::MAX as u32));
+            }
             let mut sent = again;
             loop {
                 match tx.poll_ready(cx) {

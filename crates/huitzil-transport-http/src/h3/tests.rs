@@ -45,6 +45,8 @@ pub(crate) struct Log {
     pub forgotten: AtomicUsize,
     /// How long everything the server sends is on its way, in ms.
     delay: AtomicU64,
+    /// So many bytes reach the client in a ms, if this isn't 0, and the others wait.
+    rate: AtomicU64,
     /// The next burst's last three packets overtake the others by so many ms.
     overtaken: AtomicU64,
     /// How often the server thought that the line was too slow.
@@ -174,7 +176,12 @@ fn serve(udp: UdpSocket, tls: rustls::ServerConfig, log: Arc<Log>, answer: Handl
                     log.congested.store(events, Relaxed);
                     break;
                 };
-                leaving.push_back((now + delay, s.remote, out[..t.size].to_vec()));
+                let (mut at, rate) = (now + delay, log.rate.load(Relaxed));
+                if let Some(took) = (t.size as u64 * 1000).checked_div(rate) {
+                    at = leaving.back().map_or(at, |l| l.0.max(at));
+                    at += Duration::from_micros(took);
+                }
+                leaving.push_back((at, s.remote, out[..t.size].to_vec()));
             }
             let burst = &mut leaving.make_contiguous()[first..];
             if burst.len() >= 8 && log.overtaken.load(Relaxed) > 0 {
@@ -585,6 +592,89 @@ fn connection_window() {
         s.window(size as u32);
         fills_window(&server, &taken, 0, size);
     }
+}
+
+/// HTTP-D123: a server with more than the line brought until then may not send it all at once.
+#[test]
+fn a_window_that_follows_the_line() {
+    for follows in [true, false] {
+        // 1.6 MB/s, until it may go.
+        let server = Server::new(|_, mut reply, peer| {
+            Box::pin(async move {
+                head(&mut reply).await;
+                let part = Bytes::from(vec![7; 8192]);
+                while reply.send_data(part.clone()).await.is_ok() {
+                    let written = Instant::now();
+                    peer.log.written.fetch_add(part.len(), SeqCst);
+                    let pause = Duration::from_millis(5);
+                    until(|| peer.log.go.load(Relaxed) || written.elapsed() >= pause).await;
+                }
+            })
+        });
+        server.log.delay.store(300, Relaxed);
+        let s = server.session();
+        s.window(4 << 20);
+        if follows {
+            s.follow();
+        }
+        let (_, taken) = endless_answer(&s);
+        wait("data", || taken.load(Relaxed) > 1 << 20);
+        server.log.go.store(true, Relaxed);
+        // Nothing of that has arrived here yet.
+        thread::sleep(Duration::from_millis(100));
+        let ahead = server.log.written.load(SeqCst) - taken.load(SeqCst);
+        assert_eq!(ahead < 5 << 19, follows, "{ahead}");
+    }
+}
+
+/// HTTP-D122 and HTTP-D123.
+#[test]
+fn a_session_knows_when_the_line_is_busy() {
+    let server = endless();
+    server.log.rate.store(4_000, Relaxed);
+    let s = server.session();
+    s.window(4 << 20);
+    s.follow();
+    let (_, taken) = endless_answer(&s);
+    assert_eq!(s.line().busy(), None);
+    wait("data", || taken.load(Relaxed) > 5 << 20);
+    assert_eq!(s.line().busy(), Some(true));
+}
+
+/// It may hold back the answer and still be quick with a ping.
+#[test]
+fn a_session_never_says_that_the_line_is_free() {
+    let server = Server::new(|_, mut reply, _| {
+        Box::pin(async move {
+            head(&mut reply).await;
+            let mut next = Instant::now();
+            loop {
+                let wait = |cx: &mut Context<'_>| {
+                    cx.waker().wake_by_ref();
+                    if Instant::now() < next {
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(())
+                    }
+                };
+                std::future::poll_fn(wait).await;
+                next += Duration::from_millis(2);
+                if reply.send_data(Bytes::from(vec![7; 4096])).await.is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    let s = server.session();
+    s.window(4 << 20);
+    s.follow();
+    let (_, taken) = endless_answer(&s);
+    let from = Instant::now();
+    while from.elapsed() < Duration::from_millis(1_500) {
+        assert_ne!(s.line().busy(), Some(false));
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(taken.load(Relaxed) > 1 << 20);
 }
 
 #[test]

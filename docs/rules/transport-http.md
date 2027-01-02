@@ -158,13 +158,13 @@ Tests: `h2::tests::reader::http3::{parts_reuse_http2_connection_concurrently,par
 
 ## HTTP-D108 — Window and memory of shared parts
 
-An answer that nobody reads holds no more than its buffer (HTTP-D53). Half of the buffer, as a power of two between 64 KiB and 8 MiB, is what
+An answer that nobody reads holds no more than its buffer (HTTP-D53). Half of the buffer, as a power of two between 64 KiB and 8 MiB, is the most
 the server may have under way for this answer. The rest is for what has arrived and waits for the reader, counted in `buffered_bytes`. When that is
 full, the driver leaves the next bytes to HTTP/2 or QUIC, and the server gets no new window until the reader has taken some. Over HTTP/3, up to
 64 KiB more are taken together.
 
-The connection's window is the sum of the windows of all answers on it, so an answer that nobody reads never holds up the others. With the usual 16 MiB
-buffer a segment has 8 MiB for each round trip, 440 Mbit/s at 150 ms. Parts with buffers of different sizes get connections of their own, as a
+The connection's window is at most the sum of the windows of all answers on it, and as a rule only what the line needs (HTTP-D123). An answer that nobody reads never holds up the others. With the
+usual 16 MiB buffer a segment can have 8 MiB for each round trip, 440 Mbit/s at 150 ms. Parts with buffers of different sizes get connections of their own, as a
 window can't be taken back. After the server has closed an HTTP/2 connection, what arrived before is still handed out.
 
 So over HTTP/2 and HTTP/3 the buffer really is the limit. Over HTTP/1.1 the system keeps megabytes more of each answer. A film of 19 Mbit/s in segments of 6 s, played from Caddy for 12 s before the line was cut
@@ -175,9 +175,9 @@ So over HTTP/2 and HTTP/3 the buffer really is the limit. Over HTTP/1.1 the syst
 | 4 MiB | 18.0 s | 9.3 s | 10.7 s |
 | 16 MiB | 18.0 s | 17.8 s | 18.0 s |
 
-For lists, a buffer as large as a segment is worth its memory. Two segments load at the same time.
+For lists, a buffer as large as a segment is worth its memory. It no longer makes skips slower (HTTP-D123).
 
-Tests: `parts::{an_answer_that_nobody_reads_stays_within_its_buffer,a_large_buffer_lets_much_be_under_way}` for HTTP/2,
+Tests: `parts::{an_answer_that_nobody_reads_stays_within_its_buffer,only_what_the_line_needs_is_under_way}` for HTTP/2,
 `h3::tests::parts::an_answer_that_nobody_reads_stays_within_its_buffer`, `h2::tests::a_complete_answer_waits_for_its_reader_after_the_end`
 
 ## HTTP-D109 — A shared connection that is dead
@@ -376,3 +376,81 @@ known. Caddy, nginx and HAProxy go on at full speed.
 This isn't left to HTTP-D119, because on a server that was fast before, that one waits for eight slow measurements, 3 s in this case.
 
 Tests: `alternatives::parts::tests::{an_answer_that_trickles_moves,what_is_no_trickle}`, `h2::tests::reader::http3::a_segment_that_trickles_goes_on_over_tcp`
+
+## HTTP-D122 — A part that comes after another one
+
+The segment after the one being read is asked for ahead, so that no round trip lies between the two. If that happens at the beginning, both share the line, and the one the film needs first takes twice as long. On a line
+only a little faster than the film the picture then stands still, although the line would be good enough.
+
+`HttpPart::after(front, size, pace)` names the part in front. `open` then only asks once what is left of it comes in less than twice the time the server needed for an answer, and 100 ms more. The time is the longer one
+of the last two parts, from the request to the head of the answer. The speed is that of the last 100 to 200 ms. The part also goes out
+
+- when the one in front is complete;
+- when nothing of it came for 500 ms and twice that time. It has no room here then, or the server has nothing to send;
+- when the one in front comes more slowly than the film needs it (`pace`, bytes per second), measured over 1 to 2 s. Some servers hold back each answer, and over HTTP/1.1 a second connection also helps if the line loses
+  packets. Two at once then bring more. If the line itself is the limit, they don't, and the part keeps waiting. Over HTTP/2 and HTTP/3 a ping that takes long tells that (HTTP-D123). Over HTTP/2 one that takes hardly
+  longer than without any queue tells the opposite, because it comes behind everything the server has written. The one in front then has to come 1.5 times as fast as the film needs it: two at once cost nothing on a free
+  line. Over HTTP/3 a ping overtakes what the server still holds back, so a quick one says nothing, and over HTTP/1.1 there is none. Then, and for pings in between, nine tenths of `pace` are enough to keep waiting,
+  because a line that is just fast enough brings a little less now and then.
+
+`cancel` ends the wait without a request. An interrupt doesn't end it: it is for reads, and after a skip elsewhere the part is cancelled anyway. If somebody needs a part that still waits, `CancelHandle::has_asked` lets
+it go at once if the one in front is complete. Otherwise it is cancelled and asked for with a new one, because the old one could have been told to leave the idle connections alone (HTTP-D117).
+
+If an answer suddenly takes much longer than the last two, the line rests meanwhile. Before, that time lay behind the segment in front. A film that loads faster than it plays has a reserve for that.
+
+Tests: `part::behind::tests`, `parts::{a_part_waits_until_the_one_in_front_is_nearly_here,a_part_waits_for_none_that_is_too_slow_for_the_film,a_part_waits_for_none_that_stands_still,a_part_waits_on_a_line_that_was_quiet_before,a_part_that_waits_can_be_stopped}`
+
+## HTTP-D123 — What a shared connection may have under way
+
+Whatever the server may send beyond what the line can carry waits in a queue, in its own system or in front of the slowest piece of the line. What is asked for after a skip comes behind all of that, also if the answer in
+front of it was cancelled. With 8 MiB for an answer (HTTP-D108) that was up to a second at 40 Mbit/s.
+
+The window of the connection, for all its parts together, is therefore twice what the line brings in one round trip and 15 ms. The 15 ms are for servers and lines that send in bursts, like Wi-Fi.
+
+- **Speed.** What came over the connection is measured once per round trip, at least 10 ms. A higher speed counts at once, a lower one brings the value down by at most a 16th each time. It doesn't come down while an
+  answer has no room here, because then the line could bring more. After a pause of more than two such steps the measurement begins again.
+- **While the speed still rises** by more than a fifth each time, it is three times instead of twice, so that the window doesn't hold up the start of a connection.
+- **Round trip.** At first that of the handshake. A ping that takes less time corrects it at once. One that takes longer says little, because it may have waited behind our own data. So after 2 s, and then every 10 s,
+  there is a look: only half of what the line brings in the shortest round trip is allowed (at least 64 KiB) until a ping comes back with hardly anything in front of it. Its time is the new round trip. This costs less
+  than 1 % of the speed, and 2 to 3 % at 130 ms. It is done earlier, but at most once per second, if a ping takes 1.25 times as long as our own window explains, or if the speed falls below 0.7 of the best one since the
+  last look. While something comes there is a ping every 500 ms.
+- **Others on the line.** If that round trip, without what our own data in front of the ping took, is more than 1.5 times the shortest one and 20 ms, somebody else fills the queue, for example with a download in the same
+  house. What we have under way then decides how much of the line is ours, and a skip has to wait behind the others anyway. So as much is allowed as comes in 3 s, and a lower speed doesn't make that less, until a later
+  look finds the line free. Without this the film was left with 5 to 12 of 40 Mbit/s. Each look takes 3 to 7 s there and gives others a part of our share, so the next one is 30 s away, or 21 s if a ping takes longer than 3.75 s. The handshake doesn't count as the
+  shortest round trip after the first look, because something in between may have answered it. If the way to the server itself becomes longer during a connection, that looks the same as others and lasts until its end.
+- **A slower line.** If the line itself has become much slower, our own data takes longer than the best speed explains, which looks like others too. If the speed during the look would explain it, that one counts from
+  then on, and the next look is 10 s away, or less if pings are slow, and decides. Until then 3 s are under way. Giving way at once would leave others too much of the line.
+- **A look without a result.** After 10 s it is given up. Then the queue is so long that the line brings us no more than what came during the look, so that is the speed, and in doubt others are there. Otherwise 8 or 16 MiB
+  stayed under way until the end of the connection if a line with others became slower than 8 to 13 Mbit/s, and a skip waited behind them for 10 to 16 s.
+- **A line that changes slowly.** If its speed goes from a quarter to seven quarters and back every one or two seconds, at 10 to 20 Mbit/s on average, it is often taken for one with others, and more than 1 s is under way. Before this
+  rule it was always the whole 8 MiB.
+- **A busy line.** If a ping takes more than 1.25 times as long as the shortest one and 15 ms, or isn't back after that time, something waits in the queue of the line, and more answers at once would not bring more
+  (HTTP-D122). With at most 5 ms instead of 15 the line is free, if something came while the ping was under way. In between it is unknown: on a line of 26 ms that was full all the time pings took 45 to 79 ms.
+- **Limits.** 1 MiB until the speed is known, then at least 256 KiB, and never more than the windows of all answers together (HTTP-D108).
+- **Answers without room.** What waits here for its reader doesn't count. Over HTTP/2 that many bytes are added to the window. Over HTTP/3 the windows of all answers count as before while one of them has no room. QUIC
+  can't take back what it has allowed, so afterwards more can be under way until that is used up.
+
+This is only for lists. Films have a window of their own (HTTP-D74).
+
+Measured on simulated lines with the start of a film and three skips in it, from the skip until picture and sound are there, in ms. The film has 19 Mbit/s in segments of 6 s, `stream_buffer` is 16 MiB. The numbers are the
+range over nginx, Go's server, Caddy, HAProxy and Kestrel, each with the median of its skips. HTTP-D122 is in all of the new numbers.
+
+| Round trip, line | HTTP/2 before | HTTP/2 now | HTTP/3 before | HTTP/3 now |
+|---|---|---|---|---|
+| 10 ms, 130 Mbit/s | 128–216 | 87–110 | 63–199 | 71–200 |
+| 26 ms, 40 Mbit/s | 860–1,133 | 207–261 | 278–1,665 | 221–275 |
+| 26 ms, 40 Mbit/s, film with 6 Mbit/s in segments of 2 s | 628–718 | 194–239 | 163–802 | 166–430 |
+| 40 ms, 100 Mbit/s | 426–435 | 246–316 | 171–455 | 161–441 |
+| 130 ms, 100 Mbit/s | 510–552 | 502–537 | 519–808 | 428–718 |
+| 10 ms, 8 Mbit/s, film with 6 Mbit/s, only nginx | 3,295 | 698 | 3,318 | 1,880 |
+| 26 ms, 10 Mbit/s, film with 6 Mbit/s, only Go's server | 3,038 | 532 | 3,024 | 520 |
+
+On a line of 22 Mbit/s the film with 19 Mbit/s stood still for 5 to 8 s in 45 s before, on one of 30 Mbit/s for 1 to 2 s, over HTTP/1.1 too (only nginx over HTTP/2 was fine), and now for at most 0.1 s. A film with 6
+Mbit/s on a line of 7 Mbit/s stood still for 0.8 to 1.4 s, and now as a rule not at all.
+
+With a download beside it on a line of 40 Mbit/s the film gets 24 Mbit/s on average in the first 40 s over HTTP/2 (before: 28) and 25 over HTTP/3 (before: 33). A server with little under way loses more of the line when
+the other one comes, and over HTTP/2 it takes about 20 s until both have as much as before. A skip during that download takes 1.9 s over HTTP/2 (before: 1.5 s) and 1.2 s over HTTP/3 (before: 1.6 to 2.9 s, and the film
+stood still for 1 to 8 s).
+
+Tests: `flow::tests`, `parts::only_what_the_line_needs_is_under_way`, `h3::tests::{a_window_that_follows_the_line,a_session_knows_when_the_line_is_busy,a_session_never_says_that_the_line_is_free}`, `parts::a_part_knows_whether_the_line_is_busy`,
+`parts::an_answer_that_nobody_reads_stays_within_its_buffer` for HTTP/2 and HTTP/3

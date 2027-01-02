@@ -297,3 +297,155 @@ fn a_dropped_part_asks_no_more() {
     thread::sleep(Duration::from_millis(500));
     assert_eq!(s.requests(), asked);
 }
+
+/// Sends a file of `FRONT` bytes little by little and notes what else it is asked for.
+struct Drip {
+    client: HttpClient,
+    url: String,
+    /// So long every answer takes, and each piece of 5,000 bytes of the file, in ms.
+    late: Arc<AtomicUsize>,
+    pause: Arc<AtomicUsize>,
+    /// So much of the file may go out.
+    allowed: Arc<AtomicUsize>,
+    sent: Arc<AtomicUsize>,
+    /// What had been sent when the next file was asked for, or 0.
+    asked: Arc<AtomicUsize>,
+}
+const FRONT: usize = 1_000_000;
+
+impl Drip {
+    fn new(allowed: usize) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = Self {
+            client: HttpClient::new(&Default::default()).unwrap(),
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            late: Default::default(),
+            pause: Arc::new(5.into()),
+            allowed: Arc::new(allowed.into()),
+            sent: Default::default(),
+            asked: Default::default(),
+        };
+        let times = (s.late.clone(), s.pause.clone());
+        let counts = (s.allowed.clone(), s.sent.clone(), s.asked.clone());
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let (socket, (late, pause)) = (socket.unwrap(), times.clone());
+                let (allowed, sent, asked) = counts.clone();
+                std::thread::spawn(move || {
+                    Self::serve(socket, (&late, &pause), &allowed, &sent, &asked)
+                });
+            }
+        });
+        s
+    }
+    fn serve(
+        mut socket: TcpStream,
+        (late, pause): (&AtomicUsize, &AtomicUsize),
+        allowed: &AtomicUsize,
+        sent: &AtomicUsize,
+        asked: &AtomicUsize,
+    ) {
+        let mut lines = BufReader::new(socket.try_clone().unwrap()).lines();
+        while let Some(Ok(request)) = lines.next() {
+            while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            let front = request.contains("/front");
+            let size = if front { FRONT } else { 4 };
+            if !front {
+                asked.store(sent.load(Ordering::SeqCst), Ordering::SeqCst);
+            }
+            std::thread::sleep(Duration::from_millis(late.load(Ordering::SeqCst) as u64));
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n");
+            let mut left = size;
+            let _ = socket.write_all(head.as_bytes());
+            while left > 0 {
+                if front && sent.load(Ordering::SeqCst) >= allowed.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                let n = left.min(5_000);
+                if socket.write_all(&vec![1; n]).is_err() {
+                    return;
+                }
+                left -= n;
+                if front {
+                    sent.fetch_add(n, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(pause.load(Ordering::SeqCst) as u64));
+                }
+            }
+        }
+    }
+    fn part(&self, path: &str) -> (huitzil_transport_http::HttpPart, Interrupter) {
+        let url = format!("{}{path}", self.url);
+        let reader = SharedReader::new(&self.client, HttpConfig::new(url.clone()));
+        let interrupter = Interrupter::new();
+        let part = reader.part(&url, Mode::Progressive, true, interrupter.clone());
+        (part.unwrap(), interrupter)
+    }
+    /// The file and one that comes after it.
+    fn two(&self) -> (HttpSource, huitzil_transport_http::HttpPart, Interrupter) {
+        self.two_at(0)
+    }
+    fn two_at(&self, pace: u64) -> (HttpSource, huitzil_transport_http::HttpPart, Interrupter) {
+        let front = self.part("/front").0.open().unwrap();
+        let (mut next, interrupter) = self.part("/next");
+        next.after(&front.monitor(), front.size().unwrap(), pace);
+        (front, next, interrupter)
+    }
+}
+
+/// HTTP-D122.
+#[test]
+fn a_part_waits_until_the_one_in_front_is_nearly_here() {
+    // It takes a second. A server that needs 250 ms for an answer is asked 600 ms before the end.
+    for (late, tenths) in [(0, 7..10), (250, 1..7)] {
+        let s = Drip::new(FRONT);
+        s.late.store(late, Ordering::SeqCst);
+        let (_front, next, _) = s.two();
+        let mut next = next.open().unwrap();
+        assert_eq!(next.read_at(0, &mut [0; 10]).unwrap(), 4);
+        let asked = s.asked.load(Ordering::SeqCst) * 10 / FRONT;
+        assert!(tenths.contains(&asked), "{late}: {asked}");
+    }
+}
+
+#[test]
+fn a_part_waits_for_none_that_is_too_slow_for_the_film() {
+    let s = Drip::new(FRONT);
+    // It comes with up to 250 kB/s. That is known after a second.
+    s.pause.store(20, Ordering::SeqCst);
+    let (_front, next, _) = s.two_at(300_000);
+    next.open().unwrap();
+    let asked = s.asked.load(Ordering::SeqCst) * 10 / FRONT;
+    assert!((1..7).contains(&asked), "{asked}");
+}
+
+#[test]
+fn a_part_waits_for_none_that_stands_still() {
+    let s = Drip::new(FRONT / 4);
+    let (_front, next, _) = s.two();
+    let start = Instant::now();
+    next.open().unwrap();
+    assert_eq!(s.asked.load(Ordering::SeqCst), FRONT / 4);
+    assert!(start.elapsed() >= Duration::from_millis(500));
+}
+
+/// An interrupt is for reads. Whoever no longer wants the part cancels it.
+#[test]
+fn a_part_that_waits_can_be_stopped() {
+    let s = Drip::new(FRONT / 2);
+    let (_front, next, interrupter) = s.two();
+    let cancel = next.cancel_handle();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(next.open().err()));
+    std::thread::sleep(Duration::from_millis(50));
+    interrupter.interrupt();
+    assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+    assert!(!cancel.has_asked());
+    interrupter.rearm();
+    let start = Instant::now();
+    cancel.cancel();
+    let error = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(start.elapsed() < Duration::from_millis(200));
+    assert_eq!(error, Some(IoError::Aborted));
+    assert_eq!(s.asked.load(Ordering::SeqCst), 0);
+}

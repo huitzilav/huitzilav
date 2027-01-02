@@ -16,6 +16,8 @@ mod cache;
 #[cfg(feature = "tls")]
 mod certificates;
 mod dial;
+#[cfg(feature = "http2")]
+mod flow;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzz_api;

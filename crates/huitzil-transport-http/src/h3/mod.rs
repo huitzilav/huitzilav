@@ -17,6 +17,7 @@ pub(crate) use connect::{Handshaken, connect};
 
 use crate::h2::{Echo, Sink, StreamError};
 use crate::http::StatsInner;
+use crate::part::Line;
 use bytes::Bytes;
 use datagrams::{Batch, Datagrams};
 use driver::Driver;
@@ -97,6 +98,9 @@ struct Shared {
     last: Mutex<Instant>,
     meter: Meter,
     window: AtomicU32,
+    /// It allows no more than the line needs (HTTP-D123).
+    follows: AtomicBool,
+    line: Arc<Line>,
     ping: Mutex<Ping>,
 }
 impl Shared {
@@ -109,6 +113,8 @@ impl Shared {
             last: Mutex::new(Instant::now()),
             meter: Default::default(),
             window: AtomicU32::new(START),
+            follows: AtomicBool::new(false),
+            line: Default::default(),
             ping: Default::default(),
         }
     }
@@ -204,6 +210,10 @@ impl Session {
         }
     }
 
+    pub fn follow(&self) {
+        self.shared.follows.store(true, Relaxed);
+    }
+
     pub fn wake(&self) {
         self.driver.unpark();
     }
@@ -242,6 +252,10 @@ impl Session {
 
     pub fn received(&self) -> u64 {
         self.shared.meter.received.load(Relaxed)
+    }
+
+    pub fn line(&self) -> Arc<Line> {
+        self.shared.line.clone()
     }
 
     /// The same number, for somebody who looks at it again and again.

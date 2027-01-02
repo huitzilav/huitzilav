@@ -7,6 +7,7 @@ use super::nap::{LATE, Nap, TICK, nap};
 use super::quic::{QuicConn, QuicInner, QuicOpenStreams};
 use super::stream::{ActiveStream, map_h3_conn_err};
 use super::{Answered, Command, MAX_STREAMS, Pending, START, Shared};
+use crate::flow::Flow;
 use crate::h2::{Echo, StreamError};
 use crate::http::StatsInner;
 use ::h3::ConnectionState;
@@ -31,6 +32,8 @@ struct Pinged {
     sent: Instant,
     /// The average before.
     rtt: Duration,
+    /// Somebody else than `Flow` waits for the answer.
+    wanted: bool,
 }
 impl Pinged {
     /// RFC 9002, section 5.3: an eighth of the average is new.
@@ -77,6 +80,7 @@ pub(super) struct Driver<'a, W> {
     now: Instant,
     out: Vec<u8>,
     window: u32,
+    flow: Flow,
     pinged: Option<Pinged>,
     /// When the last datagrams came.
     heard: Instant,
@@ -94,6 +98,7 @@ pub(super) struct Driver<'a, W> {
 
 impl<'a, W: Wire> Driver<'a, W> {
     pub fn new(shared: &'a Shared, h: Parts<W>, batches: Receiver<Batch>) -> Self {
+        let flow = Flow::new(h.inner.conn.rtt(), h.now);
         Self {
             shared,
             quic: Rc::new(RefCell::new(h.inner)),
@@ -106,6 +111,7 @@ impl<'a, W: Wire> Driver<'a, W> {
             now: h.now,
             out: Vec::with_capacity(2048),
             window: START,
+            flow,
             pinged: None,
             heard: Instant::now(),
             alive: Instant::now(),
@@ -190,6 +196,7 @@ impl<'a, W: Wire> Driver<'a, W> {
         if ended.is_pending() {
             busy |= self.requests(tx, cx, silence);
         }
+        self.allow();
         let eager = self.active.iter().any(ActiveStream::eager);
         self.shared.eager.store(eager, Relaxed);
         let rtt = self.quic.borrow().conn.rtt();
@@ -259,10 +266,12 @@ impl<'a, W: Wire> Driver<'a, W> {
                         at: echo.at,
                         received: self.shared.meter.received.load(Relaxed),
                     };
-                    self.pinged = None;
-                    let mut ping = self.shared.ping.lock().unwrap();
-                    ping.answered = Some(answered);
-                    ping.echo = (!ping.wanted).then_some(echo);
+                    self.flow.ping(pinged.sent, echo.took);
+                    if std::mem::take(&mut self.pinged).is_some_and(|p| p.wanted) {
+                        let mut ping = self.shared.ping.lock().unwrap();
+                        ping.answered = Some(answered);
+                        ping.echo = (!ping.wanted).then_some(echo);
+                    }
                 }
             }
             Some(DatagramEvent::Response(t)) => {
@@ -272,7 +281,29 @@ impl<'a, W: Wire> Driver<'a, W> {
         }
     }
 
-    /// Timers, events, the window and pings.
+    /// How much the server may have under way from now on.
+    fn allow(&mut self) {
+        let mut window = self.shared.window.load(Relaxed);
+        if self.shared.follows.load(Relaxed) {
+            let full = self.active.iter_mut().any(ActiveStream::full);
+            let received = self.shared.meter.received.load(Relaxed);
+            self.flow.arrived(self.now, received, full);
+            // A ping overtakes what the server itself still holds back, so a quick answer says nothing.
+            let busy = self.flow.busy(self.now).filter(|busy| *busy);
+            self.shared.line.set(busy);
+            // What waits in QUIC for a reader has its part of the window.
+            if !full {
+                window = window.min(self.flow.window());
+            }
+        }
+        if window != self.window {
+            self.window = window;
+            let conn = &mut self.quic.borrow_mut().conn;
+            conn.set_receive_window(VarInt::from_u32(window));
+        }
+    }
+
+    /// Timers, events and pings.
     fn connection(&mut self) {
         // Who wants it has looked at the clock before.
         let wanted = std::mem::take(&mut self.shared.ping.lock().unwrap().wanted);
@@ -283,15 +314,12 @@ impl<'a, W: Wire> Driver<'a, W> {
         }
         pump_endpoint(&mut self.endpoint, self.ch, &mut quic.conn);
         quic.poll_events();
-        let window = self.shared.window.load(Relaxed);
-        if window != self.window {
-            self.window = window;
-            quic.conn.set_receive_window(VarInt::from_u32(window));
-        }
-        if wanted {
+        if wanted || (self.pinged.is_none() && self.flow.asks()) {
+            self.flow.asked(self.now);
             self.pinged = Some(Pinged {
                 sent: self.now,
                 rtt: quic.conn.rtt(),
+                wanted,
             });
             quic.conn.ping();
         }
@@ -452,7 +480,11 @@ mod tests {
             Duration::from_millis(n)
         }
         let sent = Instant::now();
-        let mut p = Pinged { sent, rtt: ms(80) };
+        let mut p = Pinged {
+            sent,
+            rtt: ms(80),
+            wanted: true,
+        };
         assert!(p.echo(ms(80), sent + ms(50)).is_none());
         // 160 ms for something that left 100 ms before.
         assert!(p.echo(ms(90), sent + ms(60)).is_none());

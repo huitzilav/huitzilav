@@ -64,6 +64,11 @@ pub(crate) struct StatsInner {
     #[cfg(feature = "http3")]
     pub udp_packets_sent: AtomicU64,
     pub last_error: Mutex<Option<HttpErrorKind>>,
+    /// How long this part took to answer, and the longer one of that and the same of the part in front of it (HTTP-D122).
+    pub answered_us: AtomicU64,
+    pub slowest_us: AtomicU64,
+    /// Of the shared connection that brings it.
+    pub line: Mutex<Option<Arc<crate::part::Line>>>,
 }
 
 // HTTP-D52: one sample across all wakeups of a demand read.
@@ -366,6 +371,11 @@ impl CancelInner {
             }
             self.stream.close();
         }
+        self.wake();
+    }
+
+    /// Whoever sleeps here looks again whether it may stop.
+    pub(crate) fn wake(&self) {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         self.cv.notify_all();
     }

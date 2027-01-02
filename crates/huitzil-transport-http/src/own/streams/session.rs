@@ -67,6 +67,10 @@ impl Session {
     pub fn window(&self, bytes: u32) {
         either!(self, s => s.window(bytes))
     }
+    /// HTTP-D123.
+    pub fn follow(&self) {
+        either!(self, s => s.follow())
+    }
     pub fn wake(&self) {
         either!(self, s => s.wake())
     }
@@ -98,6 +102,9 @@ impl Session {
     }
     pub fn received(&self) -> u64 {
         either!(self, s => s.received())
+    }
+    pub fn line(&self) -> Arc<crate::part::Line> {
+        either!(self, s => s.line())
     }
     #[cfg(feature = "http3")]
     pub fn counter(&self) -> Arc<std::sync::atomic::AtomicU64> {

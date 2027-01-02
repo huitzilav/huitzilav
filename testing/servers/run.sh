@@ -23,7 +23,8 @@ line() {
 	# Requests travel up in the first band. The film comes down in the second, with a queue of its own and the loss.
 	"$TC" qdisc add dev lo root handle 1: prio bands 2 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 	"$TC" qdisc add dev lo parent 1:1 netem delay "${MS}ms" rate "${MBIT}mbit"
-	"$TC" qdisc add dev lo parent 1:2 netem delay "${MS}ms" rate "${MBIT}mbit" limit "$QUEUE" loss "${LOSS}%"
+	# shellcheck disable=SC2086
+	"$TC" qdisc add dev lo parent 1:2 netem delay "${MS}ms" rate "${MBIT}mbit" limit "$QUEUE" loss "${LOSS}%" ${BURST:+slot $BURST}
 	for port in 8080 "$PORT"; do
 		"$TC" filter add dev lo parent 1: protocol ip u32 match ip sport "$port" 0xffff flowid 1:2
 	done

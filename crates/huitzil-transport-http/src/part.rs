@@ -2,8 +2,10 @@
 //! HTTP-D104. A related request shares the origin login and pool, but has
 //! its own lifetime, including while it waits for the first response.
 use super::*;
+mod behind;
 #[cfg(feature = "http2")]
 pub(crate) mod mux;
+pub(crate) use behind::Line;
 mod resume;
 pub(crate) use resume::Resume;
 use std::ops::Range;
@@ -26,6 +28,10 @@ pub(crate) struct Origin {
     pub spare: Mutex<Option<SpareConnections>>,
     /// HTTP-D118.
     pub piece: OnceLock<Piece>,
+    /// HTTP-D122. Whether nothing in front of it holds up the first request any more.
+    pub goes: AtomicBool,
+    /// The part in front of it and its size.
+    pub front: OnceLock<(Arc<StatsInner>, u64)>,
 }
 
 /// The only bytes of a file that a part asks for, and the size of that file if it's known.
@@ -83,6 +89,7 @@ pub struct HttpPart {
     cancel: Arc<CancelInner>,
     stats: Arc<StatsInner>,
     spare: Option<SpareConnections>,
+    behind: Option<behind::Behind>,
 }
 
 impl SharedReader {
@@ -146,11 +153,14 @@ impl SharedReader {
                     resumes: AtomicBool::new(false),
                     spare: Mutex::default(),
                     piece: OnceLock::new(),
+                    goes: AtomicBool::new(true),
+                    front: OnceLock::new(),
                 }),
                 ..CancelInner::new()
             }),
             stats: Default::default(),
             spare: None,
+            behind: None,
         })
     }
 }
@@ -168,10 +178,23 @@ impl HttpPart {
         self.cfg.turn = Some(turn);
     }
 
-    /// For a part that playback only gets to after some seconds of film. Over HTTP/1.1 it opens up to two connections of
-    /// its own instead of taking the last idle ones, which the next skip then finds open (HTTP-D117).
+    /// For a part that playback only gets to after some seconds of film. Over HTTP/1.1 it opens a connection of its own
+    /// instead of taking the last idle ones, which the next skip then finds open (HTTP-D117).
     pub fn leave_spares(&mut self, spare: &SpareConnections) {
         self.spare = Some(spare.clone());
+    }
+
+    /// Ask for this part only when the one that `front` observes, with `size` bytes, is nearly here. The film needs that
+    /// one first, and both together would share the line (HTTP-D122). `pace` is how many bytes of it the film needs in a
+    /// second. If it comes more slowly, this part doesn't wait any longer. `open` takes that much longer. Only
+    /// [`CancelHandle::cancel`] ends that wait early, not an interrupt.
+    pub fn after(&mut self, front: &TransportMonitor, size: u64, pace: u64) {
+        let front = front.inner.clone();
+        if let Some(part) = &self.cancel.part {
+            part.goes.store(false, Ordering::Release);
+            let _ = part.front.set((front.clone(), size));
+        }
+        self.behind = Some(behind::Behind { front, size, pace });
     }
 
     /// Ask only for these bytes of the file, in one request. Offsets in the source then count from `bytes.start`. An
@@ -213,6 +236,20 @@ impl HttpPart {
     /// Open over a shared multiplexed HTTP/2 or HTTP/3 session when possible,
     /// falling back to the client's HTTP/1.1 pool.
     pub fn open(self) -> Result<HttpSource, IoError> {
+        let mut before = 0;
+        if let Some(behind) = &self.behind {
+            behind.wait(&self.cancel);
+            before = behind.front.answered_us.load(Ordering::Relaxed);
+        }
+        let (stats, start) = (self.stats.clone(), std::time::Instant::now());
+        let source = self.ask()?;
+        let took = start.elapsed().as_micros() as u64;
+        stats.answered_us.store(took, Ordering::Relaxed);
+        stats.slowest_us.store(took.max(before), Ordering::Relaxed);
+        Ok(source)
+    }
+
+    fn ask(self) -> Result<HttpSource, IoError> {
         #[cfg(feature = "http2")]
         if let Some(source) = mux::try_open(&self)? {
             return Ok(source);
@@ -232,6 +269,23 @@ impl CancelHandle {
     /// Resize the current or pending response buffer (HTTP-D53).
     pub fn set_stream_buffer(&self, bytes: u32) {
         self.inner.resize(bytes);
+    }
+
+    /// Whether the part waits for no other one any more (HTTP-D122). It goes at once if the one in front is complete
+    /// by now. If it still waits and somebody needs it, cancel it and ask with a new one, which then can't be taken for
+    /// one that has time.
+    pub fn has_asked(&self) -> bool {
+        let Some(part) = &self.inner.part else {
+            return true;
+        };
+        let complete = |(front, size): &(Arc<StatsInner>, u64)| {
+            front.bytes_received.load(Ordering::Acquire) >= *size
+        };
+        if !part.goes.load(Ordering::Acquire) && part.front.get().is_some_and(complete) {
+            part.goes.store(true, Ordering::Release);
+            self.inner.wake();
+        }
+        part.goes.load(Ordering::Acquire)
     }
 
     /// Whether the last observer is the only remaining owner, including workers.

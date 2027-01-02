@@ -41,6 +41,7 @@ pub(crate) struct PartSession {
 
 impl PartSession {
     pub fn new(session: Session, rtt: Duration, stream_window: u32) -> Arc<Self> {
+        session.follow();
         Arc::new(Self {
             session,
             made: Instant::now(),

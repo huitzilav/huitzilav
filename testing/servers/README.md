@@ -23,6 +23,7 @@ Requests and answers have a queue each, like on a real line. The queue size and 
 |---|---|
 | `WWW` | Folder with the films. `small`, `changed` and `young` write files there, so don't run two of these in one folder at once. |
 | `WORK` | Folder for logs. `KEEP=1` leaves them there. |
+| `BURST` | `'20ms 40ms'`: the line only sends every 20 to 40 ms, and then everything at once, like Wi-Fi |
 | `CERT`, `CA` | Folder with `chain.pem` and `leaf.key` for `localhost`, and the root certificate as DER |
 | `NGINX`, `NGINX_MAINLINE`, `HTTPD`, `HTTPD_MODULES`, `MOD_SSL`, `HAPROXY`, `LIGHTTPD`, `LIGHTTPD_MODULES`, `CADDY`, `GOSERVER`, `KESTREL`, `TC` | Programs and module folders, if they are not installed |
 | `KESTREL_LIBS`, `DOTNET_ROOT` | Folder with Kestrel's native libraries, and the .NET runtime, see below |

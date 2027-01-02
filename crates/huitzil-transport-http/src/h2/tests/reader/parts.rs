@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 const SMALL: u64 = 16 << 10;
 const ENDLESS: u64 = 400 << 20;
 pub(crate) const LONG: u64 = 6 << 20;
+/// Comes in pieces of 32 KiB with such pauses, 6 MB/s at most.
+const PACED: u64 = 2 << 20;
+const PAUSE: Duration = Duration::from_millis(5);
 /// So much comes of an answer that ends too early, and so much was promised.
 const CUT: u64 = 600;
 const PROMISED: u64 = 1000;
@@ -44,6 +47,7 @@ pub(super) struct History {
 fn plan(path: &str, login: bool) -> (u16, u64, u64) {
     match path {
         "/endless" => (200, ENDLESS, ENDLESS),
+        "/paced" => (200, PACED, PACED),
         path if path.starts_with("/long") => (200, LONG, LONG),
         "/short" | "/cut" | "/stall" | "/gone" => (200, PROMISED, CUT),
         "/full" => (200, CUT, CUT),
@@ -108,13 +112,16 @@ struct Answer {
     path: String,
     at: u64,
     end: u64,
-    /// When all of it was sent.
+    /// When all of it was sent, or the last piece of `/paced`.
     sent: Option<Instant>,
 }
 impl Answer {
     /// Whether there is more to do.
     fn go_on(&mut self, log: &Log, cx: &mut Context) -> bool {
         while self.at < self.end {
+            if self.path == "/paced" && self.sent.is_some_and(|at| at.elapsed() < PAUSE) {
+                return true;
+            }
             let n = (self.end - self.at).min(32 << 10);
             self.stream.reserve_capacity(n as usize);
             let ready = match self.stream.poll_capacity(cx) {
@@ -127,6 +134,9 @@ impl Answer {
             self.at += data.len() as u64;
             if self.path == "/endless" {
                 log.parts.sent.fetch_add(data.len() as u64, Relaxed);
+            }
+            if self.path == "/paced" {
+                self.sent = Some(Instant::now());
             }
             let last = self.at == self.end && self.end != CUT;
             if self.stream.send_data(data.into(), last).is_err() {
@@ -509,19 +519,93 @@ fn receiving_takes_time_and_a_full_buffer_does_not() {
     assert!(more < Duration::from_millis(500), "{more:?}");
 }
 
-/// HTTP-D108: at 150 ms a round trip, 1 MiB for each would be 56 Mbit/s.
+/// HTTP-D123: everything beyond that would only make later answers wait.
 #[test]
-fn a_large_buffer_lets_much_be_under_way() {
+fn only_what_the_line_needs_is_under_way() {
     let s = server(true, 3000);
-    for (buffer, least, most) in [
-        (16 << 20, 8 << 20, 16 << 20),
-        (4 << 20, 2 << 20, 4 << 20),
-        (4096, 1, 64 << 10),
-    ] {
+    let window = |buffer| {
         check_part(&mut s.part("/window", buffer).0, 0, SMALL, true);
-        let window = s.log.parts.window.load(Relaxed);
-        assert!((least..=most).contains(&window), "{buffer}: {window}");
+        s.log.parts.window.load(Relaxed)
+    };
+    assert!(window(4096) <= 64 << 10);
+    // Nothing is known about the speed yet.
+    assert_eq!(window(16 << 20), 1 << 20);
+    check_part(&mut s.part("/paced", 16 << 20).0, 0, PACED, true);
+    let paced = window(16 << 20);
+    assert!((1..=512 << 10).contains(&paced), "{paced}");
+}
+
+/// A line to the server that brings `rate` bytes per ms. Everything else waits in front of it.
+fn slow_line(server: SocketAddr, rate: u64) -> SocketAddr {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for client in listener.incoming() {
+            let (mut client, mut far) = (client.unwrap(), TcpStream::connect(server).unwrap());
+            let mut up = (client.try_clone().unwrap(), far.try_clone().unwrap());
+            thread::spawn(move || std::io::copy(&mut up.0, &mut up.1));
+            thread::spawn(move || {
+                let (mut data, mut due) = ([0; 16 << 10], Instant::now());
+                while let Ok(n @ 1..) = far.read(&mut data) {
+                    due = due.max(Instant::now()) + Duration::from_micros(n as u64 * 1000 / rate);
+                    thread::sleep(due.saturating_duration_since(Instant::now()));
+                    if client.write_all(&data[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+
+/// HTTP-D122 and HTTP-D123: whether more answers at once would bring more.
+#[test]
+fn a_part_knows_whether_the_line_is_busy() {
+    for h2 in [true, false] {
+        let mut s = server(h2, 3000);
+        let address = s.addr;
+        s.addr = slow_line(address, 4_000);
+        let (mut source, monitor) = s.part("/long", 16 << 20);
+        let busy = || monitor.inner.line.lock().unwrap().as_ref()?.busy();
+        let most = LONG * 3 / 4;
+        check_part(&mut source, 0, most, false);
+        // Nobody knows over HTTP/1.1.
+        assert_eq!(busy(), h2.then_some(true));
+        check_part(&mut source, most, LONG - most, true);
+        // The connection no longer brings it.
+        assert_eq!(busy(), None);
+        s.addr = address;
     }
+}
+
+/// HTTP-D122 and HTTP-D123: the list and the request for the first segment find a quiet line, and their pings are quick.
+#[test]
+fn a_part_waits_on_a_line_that_was_quiet_before() {
+    let mut s = server(true, 20_000);
+    let address = s.addr;
+    s.addr = slow_line(address, 625);
+    check_part(&mut s.part("/list", 16 << 20).0, 0, SMALL, true);
+    thread::sleep(Duration::from_millis(100));
+    let (_front, monitor) = s.part("/long", 16 << 20);
+    let busy = || monitor.inner.line.lock().unwrap().as_ref()?.busy();
+    let url = format!("https://{}/next", s.addr);
+    let mut next = s
+        .reader_with(|cfg| cfg.stream_buffer = 16 << 20)
+        .part(&url, crate::Mode::Progressive, false, Interrupter::new())
+        .unwrap();
+    // The line brings 1.25 times what the film needs.
+    next.after(&monitor, LONG, 500_000);
+    let cancel = next.cancel_handle();
+    let opened = thread::spawn(move || next.open().map(drop));
+    // The ping that went out after 500 ms waits behind 1 MiB.
+    thread::sleep(Duration::from_millis(1_000));
+    assert_eq!(busy(), Some(true));
+    thread::sleep(Duration::from_millis(1_500));
+    assert!(!cancel.has_asked());
+    cancel.cancel();
+    assert!(opened.join().unwrap().is_err());
+    s.addr = address;
 }
 
 /// HTTP-D110.

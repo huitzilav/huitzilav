@@ -158,6 +158,11 @@ impl ActiveStream {
         }
     }
 
+    /// Whether its answer waits for its sink, and not for the server.
+    pub fn full(&mut self) -> bool {
+        matches!(self.state, StreamState::Body(_)) && !self.sink.room()
+    }
+
     /// The reader waits for what comes next, so nothing should hold it up.
     pub fn eager(&self) -> bool {
         self.urgent && self.brought < FRESH

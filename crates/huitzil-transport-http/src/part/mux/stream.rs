@@ -6,7 +6,7 @@ use crate::HttpErrorKind;
 use crate::alternatives::Witness;
 use crate::h2::{Sink, StreamError};
 use crate::http::{CancelInner, HttpFailure, InterruptInner, StatsInner, Wait};
-use crate::part::Resume;
+use crate::part::{Line, Resume};
 use crate::stream::{Forward, StreamReader};
 use bytes::{Buf, Bytes};
 use http::{HeaderMap, Request, StatusCode};
@@ -85,8 +85,26 @@ impl Limit {
     }
 }
 
+/// Tells the part about the line of the connection that brings it.
+struct Way {
+    line: Arc<Line>,
+    stats: Arc<StatsInner>,
+}
+impl Way {
+    fn used(&self) {
+        *self.stats.line.lock().unwrap() = Some(self.line.clone());
+    }
+}
+impl Drop for Way {
+    fn drop(&mut self) {
+        let ours = |line: &mut Arc<Line>| Arc::ptr_eq(line, &self.line);
+        self.stats.line.lock().unwrap().take_if(ours);
+    }
+}
+
 struct MuxSink {
     shared: Arc<Shared>,
+    way: Option<Way>,
     limit: Limit,
     stats: Arc<StatsInner>,
     /// Bytes are coming since then, unless there is no room for them.
@@ -109,6 +127,7 @@ impl MuxSink {
     fn new(shared: &Arc<Shared>, limit: &Limit, stats: &Arc<StatsInner>) -> Self {
         Self {
             shared: shared.clone(),
+            way: None,
             limit: limit.clone(),
             stats: stats.clone(),
             since: Instant::now(),
@@ -222,6 +241,9 @@ impl Sink for MuxSink {
             return !r.left;
         }
         self.stats.bytes_received.fetch_add(all, Relaxed);
+        if let Some(way) = &self.way {
+            way.used();
+        }
         #[cfg(feature = "http3")]
         if self.quic {
             self.stats.http3_bytes.fetch_add(n, Relaxed);
@@ -258,10 +280,14 @@ struct Sent {
 
 impl Sent {
     /// `None` if the connection takes no more requests.
-    fn new(session: Arc<PartSession>, request: Request<()>, sink: MuxSink) -> Option<Self> {
+    fn new(session: Arc<PartSession>, request: Request<()>, mut sink: MuxSink) -> Option<Self> {
         // The window has to be there when the answer begins.
         session.answers(1);
         sink.stats.requests.fetch_add(1, Relaxed);
+        sink.way = Some(Way {
+            line: session.line(),
+            stats: sink.stats.clone(),
+        });
         let Ok(id) = session.request(request, None, Box::new(sink)) else {
             session.answers(-1);
             return None;
