@@ -26,6 +26,17 @@ pub(crate) struct Fetcher {
     beside: Option<Beside>,
     /// Of the file that the segment being read is, if it's that whole file.
     size: Option<u64>,
+    front: Option<Front>,
+    /// How much film lay between the last landing and the end of it (HLS-D51).
+    film: Duration,
+    /// The last segment that was opened.
+    current: u64,
+    /// The last one that `film` was told for.
+    told: Option<u64>,
+    /// The last one of those after that, and how many bytes they have together.
+    read: Option<(u64, u64)>,
+    /// Bytes per second of film.
+    pace: u64,
     uri: String,
     /// Whether that address may see the login.
     own: bool,
@@ -48,6 +59,12 @@ impl Fetcher {
             init: None,
             beside: None,
             size: None,
+            front: None,
+            film: Duration::ZERO,
+            current: 0,
+            told: None,
+            read: None,
+            pace: 0,
             uri: snapshot.uri.clone(),
             own: snapshot.own,
             imports: snapshot.loaded.imports.clone(),
@@ -64,12 +81,14 @@ impl Fetcher {
         req: &SegmentRequest<'_>,
         needed: Needed,
         turn: Option<ConnectionTurn>,
+        behind: Option<Front>,
     ) -> Option<Announcement> {
         let previous = self.session.failure.take();
         let wanted = Wanted::Segment {
             range: req.byte_range.is_some(),
             needed,
             turn,
+            behind,
         };
         let pending = self.session.start(req.uri, wanted);
         self.session.failure.set(previous);
@@ -82,13 +101,20 @@ impl Fetcher {
     }
     /// Announce a segment. An init segment that starts with it takes the returned turn, so that
     /// the segment gets the open connection (HTTP-D105).
-    fn announce(&mut self, req: &SegmentRequest<'_>, needed: Needed) -> Option<ConnectionTurn> {
-        if self.ahead.as_ref().is_some_and(|a| a.matches(req)) {
+    fn announce(
+        &mut self,
+        req: &SegmentRequest<'_>,
+        needed: Needed,
+        behind: Option<Front>,
+    ) -> Option<ConnectionTurn> {
+        // One that still waits may do that for an answer that nobody reads any more, or was thought to have time.
+        let asked = |a: &Announcement| a.matches(req) && a.pending.has_asked();
+        if self.ahead.as_ref().is_some_and(asked) {
             return None;
         }
         let (segment, init) = ConnectionTurn::pair();
         self.ahead = None;
-        self.ahead = self.prepare(req, needed, Some(segment));
+        self.ahead = self.prepare(req, needed, Some(segment), behind);
         self.ahead.is_some().then_some(init)
     }
     /// HLS-D48. Takes the announced request if it is this one. A key leaves the others alone, and so
@@ -114,6 +140,7 @@ impl Fetcher {
             range: req.byte_range.is_some(),
             needed: Needed::Now,
             turn,
+            behind: None,
         };
         let pending = self.session.start(req.uri, wanted)?;
         let source = self.session.wait(pending, false)?;
@@ -135,13 +162,13 @@ impl SegmentFetcher for Fetcher {
         if !known {
             self.init = None;
         }
-        let turn = self.announce(media, Needed::Soon);
+        let turn = self.announce(media, Needed::Soon, None);
         if !known {
-            self.init = init.and_then(|i| self.prepare(i, Needed::Soon, turn));
+            self.init = init.and_then(|i| self.prepare(i, Needed::Soon, turn, None));
         }
     }
     fn upcoming(&mut self, req: &SegmentRequest<'_>) {
-        self.announce(req, Needed::Soon);
+        self.announce(req, Needed::Soon, None);
     }
     fn upcoming_after(&mut self, req: &SegmentRequest<'_>, film: Duration) {
         let needed = if film < ENOUGH_FILM {
@@ -149,9 +176,25 @@ impl SegmentFetcher for Fetcher {
         } else {
             Needed::Later
         };
-        self.announce(req, needed);
+        // HLS-D53. The segment being read comes first. After a landing only the rest of it is played.
+        let length = film.saturating_sub(self.film);
+        if let Some((_, bytes)) = self.read.take()
+            && !length.is_zero()
+        {
+            self.pace = (bytes as f64 / length.as_secs_f64()) as u64;
+        }
+        if let Some(front) = &mut self.front {
+            front.pace = self.pace;
+        }
+        (self.film, self.told) = (film, Some(self.current));
+        self.announce(req, needed, self.front.clone());
     }
     fn landed(&mut self) {
+        self.film = Duration::ZERO;
+        // The film begins in the last one now, and what is here of it needs no time any more.
+        let missing = |f: &Front| f.size.saturating_sub(f.monitor.stats().bytes_received);
+        self.read = Some((self.current, self.front.as_ref().map_or(0, missing)));
+        self.told = None;
         self.session.parts.spare.renew();
     }
     fn beside(&mut self, req: Option<&SegmentRequest<'_>>) -> bool {
@@ -185,7 +228,7 @@ impl SegmentFetcher for Fetcher {
         init: &SegmentRequest<'_>,
         media: &SegmentRequest<'_>,
     ) -> Result<Stream, IoError> {
-        let turn = self.announce(media, Needed::Soon);
+        let turn = self.announce(media, Needed::Soon, None);
         if let Some(a) = self.init.take()
             && a.matches(init)
             && let Ok(source) = self.session.wait(a.pending, true)
@@ -199,7 +242,10 @@ impl SegmentFetcher for Fetcher {
         self.fresh(init, turn)
     }
     fn open(&mut self, req: &SegmentRequest<'_>) -> Result<Stream, IoError> {
-        let stream = if let Some(a) = self.announced(req)
+        let mut announced = self.announced(req);
+        // One that still waits is asked for afresh, and that may fail once like the announcement.
+        let waits = announced.take_if(|a| !a.pending.has_asked()).is_some();
+        let stream = if let Some(a) = announced
             && let Ok(source) = self.session.wait(a.pending, true)
         {
             Stream {
@@ -208,9 +254,31 @@ impl SegmentFetcher for Fetcher {
                 range: req.byte_range,
             }
         } else {
-            self.fresh(req, None)?
+            let earlier = self.session.request_error.get();
+            match self.fresh(req, None) {
+                Err(_) if waits => {
+                    self.session.request_error.set(earlier);
+                    self.fresh(req, None)?
+                }
+                answer => answer?,
+            }
         };
-        if matches!(req.kind, RequestKind::Media { .. }) {
+        if let RequestKind::Media { sequence } = req.kind {
+            // After an error or a skip that failed, one is opened again that counts already.
+            if self.told.is_none_or(|told| sequence > told) {
+                let size = stream.size().unwrap_or(0);
+                self.read = match self.read {
+                    Some((last, bytes)) if sequence == last => Some((last, bytes)),
+                    Some((last, bytes)) if sequence > last => Some((sequence, bytes + size)),
+                    _ => Some((sequence, size)),
+                };
+            }
+            self.current = sequence;
+            self.front = stream.size().map(|size| Front {
+                monitor: stream.source.monitor(),
+                size,
+                pace: 0,
+            });
             self.size = stream.source.size().filter(|_| req.byte_range.is_none());
         }
         Ok(stream)

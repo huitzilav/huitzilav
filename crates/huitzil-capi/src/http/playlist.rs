@@ -10,7 +10,7 @@ use std::{sync::OnceLock, time::Instant};
 mod parts;
 mod reload;
 mod segments;
-use parts::{Beside, Needed, Parts, Pending, Wanted};
+use parts::{Beside, Front, Needed, Parts, Pending, Wanted};
 use reload::Reload;
 pub(crate) use segments::{Fetcher, Stream};
 

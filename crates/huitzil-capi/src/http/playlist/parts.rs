@@ -98,6 +98,13 @@ pub(super) struct Pending {
     monitor: TransportMonitor,
 }
 
+impl Pending {
+    /// It waits for no other segment any more (HLS-D53).
+    pub(super) fn has_asked(&self) -> bool {
+        self.cancel.as_ref().is_none_or(CancelHandle::has_asked)
+    }
+}
+
 impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(cancel) = &self.cancel {
@@ -115,9 +122,19 @@ pub(super) enum Wanted {
         range: bool,
         needed: Needed,
         turn: Option<ConnectionTurn>,
+        behind: Option<Front>,
     },
     /// Only these bytes of a segment with that size. Without them the film goes on all the same (HLS-D52).
     Piece(Range<u64>, Option<u64>),
+}
+
+/// The segment being read.
+#[derive(Clone)]
+pub(super) struct Front {
+    pub monitor: TransportMonitor,
+    pub size: u64,
+    /// So many bytes of it the film needs in a second.
+    pub pace: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,13 +216,17 @@ impl Session {
     pub(super) fn start(&self, uri: &str, wanted: Wanted) -> Result<Pending, IoError> {
         self.poll()?;
         let same = matches!(wanted, Wanted::Segment { .. });
-        let mut piece = None;
+        let (mut piece, mut front) = (None, None);
         let (range, needed, turn) = match wanted {
             Wanted::Segment {
                 range,
                 needed,
                 turn,
-            } => (range, needed, turn),
+                behind,
+            } => {
+                front = behind;
+                (range, needed, turn)
+            }
             Wanted::List => (false, Needed::Now, None),
             Wanted::Piece(bytes, file) => {
                 piece = Some((bytes, file));
@@ -245,6 +266,9 @@ impl Session {
         }
         if let Some(turn) = turn {
             part.set_turn(turn);
+        }
+        if let Some(front) = front {
+            part.after(&front.monitor, front.size, front.pace);
         }
         if needed == Needed::Later {
             part.leave_spares(&self.parts.spare);
