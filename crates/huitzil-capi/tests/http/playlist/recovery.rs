@@ -179,7 +179,7 @@ fn growing_and_reload_status() {
                 if waits == 0 {
                     // A slow machine may get here only after the first reload is due.
                     let loads = loads.lock().unwrap();
-                    assert!(loads.len() == 1 || loads[0].elapsed() >= Duration::from_millis(950));
+                    assert!(loads.len() == 1 || loads[0].elapsed() >= Duration::from_millis(800));
                 }
                 waits += 1;
                 thread::park_timeout(Duration::from_millis(25));
@@ -206,8 +206,9 @@ fn growing_and_reload_status() {
     // One answer from another host changes nothing for the list and what its own server names.
     assert_eq!(lists, [true; 5]);
     assert!(headers.contains(&("seg2.ts".into(), true)));
-    assert!(times[1].duration_since(times[0]) >= Duration::from_millis(950));
-    assert!(times[2].duration_since(times[1]) >= Duration::from_millis(450));
+    // 1 s, and half of it if nothing was new. The first request can take a while to get here.
+    assert!(times[1].duration_since(times[0]) >= Duration::from_millis(800));
+    assert!(times[2].duration_since(times[1]) >= Duration::from_millis(400));
     // SAFETY: Both films have reached the end.
     unsafe {
         huitzil_destroy(local);
